@@ -7,7 +7,8 @@ use super::metric::ScoreMap;
 use super::query::PreparedQuery;
 use crate::simd::{
     BatchQuery, BatchQueryPack, EpilogueWidth, MAX_BATCH_Q, SimdTier, TILE_BLOCK_BYTES, TILE_DOCS,
-    pack_doc_into_scratch_tile, prefetch_doc_in_tile,
+    TOPS_FROM_VALUES, TileCentres, WINDOW_TILES, pack_doc_into_scratch_tile, prefetch_doc_in_tile,
+    tile_top,
 };
 use crate::threads::{Threads, fan_out};
 use crate::util::bitset::ChunkedBitset;
@@ -18,7 +19,7 @@ use std::sync::atomic::AtomicI64;
 /// Exact rows hinted (`madvise(WILLNEED)`) ahead of the second-pass reads.
 pub(super) const PREFETCH_WINDOW: usize = 256;
 
-pub(crate) const STREAM_BATCH_DOCS: usize = TILE_DOCS * 8;
+pub(crate) const STREAM_BATCH_DOCS: usize = TILE_DOCS * WINDOW_TILES;
 
 /// Which slots of an index participate in a scan.
 #[derive(Clone, Copy)]
@@ -195,6 +196,10 @@ pub(crate) struct Seg<'s, M> {
     pub(super) doc_base: usize,
 }
 
+/// Tiles are dropped only when the largest error bound is below this, so that a centre plus the
+/// bound cannot overflow and block keys stay in `i128`.
+const E_MAX_LIMIT: i64 = 1 << 40;
+
 impl<M: ScoreMap> Seg<'_, M> {
     /// Score docs `pos..pos + count` of an unfiltered or dead-masked scan and push them through
     /// [`ScoreMap::push_tiles`]. A function of its own, so that its lines are not counted as
@@ -215,7 +220,10 @@ impl<M: ScoreMap> Seg<'_, M> {
         ),
     ) {
         let vals = &mut vals[..count.next_multiple_of(TILE_DOCS)];
-        self.index.score_values_into(tier, prepared, pos, vals);
+        let mut tops = [i64::MIN; WINDOW_TILES];
+        let tops = &mut tops[..vals.len() / TILE_DOCS];
+        self.index
+            .score_values_into(tier, prepared, pos, vals, tops);
         let dead = match self.mask {
             ScanMask::DeadMask {
                 tombstones,
@@ -229,7 +237,14 @@ impl<M: ScoreMap> Seg<'_, M> {
         };
         let at = self.pos_base + pos;
         let errs = |d: usize, out: &mut [u64]| self.index.stage1_errs(prepared, d, out);
-        self.maps[0].push_tiles(acc, at, pos, dead, &vals[..count], e_max, errs);
+        let top = |t: usize| {
+            if TOPS_FROM_VALUES {
+                tops[t]
+            } else {
+                tile_top(&vals.as_chunks().0[t])
+            }
+        };
+        self.maps[0].push_tiles(acc, at, pos, dead, &vals[..count], top, e_max, errs);
     }
 }
 
@@ -373,7 +388,8 @@ impl VerifiedIndex {
             let mut dead_scratch = [false; STREAM_BATCH_DOCS];
             let mut id_buf = [0usize; STREAM_BATCH_DOCS + 4];
             let e_max_i64 = i64::try_from(e_max).unwrap_or(i64::MAX);
-            let tile_reject = M::TILE_REJECT && e_max_i64 < 1 << 40;
+            // One cosine query spends too little after the kernel for the tile test to pay.
+            let tile_reject = M::TILE_REJECT && !M::IDENTITY && e_max_i64 < E_MAX_LIMIT;
             let mut pos = start;
             while pos < end {
                 if let Some(shared) = shared {
@@ -566,6 +582,22 @@ impl VerifiedIndex {
             .map(|chunk| {
                 let width = EpilogueWidth::for_norms(chunk, max_d_hat);
                 BatchQueryPack::new(tier, width, n_blocks, chunk)
+            })
+            .collect();
+        let e_max = |p: &PreparedQuery, (max_r, max_dh): (u32, u32)| {
+            let e = u128::from(p.q_res_l2) * u128::from(max_dh)
+                + u128::from(p.q_l2) * u128::from(max_r);
+            i64::try_from(e).unwrap_or(i64::MAX)
+        };
+        // The kernel groups whose tiles can be dropped in every segment.
+        let tile_reject: Vec<bool> = prepared
+            .chunks(MAX_BATCH_Q)
+            .map(|group| {
+                let fits = |s: &Seg<'_, M>| {
+                    let max_rd = s.index.max_rd();
+                    group.iter().all(|p| e_max(p, max_rd) < E_MAX_LIMIT)
+                };
+                M::TILE_REJECT && segs.iter().all(fits)
             })
             .collect();
         // Materialize bitmap segments once across all `Q` queries in the batch.
@@ -817,6 +849,8 @@ impl VerifiedIndex {
                 }
                 return;
             }
+            let mut centres = Box::new([TileCentres::ZERO; MAX_BATCH_Q]);
+            let max_rd = ix.max_rd();
             let mut dead_scratch = [false; STREAM_BATCH_DOCS];
             let mut pos = start;
             while pos < end {
@@ -839,15 +873,46 @@ impl VerifiedIndex {
                     ScanMask::All | ScanMask::Slots(_) | ScanMask::Bitmap { .. } => None,
                 };
                 let span = (pos / TILE_DOCS, count.div_ceil(TILE_DOCS), count);
-                score_tiles_all_queries(&groups, &mut bufs, span, tiles, |qi, buf| {
-                    let (acc, map) = (&mut accs[qi], &maps[qi]);
-                    if let Some(dead) = dead_slice {
-                        map.push_range_masked(acc, base + pos, pos, dead, buf);
-                    } else {
-                        // Unfiltered: position == doc.
-                        map.push_range(acc, |j| base + pos + j, |j| pos + j, buf);
+                for (gi, group) in groups.iter().enumerate() {
+                    let q0 = gi * MAX_BATCH_Q;
+                    let centres = &mut centres[..group.len()];
+                    if tile_reject[gi]
+                        && group.score_tile_centres(
+                            span.0,
+                            span.1,
+                            span.2,
+                            tiles.codes,
+                            tiles.zps,
+                            tiles.steps,
+                            centres,
+                        )
+                    {
+                        for (qi, c) in (q0..).zip(&*centres) {
+                            let p = &prepared[qi];
+                            maps[qi].push_tiles(
+                                &mut accs[qi],
+                                base + pos,
+                                pos,
+                                dead_slice,
+                                &c.vals.as_flattened()[..count],
+                                |t| c.tops[t],
+                                e_max(p, max_rd),
+                                |d, out| ix.stage1_errs(p, d, out),
+                            );
+                        }
+                        continue;
                     }
-                });
+                    let group = std::slice::from_ref(group);
+                    score_tiles_all_queries(group, &mut bufs, span, tiles, |j, buf| {
+                        let (acc, map) = (&mut accs[q0 + j], &maps[q0 + j]);
+                        if let Some(dead) = dead_slice {
+                            map.push_range_masked(acc, base + pos, pos, dead, buf);
+                        } else {
+                            // Unfiltered: position == doc.
+                            map.push_range(acc, |j| base + pos + j, |j| pos + j, buf);
+                        }
+                    });
+                }
                 pos += count;
             }
         };

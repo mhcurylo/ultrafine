@@ -7,30 +7,7 @@ use crate::simd::TILE_BLOCK_BYTES;
 use crate::simd::TILE_DOCS;
 use crate::simd::batch::BatchQuery;
 use crate::simd::batch::MAX_BATCH_Q;
-
-/// Writes up to `lanes` doc scores for one query into its output slice (with `err`).
-#[cfg(target_arch = "x86_64")]
-#[inline(always)]
-#[allow(clippy::too_many_arguments)]
-pub(in crate::simd) unsafe fn store_subtile_batch(
-    vals: &[i64],
-    lanes: usize,
-    doc0: usize,
-    out_pos: usize,
-    q: &BatchQuery<'_>,
-    r_l2: &[u32],
-    d_hat_l2: &[u32],
-    o: &mut [(i64, u64)],
-) {
-    unsafe {
-        for (l, &v) in vals.iter().enumerate().take(lanes) {
-            let doc_idx = doc0 + l;
-            let err = q.q_res_l2 * (*d_hat_l2.get_unchecked(doc_idx) as u64)
-                + q.q_l2 * (*r_l2.get_unchecked(doc_idx) as u64);
-            *o.get_unchecked_mut(out_pos + l) = (v, err);
-        }
-    }
-}
+use crate::simd::batch::store_subtile_batch;
 
 /// Pack query quad broadcasts for [`score_tiles_batch_avx2`]: `tbl[(q * n_blocks + b) * 8 + g]`
 /// sign-extends query `q`'s quad `g` of block `b` to `i16` across the 4 docs of a sub-stripe.

@@ -60,12 +60,16 @@ impl BlockBound {
 pub(crate) trait ScoreMap: Sync {
     /// `true` only for [`Identity`]: Stage-1 centres are then dot estimates themselves.
     const IDENTITY: bool;
-    /// Whether [`Self::push_tiles`] drops whole tiles.
+    /// Whether [`Self::push_tiles`] drops whole tiles on their largest centre.
     const TILE_REJECT: bool = false;
-    /// Push docs `doc0..doc0 + count` (`doc0` a multiple of `TILE_DOCS`) at positions `pos0..`
-    /// from their Stage-1 centres `vals`, except those with `dead[j]`. With `TILE_REJECT`, a tile
-    /// is dropped on its largest centre when `e_max`, at least every error bound, shows that `acc`
-    /// drops every doc. `errs_of(d, out)` writes the error bounds of docs `d..d + out.len()`.
+    /// Push docs `doc0..doc0 + vals.len()` (`doc0` a multiple of `TILE_DOCS`, at most
+    /// `BOUND_DOCS` docs) at positions `pos0..` from their Stage-1 centres `vals`, except those
+    /// with `dead[j]`. `top(t)` is at least every centre of tile `t`. With `TILE_REJECT`, a tile
+    /// is dropped on `top(t)` when `e_max`, at least every error bound, shows that `acc` drops
+    /// every doc. The test may use any earlier cutoff of the scan: `acc` never lowers its cutoff,
+    /// so a tile below it stays below (Lean `cosine_tile_drop_is_push`,
+    /// `block_drop_is_push_later`). `errs_of(d, out)` writes the error bounds of docs
+    /// `d..d + out.len()`.
     #[allow(clippy::too_many_arguments)]
     fn push_tiles(
         &self,
@@ -74,6 +78,7 @@ pub(crate) trait ScoreMap: Sync {
         doc0: usize,
         dead: Option<&[bool]>,
         vals: &[i64],
+        _top: impl Fn(usize) -> i64,
         _e_max: i64,
         errs_of: impl Fn(usize, &mut [u64]),
     ) {
@@ -144,11 +149,68 @@ fn skip_threshold(c: i64, shift: u32) -> i128 {
     }
 }
 
+/// The largest centre of each tile of `vals`, at most `BOUND_DOCS` of them.
+#[cfg(any(test, feature = "__internals"))]
+pub(crate) fn tile_tops(vals: &[i64]) -> [i64; BOUND_DOCS / TILE_DOCS] {
+    let mut tops = [i64::MIN; BOUND_DOCS / TILE_DOCS];
+    debug_assert!(vals.len() <= BOUND_DOCS);
+    for (top, tile) in tops.iter_mut().zip(vals.chunks(TILE_DOCS)) {
+        *top = tile.iter().fold(i64::MIN, |m, &v| m.max(v));
+    }
+    tops
+}
+
+/// The positions of the set bits of `mask`, ascending.
+#[inline(always)]
+fn set_bits(mut mask: u32) -> impl Iterator<Item = usize> {
+    std::iter::from_fn(move || {
+        let i = mask.trailing_zeros() as usize;
+        (mask != 0).then(|| {
+            mask &= mask - 1;
+            i
+        })
+    })
+}
+
 /// Cosine: the key is the dot itself.
 pub(crate) struct Identity;
 
 impl ScoreMap for Identity {
     const IDENTITY: bool = true;
+    const TILE_REJECT: bool = true;
+    #[inline(always)]
+    fn push_tiles(
+        &self,
+        acc: &mut StreamingTopK,
+        pos0: usize,
+        doc0: usize,
+        dead: Option<&[bool]>,
+        vals: &[i64],
+        top: impl Fn(usize) -> i64,
+        e_max: i64,
+        errs_of: impl Fn(usize, &mut [u64]),
+    ) {
+        let thresh = acc.cosine_lazy_v_thresh(e_max as u128);
+        let tiles = 0..vals.len().div_ceil(TILE_DOCS);
+        for t in set_bits(tiles.fold(0, |m, t| m | u32::from(top(t) >= thresh) << t)) {
+            let at = t * TILE_DOCS;
+            let tile = &vals[at..vals.len().min(at + TILE_DOCS)];
+            let mut errs = [0u64; TILE_DOCS];
+            let errs = &mut errs[..tile.len()];
+            errs_of(doc0 + at, errs);
+            // Which lanes reach the cutoff is unpredictable, so they are picked without a branch.
+            let cut = acc.running_cutoff();
+            let lanes = tile.iter().zip(&*errs).enumerate();
+            let lanes = lanes.fold(0u32, |m, (lane, (&v, &e))| {
+                m | u32::from(v + e as i64 >= cut) << lane
+            });
+            for lane in set_bits(lanes) {
+                if !dead.is_some_and(|d| d[at + lane]) {
+                    acc.push(pos0 + at + lane, tile[lane], errs[lane]);
+                }
+            }
+        }
+    }
     #[inline(always)]
     fn stage(&self, _doc: usize, v: i64, e: u64) -> (i64, u64) {
         (v, e)
@@ -300,6 +362,7 @@ impl<const L2: bool> ScoreMap for IntMap<'_, L2> {
         doc0: usize,
         dead: Option<&[bool]>,
         vals: &[i64],
+        top: impl Fn(usize) -> i64,
         e_max: i64,
         errs_of: impl Fn(usize, &mut [u64]),
     ) {
@@ -312,9 +375,8 @@ impl<const L2: bool> ScoreMap for IntMap<'_, L2> {
                 cut = c;
                 tau = skip_threshold(c, self.shift);
             }
-            let v_max = tile.iter().fold(i64::MIN, |m, &v| m.max(v));
             let bound = self.bounds[(doc0 + at) / BOUND_DOCS];
-            if self.skips_block(bound, v_max + e_max, tau) {
+            if self.skips_block(bound, top(t) + e_max, tau) {
                 continue;
             }
             let mut errs = [0u64; TILE_DOCS];
@@ -840,12 +902,24 @@ pub mod lean_bridge {
             let mut acc = StreamingTopK::new(k.min(recs.len()), recs.len());
             // The scan reads the error bounds of the tiles that it does not drop.
             let kept = Cell::new(0);
-            map.push_tiles(&mut acc, 0, 0, None, &vals, e_max as i64, |d, out| {
-                kept.set(kept.get() + 1);
-                for (o, s) in out.iter_mut().zip(&scores[d..]) {
-                    *o = s.1;
-                }
-            });
+            for (w, vals) in vals.chunks(super::BOUND_DOCS).enumerate() {
+                let (at, tops) = (w * super::BOUND_DOCS, super::tile_tops(vals));
+                map.push_tiles(
+                    &mut acc,
+                    at,
+                    at,
+                    None,
+                    vals,
+                    |t| tops[t],
+                    e_max as i64,
+                    |d, out| {
+                        kept.set(kept.get() + 1);
+                        for (o, s) in out.iter_mut().zip(&scores[d..]) {
+                            *o = s.1;
+                        }
+                    },
+                );
+            }
             recs.len().div_ceil(TILE_DOCS) - kept.get()
         }
         assert_eq!(docs.len(), scores.len());
@@ -928,11 +1002,21 @@ mod tests {
                     let dead = vec![false; to - at];
                     let e_max = scores.iter().map(|s| s.1).max().unwrap() as i64;
                     let dead = masked.then_some(&dead[..]);
-                    map.push_tiles(&mut acc, at, at, dead, &vals, e_max, |d, out| {
-                        for (o, s) in out.iter_mut().zip(&scores[d..]) {
-                            *o = s.1;
-                        }
-                    });
+                    let tops = tile_tops(&vals);
+                    map.push_tiles(
+                        &mut acc,
+                        at,
+                        at,
+                        dead,
+                        &vals,
+                        |t| tops[t],
+                        e_max,
+                        |d, out| {
+                            for (o, s) in out.iter_mut().zip(&scores[d..]) {
+                                *o = s.1;
+                            }
+                        },
+                    );
                 } else if masked {
                     let dead = vec![false; to - at];
                     map.push_range_masked(&mut acc, at, at, &dead, &scores[at..to]);
@@ -1100,11 +1184,7 @@ mod tests {
 
     /// The partition after scanning `c` tile by tile, the partition of pushing every live doc, and
     /// the tiles dropped. `window` is the docs of one `push_tiles` call.
-    #[allow(clippy::type_complexity)]
-    fn scan_both_ways<const L2: bool>(
-        c: &TileCase,
-        window: usize,
-    ) -> ([(Vec<(usize, i64)>, Vec<usize>, i64, i64, usize); 2], usize) {
+    fn int_both_ways<const L2: bool>(c: &TileCase, window: usize) -> BothWays {
         let n = c.recs.len();
         let mut bounds = Vec::new();
         BlockBound::refresh(&mut bounds, &c.recs, 0);
@@ -1123,6 +1203,13 @@ mod tests {
             a,
             shift: (128 - m.leading_zeros()).saturating_sub(61),
         };
+        scan_both_ways(&map, c, window)
+    }
+
+    type BothWays = ([(Vec<(usize, i64)>, Vec<usize>, i64, i64, usize); 2], usize);
+
+    fn scan_both_ways<M: ScoreMap>(map: &M, c: &TileCase, window: usize) -> BothWays {
+        let n = c.recs.len();
         let live = c.dead.iter().filter(|d| !**d).count();
         let k = c.k.min(live.max(1));
         let e_max = c.scores.iter().map(|s| s.1).max().unwrap() as i64;
@@ -1132,12 +1219,22 @@ mod tests {
         for at in (0..n).step_by(window) {
             let to = (at + window).min(n);
             let (dead, vals) = (&c.dead[at..to], &vals[at..to]);
-            map.push_tiles(&mut tiles, at, at, Some(dead), vals, e_max, |d, out| {
-                scored.set(scored.get() + 1);
-                for (o, s) in out.iter_mut().zip(&c.scores[d..]) {
-                    *o = s.1;
-                }
-            });
+            let tops = tile_tops(vals);
+            map.push_tiles(
+                &mut tiles,
+                at,
+                at,
+                Some(dead),
+                vals,
+                |t| tops[t],
+                e_max,
+                |d, out| {
+                    scored.set(scored.get() + 1);
+                    for (o, s) in out.iter_mut().zip(&c.scores[d..]) {
+                        *o = s.1;
+                    }
+                },
+            );
         }
         for (d, &(v, e)) in c.scores.iter().enumerate().filter(|(d, _)| !c.dead[*d]) {
             let (v, e) = map.stage(d, v, e);
@@ -1154,19 +1251,22 @@ mod tests {
     /// (zero included), the signs of the dots, the dead docs and the window, and it drops tiles.
     #[test]
     fn dropped_tiles_leave_the_certificate_unchanged() {
-        let mut dropped = [[0usize; 2]; 2];
+        let mut dropped = [[0usize; 2]; 3];
         let config = crate::util::proptest_cases(400);
         let mut runner = proptest::test_runner::TestRunner::new(config);
         let window = (1usize..=8).prop_map(|t| t * TILE_DOCS);
         let counts = std::cell::RefCell::new(&mut dropped);
         runner
             .run(&(tile_case(), window), |(c, window)| {
-                let ([tiles, every], d) = scan_both_ways::<false>(&c, window);
+                let ([tiles, every], d) = int_both_ways::<false>(&c, window);
                 prop_assert_eq!(tiles, every, "dot");
                 counts.borrow_mut()[0][usize::from(c.big)] += d;
-                let ([tiles, every], d) = scan_both_ways::<true>(&c, window);
+                let ([tiles, every], d) = int_both_ways::<true>(&c, window);
                 prop_assert_eq!(tiles, every, "l2");
                 counts.borrow_mut()[1][usize::from(c.big)] += d;
+                let ([tiles, every], d) = scan_both_ways(&Identity, &c, window);
+                prop_assert_eq!(tiles, every, "cosine");
+                counts.borrow_mut()[2][usize::from(c.big)] += d;
                 Ok(())
             })
             .unwrap();

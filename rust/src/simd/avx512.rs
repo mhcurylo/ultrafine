@@ -4,8 +4,10 @@
 #![allow(clippy::too_many_arguments)]
 
 use super::avx2::accum_subtile4_avx2;
-use super::batch::avx2::store_subtile_batch;
-use super::batch::{BatchQuery, EpilogueWidth, MAX_BATCH_Q};
+use super::batch::{
+    BatchQuery, CentreSink, EpilogueWidth, MAX_BATCH_Q, TileCentres, TrackedSink,
+    store_subtile_batch,
+};
 use super::gather::{
     PrefetchTarget, SPARSE_PF_DIST, collect_prefetch_targets, prefetch_doc_block,
     prefetch_tile_block,
@@ -1415,12 +1417,12 @@ define_batch_avx512vnni_1pass!(
 /// `i32` counterpart of `define_batch_avx512vnni_1pass!`: one ZMM accumulates a tile's 16 scores
 /// modulo `2^32` (see [`EpilogueWidth`]). The scale is factored out of the block term,
 /// `scale * (step * dot + zp * q_sum)`; `vpdpwssd` adds `zp * q_sum` exactly, because the zero
-/// point is zero-extended and `|q_sum| <= 32 * 128`.
+/// point is zero-extended and `|q_sum| <= 32 * 128`. `sink` takes the centres of each tile.
 macro_rules! define_batch_avx512vnni_i32 {
     ($fn_name:ident, $q:literal, [$(($idx:tt, $acc:ident)),+ $(,)?]) => {
         #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
         #[inline(never)]
-        unsafe fn $fn_name(
+        unsafe fn $fn_name<S: CentreSink + ?Sized>(
             start_tile: usize,
             n_tiles: usize,
             valid_docs: usize,
@@ -1428,13 +1430,10 @@ macro_rules! define_batch_avx512vnni_i32 {
             tile_codes: &[i8],
             tile_zps: &[i16],
             tile_steps: &[u16],
-            r_l2: &[u32],
-            d_hat_l2: &[u32],
-            queries: &[BatchQuery<'_>],
             table: &Avx512GroupTable,
-            outs: &mut [&mut [(i64, u64)]],
+            sink: &mut S,
         ) {
-            use core::arch::x86_64::{__m256i, __m512i, _mm256_loadu_si256, _mm512_add_epi32, _mm512_castsi512_si256, _mm512_cvtepi32_epi64, _mm512_cvtepu16_epi32, _mm512_dpbusd_epi32, _mm512_dpwssd_epi32, _mm512_extracti64x4_epi64, _mm512_loadu_si512, _mm512_mullo_epi32, _mm512_set1_epi8, _mm512_set1_epi32, _mm512_setzero_si512, _mm512_storeu_si512, _mm512_xor_si512};
+            use core::arch::x86_64::{__m256i, __m512i, _mm256_loadu_si256, _mm512_add_epi32, _mm512_castsi512_si256, _mm512_cvtepi32_epi64, _mm512_cvtepu16_epi32, _mm512_dpbusd_epi32, _mm512_dpwssd_epi32, _mm512_extracti64x4_epi64, _mm512_loadu_si512, _mm512_mullo_epi32, _mm512_reduce_max_epi32, _mm512_set1_epi8, _mm512_set1_epi32, _mm512_setzero_si512, _mm512_storeu_si512, _mm512_xor_si512};
             unsafe {
                 let mask_80 = _mm512_set1_epi8(-128);
                 let zero = _mm512_setzero_si512();
@@ -1480,24 +1479,15 @@ macro_rules! define_batch_avx512vnni_i32 {
                             }
                         )+
                     }
-                    let out_off = t * TILE_DOCS;
-                    let take = (valid_docs - out_off).min(TILE_DOCS);
+                    let take = (valid_docs - t * TILE_DOCS).min(TILE_DOCS);
                     $(
                         let vp = vals.as_mut_ptr();
                         let lo = _mm512_cvtepi32_epi64(_mm512_castsi512_si256($acc));
                         let hi = _mm512_cvtepi32_epi64(_mm512_extracti64x4_epi64::<1>($acc));
                         _mm512_storeu_si512(vp as *mut __m512i, lo);
                         _mm512_storeu_si512(vp.add(8) as *mut __m512i, hi);
-                        store_subtile_batch(
-                            &vals,
-                            take,
-                            tile * TILE_DOCS,
-                            out_off,
-                            queries.get_unchecked($idx),
-                            r_l2,
-                            d_hat_l2,
-                            outs.get_unchecked_mut($idx),
-                        );
+                        let top = if S::TOPS { _mm512_reduce_max_epi32($acc) } else { 0 };
+                        sink.put($idx, t, 0, &vals, take, top);
                     )+
                 }
             }
@@ -1648,7 +1638,42 @@ unsafe fn dispatch_1pass_slice(
     }
 }
 
-/// One pass of up to 8 queries over whole tiles.
+/// One pass of `nq` (`2..=8`) queries of an `I32` table over whole tiles.
+#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
+#[inline]
+unsafe fn score_tiles_batch_avx512vnni_i32<S: CentreSink + ?Sized>(
+    nq: usize,
+    start_tile: usize,
+    n_tiles: usize,
+    valid_docs: usize,
+    n_blocks: usize,
+    tile_codes: &[i8],
+    tile_zps: &[i16],
+    tile_steps: &[u16],
+    group: &Avx512GroupTable,
+    sink: &mut S,
+) {
+    debug_assert_eq!(group.tbl.len(), nq * n_blocks * 2);
+    debug_assert_eq!(group.q_scales.len(), nq * n_blocks);
+    debug_assert_eq!(group.zp_weights.len(), nq * n_blocks);
+    let kernel = match nq {
+        2 => score_tiles_batch_avx512vnni_i32_q2::<S>,
+        3 => score_tiles_batch_avx512vnni_i32_q3::<S>,
+        4 => score_tiles_batch_avx512vnni_i32_q4::<S>,
+        5 => score_tiles_batch_avx512vnni_i32_q5::<S>,
+        6 => score_tiles_batch_avx512vnni_i32_q6::<S>,
+        7 => score_tiles_batch_avx512vnni_i32_q7::<S>,
+        _ => score_tiles_batch_avx512vnni_i32_q8::<S>,
+    };
+    unsafe {
+        kernel(
+            start_tile, n_tiles, valid_docs, n_blocks, tile_codes, tile_zps, tile_steps, group,
+            sink,
+        );
+    }
+}
+
+/// One pass of 2 to 4 queries of an `I64` table over whole tiles.
 type Kernel = unsafe fn(
     usize,
     usize,
@@ -1687,13 +1712,23 @@ pub(super) unsafe fn score_tiles_batch_avx512vnni(
     let nq = queries.len();
     debug_assert!((2..=MAX_BATCH_Q).contains(&nq));
     let one_pass = match (table, nq) {
-        (Avx512BatchTable::I32(g), 2) => Some((score_tiles_batch_avx512vnni_i32_q2 as Kernel, g)),
-        (Avx512BatchTable::I32(g), 3) => Some((score_tiles_batch_avx512vnni_i32_q3 as Kernel, g)),
-        (Avx512BatchTable::I32(g), 4) => Some((score_tiles_batch_avx512vnni_i32_q4 as Kernel, g)),
-        (Avx512BatchTable::I32(g), 5) => Some((score_tiles_batch_avx512vnni_i32_q5 as Kernel, g)),
-        (Avx512BatchTable::I32(g), 6) => Some((score_tiles_batch_avx512vnni_i32_q6 as Kernel, g)),
-        (Avx512BatchTable::I32(g), 7) => Some((score_tiles_batch_avx512vnni_i32_q7 as Kernel, g)),
-        (Avx512BatchTable::I32(g), _) => Some((score_tiles_batch_avx512vnni_i32_q8 as Kernel, g)),
+        (Avx512BatchTable::I32(group), _) => {
+            let mut sink = TrackedSink {
+                start_tile,
+                queries,
+                r_l2,
+                d_hat_l2,
+                outs,
+            };
+            // SAFETY: the caller's contract is this function's.
+            unsafe {
+                score_tiles_batch_avx512vnni_i32(
+                    nq, start_tile, n_tiles, valid_docs, n_blocks, tile_codes, tile_zps,
+                    tile_steps, group, &mut sink,
+                );
+            }
+            return;
+        }
         (Avx512BatchTable::I64(g, None), 2) => Some((score_tiles_batch_avx512vnni_q2 as Kernel, g)),
         (Avx512BatchTable::I64(g, None), 3) => Some((score_tiles_batch_avx512vnni_q3 as Kernel, g)),
         (Avx512BatchTable::I64(g, None), _) => Some((score_tiles_batch_avx512vnni_q4 as Kernel, g)),
@@ -1898,9 +1933,13 @@ unsafe fn score_tiles_values_avx512vnni(
     q_scales: &[i32],
     qhat_sums: &[i32],
     out: &mut [[i64; TILE_DOCS]],
+    tops: &mut [i64],
 ) {
+    use core::arch::x86_64::{
+        _mm256_loadu_si256, _mm256_max_epi64, _mm512_castsi256_si512, _mm512_mask_reduce_max_epi64,
+    };
     let (cs, ms) = (n_blocks * TILE_BLOCK_BYTES, n_blocks * TILE_DOCS);
-    for (t, vals) in out.iter_mut().enumerate() {
+    for ((t, vals), top) in out.iter_mut().enumerate().zip(tops) {
         unsafe {
             score_tile_sdot_avx512vnni::<SCAN_PREFETCH_BYTES, false>(
                 n_blocks,
@@ -1914,6 +1953,13 @@ unsafe fn score_tiles_values_avx512vnni(
                 &[],
                 vals,
             );
+            // Loads as wide as the kernel's stores, so that they are forwarded.
+            let at = |i: usize| _mm256_loadu_si256(vals.as_ptr().add(i).cast());
+            let m = _mm256_max_epi64(
+                _mm256_max_epi64(at(0), at(4)),
+                _mm256_max_epi64(at(8), at(12)),
+            );
+            *top = _mm512_mask_reduce_max_epi64(0xf, _mm512_castsi256_si512(m));
         }
     }
 }
@@ -1931,6 +1977,7 @@ pub(super) fn try_score_tiles_values_avx512vnni(
     q_scales: &[i32],
     qhat_sums: &[i32],
     out: &mut [[i64; TILE_DOCS]],
+    tops: &mut [i64],
 ) -> bool {
     if !matches!(tier.kind(), TierKind::Avx512Vnni) {
         return false;
@@ -1939,7 +1986,7 @@ pub(super) fn try_score_tiles_values_avx512vnni(
     // enables; the caller asserts the lengths.
     unsafe {
         score_tiles_values_avx512vnni(
-            n_blocks, tile_codes, tile_zps, tile_steps, q_quads, q_scales, qhat_sums, out,
+            n_blocks, tile_codes, tile_zps, tile_steps, q_quads, q_scales, qhat_sums, out, tops,
         );
     }
     true
@@ -2088,6 +2135,40 @@ pub(super) fn try_score_tiles_batch_avx512vnni(
     } else {
         false
     }
+}
+
+/// Centres and tile maxima of whole tiles for every query of an `I32` table; `false` without one.
+#[inline]
+pub(super) fn try_score_tile_centres_avx512vnni(
+    table: Option<&Avx512BatchTable>,
+    start_tile: usize,
+    n_tiles: usize,
+    n_blocks: usize,
+    tile_codes: &[i8],
+    tile_zps: &[i16],
+    tile_steps: &[u16],
+    outs: &mut [TileCentres],
+) -> bool {
+    let Some(Avx512BatchTable::I32(group)) = table else {
+        return false;
+    };
+    // SAFETY: the table is only packed when `SimdTier` verified AVX-512F/BW/VL/VNNI; slice bounds
+    // and `outs.len()` are asserted by the caller.
+    unsafe {
+        score_tiles_batch_avx512vnni_i32(
+            outs.len(),
+            start_tile,
+            n_tiles,
+            n_tiles * TILE_DOCS,
+            n_blocks,
+            tile_codes,
+            tile_zps,
+            tile_steps,
+            group,
+            outs,
+        );
+    }
+    true
 }
 
 /// `Some(Avx512Vnni | Avx512)` when the CPU has those features, `None` otherwise.

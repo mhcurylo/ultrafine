@@ -1238,3 +1238,12 @@ Amends D-156, which rejected cosine, and D-169, which covers only `Q=1` L2 and D
 **Open:** Whether `cosine_lazy_skip_is_push` and `block_skip_implies_skip` cover the batch path as they stand.
 **Kill test:** `rust/examples/kill_test` in full on c4a, c4d and c4, plus `Q=2`, `4` and `32`, arXiv 100k and 1M and SIFT 1M, two builds each. Keep each metric on its own if `Q=8` at 1M and 1T gains `>= 10%` on two of the three machines, with no cell more than 2% slower.
 **Refs:** `push_tiles` in `rust/src/engine/metric.rs`, `rust/src/simd/batch/`, `rust/examples/kill_test`; D-154, D-156, D-162, D-169.
+
+## D-173 IMPLEMENTED: Batch tile skip for L2, Dot and cosine (2026-12-25)
+Closes D-172.
+**Decision:** Built as D-172 describes, for unfiltered batches on AVX-512 VNNI and `i8mm` with `i32` kernel groups. Other CPUs, `i64` groups and filtered batches keep their path. Cosine for `Q=1` stays as D-156 left it.
+**Why:** D-172's kill test on the merged code, tile skip on against off in one binary, two builds, `Q=8`, 1M docs, 1T, c4 / c4d / c4a. SIFT: L2 2.37x / 2.84x / 2.08x, Dot 2.04x / 2.58x / 1.77x, cosine 1.52x / 1.70x / 1.42x. arXiv: L2 1.20x / 1.31x / 1.27x, Dot 1.14x / 1.29x / 1.19x, cosine 1.06x / 1.07x / 1.10x (the lower build each). None of the 342 unfiltered batch cells (`Q` 2 to 32, 1T and 4T) is below 0.998x. Results are identical.
+**Cosine:** passes the 10% rule on SIFT but not clearly on arXiv, and D-172 does not say which dataset decides. The user keeps it: it costs nothing measurable in a batch, and all metrics take one path.
+**Known costs:** Against the previous code in separate binaries: c4 L2 `Q=8` at 8,192 docs and 4T 0.975x (0.96 to 1.01), c4a filtered cosine `Q=8` at 4T 0.98x (0.92 to 1.02), c4d cosine `Q=1` at 1M and 1T 0.99x. `Q=1` cosine at 1M on c4 varies by 7%, so a small loss there is not excluded.
+**Rejected:** Testing all 8 tiles of a window at once for L2 and Dot: up to 3% faster in batches on c4a, but `Q=1` at 8,192 docs lost 4% to 5% there in three code layouts. Cause not known.
+**Refs:** `push_tiles` in `rust/src/engine/metric.rs`, `CentreSink` in `rust/src/simd/batch/mod.rs`, `rust/examples/kill_test`, Lean `cosine_tile_drop_is_push` and `block_drop_is_push_later`; D-156, D-169, D-172.

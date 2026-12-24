@@ -306,4 +306,16 @@ theorem blockOk_skips {b : BlockKind} {s lo hi m : Nat} {d cut : Int}
   | dot => exact block_skip_implies_skip (dot_key_le_blockKey hb.1 hb.2.1 hx) h.2.symm
   | l2 a => exact block_skip_implies_skip (l2_key_le_blockKey a hb.1 hb.2.1 hb.2.2 hx) h.2.symm
 
+/-- A skip at a cutoff is a skip at every higher one. -/
+theorem skipSpec_later {P : Nat} {ub c c' : Int} (hcc : c ≤ c')
+    (h : skipSpec P ub (some c) = true) : skipSpec P ub (some c') = true :=
+  decide_eq_true (int_lt_of_lt_of_le (of_decide_eq_true h)
+    (int_ofNat_mul_le_mul P (int_add_le_add_right hcc (-2))))
+
+/-- A block drop at a cutoff is one at every higher cutoff. -/
+theorem blockOk_later {b : BlockKind} {s lo hi m : Nat} {d c c' : Int}
+    {docs : List (Nat × Nat)} (hcc : c ≤ c') (h : BlockOk b s lo hi m d (some c) docs true) :
+    BlockOk b s lo hi m d (some c') docs true :=
+  ⟨h.1, (skipSpec_later hcc h.2.symm).symm⟩
+
 end Ultrafine

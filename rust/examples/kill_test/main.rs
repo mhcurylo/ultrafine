@@ -3,9 +3,10 @@
 //! this on the VMs. As committed, both variants are the release path, so a run shows the noise of
 //! the machine.
 //!
-//! args: docs.f32 queries.f32 dim n_docs [--threads N] [--secs S] [--only WORD,...]
+//! args: docs.f32 queries.f32 dim n_docs [--threads N] [--secs S] [--batch Q,...] [--only WORD,...]
 //!   raw little-endian `f32` rows; `--threads`: the larger thread count (default 4); `--secs`: per
-//!   arm and round (default 0.3); `--only`: cells whose name has every word, e.g. `cos,q8,1T`
+//!   arm and round (default 0.3); `--batch`: batch sizes (default `1,8`, at most 256); `--only`:
+//!   cells whose name has every word, e.g. `cos,q8,1T`
 //!
 //! Every cell runs in three rounds with a control arm (see `ab.rs`) and compares hits, raw scores
 //! and certificates. The last lines list what the run leaves open.
@@ -81,10 +82,16 @@ fn main() -> Result<()> {
     };
     let all: usize = flag("--threads").map_or(4, |v| v.parse().expect("--threads N"));
     let secs: f64 = flag("--secs").map_or(0.3, |v| v.parse().expect("--secs S"));
+    let batch = flag("--batch").unwrap_or_else(|| "1,8".to_owned());
+    let batch: Vec<usize> = batch
+        .split(',')
+        .map(|q| q.parse().expect("--batch Q,.."))
+        .collect();
     let only = flag("--only").unwrap_or_default();
     let [docs, queries, dim, n] = args.as_slice() else {
         eprintln!(
-            "args: docs.f32 queries.f32 dim n_docs [--threads N] [--secs S] [--only WORD,..]"
+            "args: docs.f32 queries.f32 dim n_docs [--threads N] [--secs S] [--batch Q,..] \
+             [--only WORD,..]"
         );
         std::process::exit(2);
     };
@@ -113,7 +120,7 @@ fn main() -> Result<()> {
             let mut store = None;
             for mask in ["all", "filter1%", "deleted3%"] {
                 for (threads_name, threads) in [("1T".to_owned(), 1), (format!("{all}T"), all)] {
-                    for q in [1, 8] {
+                    for &q in &batch {
                         let cell = format!("{metric_name} {size} {mask} {threads_name} q{q}");
                         let words: Vec<&str> = cell.split(' ').collect();
                         if !only.split(',').all(|w| w.is_empty() || words.contains(&w)) {

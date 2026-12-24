@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::time::Instant;
 use ultrafine_vec::simd::{
     BatchQuery, BatchQueryPack, EpilogueWidth, MAX_BATCH_Q, QUADS_PER_BLOCK, SimdTier,
-    TILE_BLOCK_BYTES, TILE_DOCS, score_tiles_batch_tracked_with_tier,
+    TILE_BLOCK_BYTES, TILE_DOCS, TileCentres, WINDOW_TILES, score_tiles_batch_tracked_with_tier,
     score_tiles_tracked_with_tier,
 };
 
@@ -309,6 +309,63 @@ fn batch_kernel_is_bit_identical_to_single_query_kernel() {
             assert_eq!(single(tier, &t65, 0, 1, TILE_DOCS, q), want, "{tier:?}");
             assert!(matches(width, g, &want), "{tier:?} {width:?}");
         }
+    }
+}
+
+/// The centres of the tracked kernel without its error terms, and tops that bound them, on every
+/// tier that scores `i32` groups this way.
+#[test]
+fn tile_centres_are_the_tracked_centres_and_tops_bound_them() {
+    let mut rng = Lcg(23);
+    let mut scored = 0;
+    for &n_blocks in &[1usize, 4, 24, 65] {
+        let t = tiles(&mut rng, WINDOW_TILES + 2, n_blocks);
+        for nq in 1..=MAX_BATCH_Q {
+            let qs: Vec<Q> = (0..nq).map(|_| query(&mut rng, n_blocks)).collect();
+            let views: Vec<BatchQuery<'_>> = qs.iter().map(view).collect();
+            for (tier, width) in SimdTier::supported()
+                .into_iter()
+                .flat_map(|t| WIDTHS.map(|w| (t, w)))
+            {
+                let pack = BatchQueryPack::new(tier, width, n_blocks, &views);
+                for (start, valid) in [(0usize, 128usize), (2, 128), (1, 71), (9, 1), (3, 100)] {
+                    let nt = valid.div_ceil(TILE_DOCS);
+                    let mut got = [TileCentres::ZERO; MAX_BATCH_Q];
+                    THREAD_ALLOCS.with(|c| c.set(0));
+                    let ran = pack.score_tile_centres(
+                        start,
+                        nt,
+                        valid,
+                        &t.codes,
+                        &t.zps,
+                        &t.steps,
+                        &mut got[..nq],
+                    );
+                    assert_eq!(THREAD_ALLOCS.with(|c| c.get()), 0);
+                    if !ran {
+                        continue;
+                    }
+                    scored += 1;
+                    assert!(width == EpilogueWidth::I32 && nq > 1, "{tier:?} {width:?}");
+                    let want = batch_packed(&pack, &t, start, nt, valid).0;
+                    for (c, want) in got.iter().zip(&want) {
+                        let ctx = format!("{tier:?} nq={nq} start={start} valid={valid}");
+                        let want: Vec<i64> = want.iter().map(|p| p.0).collect();
+                        assert_eq!(&c.vals.as_flattened()[..valid], want, "{ctx}");
+                        for (&top, docs) in c.tops.iter().zip(want.chunks(TILE_DOCS)) {
+                            let max = *docs.iter().max().unwrap();
+                            let full = docs.len() == TILE_DOCS;
+                            assert!(if full { top == max } else { top >= max }, "{ctx}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("tile centres: {scored} calls");
+    let best = format!("{:?}", SimdTier::detect());
+    if best.contains("Avx512Vnni") || best.contains("NeonI8mm") {
+        assert!(scored > 0, "{best}");
     }
 }
 

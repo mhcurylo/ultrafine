@@ -8,6 +8,7 @@ use crate::simd::TILE_DOCS;
 #[cfg(target_arch = "aarch64")]
 use crate::simd::batch::BATCH_GROUP_Q;
 use crate::simd::batch::BatchQuery;
+use crate::simd::batch::CentreSink;
 use crate::simd::batch::I8MM_MIN_Q;
 use crate::simd::batch::MAX_BATCH_Q;
 use crate::simd::tile::prefetch_read_l2;
@@ -210,11 +211,11 @@ pub(super) fn pack_batch_neon_i8mm(n_blocks: usize, queries: &[BatchQuery<'_>]) 
 /// dims (32 MACs, twice an `SDOT`). Per `(block, 4-doc sub-stripe, k octet)` the 2-doc x 8-dim code
 /// rows are zipped once and shared across all `np <= 4` query pairs in one pass (`24` live NEON
 /// registers at `Q = 8`). The `i64` epilogue is the SDOT batch kernel's; the `i32` one computes the
-/// same sums modulo `2^32`.
+/// same sums modulo `2^32`. `sink` takes the centres of each sub-stripe.
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "dotprod,i8mm")]
 #[allow(clippy::too_many_arguments)]
-pub(super) unsafe fn score_tiles_batch_neon_i8mm<const I32: bool>(
+pub(super) unsafe fn score_tiles_batch_neon_i8mm<const I32: bool, S: CentreSink + ?Sized>(
     start_tile: usize,
     n_tiles: usize,
     valid_docs: usize,
@@ -222,13 +223,10 @@ pub(super) unsafe fn score_tiles_batch_neon_i8mm<const I32: bool>(
     tile_codes: &[i8],
     tile_zps: &[i16],
     tile_steps: &[u16],
-    r_l2: &[u32],
-    d_hat_l2: &[u32],
-    queries: &[BatchQuery<'_>],
+    nq: usize,
     qtab: &[i8],
-    outs: &mut [&mut [(i64, u64)]],
+    sink: &mut S,
 ) {
-    let nq = queries.len();
     let np = nq.div_ceil(2);
     debug_assert!((I8MM_MIN_Q..=MAX_BATCH_Q).contains(&nq));
     debug_assert_eq!(qtab.len(), np * n_blocks * PAIR_ROW);
@@ -282,13 +280,15 @@ pub(super) unsafe fn score_tiles_batch_neon_i8mm<const I32: bool>(
                 }
                 let lane0 = sub * SUBTILE_DOCS;
                 let lanes = (take - lane0).min(SUBTILE_DOCS);
-                for (qi, (q, o)) in queries.iter().zip(outs.iter_mut()).enumerate() {
-                    for (l, &v) in vals[qi].iter().enumerate().take(lanes) {
-                        let doc_idx = tile * TILE_DOCS + lane0 + l;
-                        let err = q.q_res_l2 * (*d_hat_l2.get_unchecked(doc_idx) as u64)
-                            + q.q_l2 * (*r_l2.get_unchecked(doc_idx) as u64);
-                        *o.get_unchecked_mut(out_off + lane0 + l) = (v, err);
-                    }
+                for (qi, v) in vals.iter().enumerate().take(nq) {
+                    let top = if S::TOPS {
+                        // Only `i32` kernels have a sink with tops, so every centre is an `i32`.
+                        debug_assert!(I32);
+                        v.iter().fold(i32::MIN, |m, &v| m.max(v as i32))
+                    } else {
+                        0
+                    };
+                    sink.put(qi, t, lane0, v, lanes, top);
                 }
             }
         }

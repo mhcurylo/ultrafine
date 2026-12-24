@@ -1248,6 +1248,59 @@ theorem cosine_lazy_skip_is_push (v : Int) (e eMax k i : Nat) (st : Stream)
     unfold Stream.push
     rw [hb]
 
+/-! ## Tiles tested against an earlier cutoff
+
+A batch scan tests all tiles of a window against the cutoff at the window's start, then pushes the
+tiles it keeps. -/
+
+theorem optMax_ge {a b : Option Int} {c : Int} (h : a = some c) :
+    ∃ c', optMax a b = some c' ∧ c ≤ c' := by
+  rw [h]
+  cases b with
+  | none => exact ⟨c, rfl, int_le_refl c⟩
+  | some y =>
+    change ∃ c', some (intMax c y) = some c' ∧ c ≤ c'
+    unfold intMax
+    cases (inferInstance : Decidable (c < y)) with
+    | isTrue hy => rw [dite_eq_left hy]; exact ⟨y, rfl, int_le_of_lt hy⟩
+    | isFalse hy => rw [dite_eq_right hy]; exact ⟨c, rfl, int_le_refl c⟩
+
+/-- `push` never lowers the cutoff. -/
+theorem push_cut_ge {k : Nat} {st : Stream} {x : Doc} {c : Int} (h : st.cut = some c) :
+    ∃ c', (st.push k x).cut = some c' ∧ c ≤ c' := by
+  unfold Stream.push
+  cases below x.2.hi st.cut with
+  | true => exact ⟨c, h, int_le_refl c⟩
+  | false =>
+    change ∃ c', raiseCut k (insertTopDesc k x.2.lo st.topLo)
+      (insertTopDesc (k + 1) x.2.hi st.topHi) st.cut = some c' ∧ c ≤ c'
+    unfold raiseCut
+    cases (inferInstance : Decidable ((insertTopDesc k x.2.lo st.topLo).length = k ∧
+      (insertTopDesc (k + 1) x.2.hi st.topHi).length = k + 1)) with
+    | isTrue hf => rw [dite_eq_left hf]; exact optMax_ge h
+    | isFalse hf => rw [dite_eq_right hf]; exact ⟨c, h, int_le_refl c⟩
+
+/-- Cosine: every document of a tile whose largest centre `m` had `m + eMax` below an earlier
+    cutoff `c` leaves the accumulator unchanged. With `m = v` and `eMax = e` it is the test of one
+    document. -/
+theorem cosine_tile_drop_is_push {v m c c' : Int} {e eMax : Nat} (k i : Nat) (st : Stream)
+    (hv : v ≤ m) (he : e ≤ eMax) (h : m + Int.ofNat eMax < c) (hcut : st.cut = some c')
+    (hcc : c ≤ c') : st.push k (i, ⟨v, e⟩) = st := by
+  refine cosine_lazy_skip_is_push v e eMax k i st he ?_
+  rw [hcut]
+  exact decide_eq_true (int_lt_of_lt_of_le
+    (int_lt_of_le_of_lt (int_add_le_add_right hv (Int.ofNat eMax)) h) hcc)
+
+/-- [`block_drop_is_push`] for a tile dropped at an earlier cutoff `c`. -/
+theorem block_drop_is_push_later {b : BlockKind} {s lo hi mn : Nat} {d c c' : Int}
+    {docs : List (Nat × Nat)} (st : Stream) (h : BlockOk b s lo hi mn d (some c) docs true)
+    (hcut : st.cut = some c') (hcc : c ≤ c') {doc : Nat × Nat} (hd : Mem doc docs) {v : Int}
+    {e : Nat} (hx : v + Int.ofNat e ≤ d) (k i : Nat) {cq : Int} {rq2 : Nat}
+    (hc : FloorCert (2 ^ s) ((b.doc doc.1 doc.2).key v) cq)
+    (hr : RadiusCert (2 ^ s) ((b.doc doc.1 doc.2).radius e) rq2) :
+    st.push k (i, ⟨cq, rq2⟩) = st :=
+  block_drop_is_push st (by rw [hcut]; exact blockOk_later hcc h) hd hx k i hc hr
+
 /-- `StreamingTopK::cosine_lazy_v_thresh`: the engine skips a document with `v` below it. `-2^63`,
     below which there is no `i64`, stands for "never", as when there is no cutoff yet. -/
 def lazyVThresh (cut : Option Int) (eMax : Nat) : Int :=

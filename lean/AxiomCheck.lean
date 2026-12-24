@@ -214,6 +214,8 @@ open Ultrafine Blur
 #print axioms instDecidableBlockOk
 #print axioms boundsCert_mem
 #print axioms blockOk_skips
+#print axioms skipSpec_later
+#print axioms blockOk_later
 
 -- `Guard/Streaming.lean`: the scan in pieces against `certifyTopK`
 #print axioms Stream.push
@@ -227,6 +229,10 @@ open Ultrafine Blur
 #print axioms lazy_skip_is_push
 #print axioms cosine_lazy_v_thresh_sound
 #print axioms cosine_lazy_skip_is_push
+#print axioms optMax_ge
+#print axioms push_cut_ge
+#print axioms cosine_tile_drop_is_push
+#print axioms block_drop_is_push_later
 #print axioms lazyVThresh
 #print axioms lazyVThresh_skip_is_push
 
@@ -279,6 +285,9 @@ open Ultrafine Blur
 #print axioms Spec.streaming_certificate
 #print axioms Spec.lazy_skip_is_push
 #print axioms Spec.cosine_lazy_skip_is_push
+#print axioms Spec.push_cut_ge
+#print axioms Spec.cosine_tile_drop_is_push
+#print axioms Spec.block_drop_is_push_later
 #print axioms Spec.cosine_lazy_v_thresh_sound
 #print axioms Spec.cosine_checked_skip_is_push
 -- Spec/Rrf

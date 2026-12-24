@@ -87,6 +87,132 @@ impl EpilogueWidth {
     }
 }
 
+/// Tiles one [`BatchQueryPack::score_tile_centres`] call may score.
+pub const WINDOW_TILES: usize = 8;
+
+/// One query's Stage-1 centres over up to [`WINDOW_TILES`] tiles.
+#[derive(Clone, Copy, Debug)]
+#[repr(align(64))]
+pub struct TileCentres {
+    pub vals: [[i64; TILE_DOCS]; WINDOW_TILES],
+    /// Per tile, at least the largest centre of its docs. Equal to it when the tile is full.
+    pub tops: [i64; WINDOW_TILES],
+}
+
+impl TileCentres {
+    pub const ZERO: Self = Self {
+        vals: [[0; TILE_DOCS]; WINDOW_TILES],
+        tops: [0; WINDOW_TILES],
+    };
+}
+
+/// Where a batch kernel puts the centres it computed.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+pub(in crate::simd) trait CentreSink {
+    /// Whether [`Self::put`] reads `top`.
+    const TOPS: bool;
+    /// Takes query `qi`'s centres of lanes `lane0..lane0 + L` of the call's tile `t`. The first
+    /// `lanes` of them are docs. `top` is the largest of the `L` centres.
+    ///
+    /// # Safety
+    /// `qi`, `t` and `lanes` are within the slices the sink was made of.
+    unsafe fn put<const L: usize>(
+        &mut self,
+        qi: usize,
+        t: usize,
+        lane0: usize,
+        vals: &[i64; L],
+        lanes: usize,
+        top: i32,
+    );
+}
+
+/// Writes `(centre, error bound)` pairs of docs only.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+pub(in crate::simd) struct TrackedSink<'a, 'o> {
+    pub(in crate::simd) start_tile: usize,
+    pub(in crate::simd) queries: &'a [BatchQuery<'a>],
+    pub(in crate::simd) r_l2: &'a [u32],
+    pub(in crate::simd) d_hat_l2: &'a [u32],
+    pub(in crate::simd) outs: &'a mut [&'o mut [(i64, u64)]],
+}
+
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+impl CentreSink for TrackedSink<'_, '_> {
+    const TOPS: bool = false;
+    #[inline(always)]
+    unsafe fn put<const L: usize>(
+        &mut self,
+        qi: usize,
+        t: usize,
+        lane0: usize,
+        vals: &[i64; L],
+        lanes: usize,
+        _top: i32,
+    ) {
+        unsafe {
+            store_subtile_batch(
+                vals,
+                lanes,
+                (self.start_tile + t) * TILE_DOCS + lane0,
+                t * TILE_DOCS + lane0,
+                self.queries.get_unchecked(qi),
+                self.r_l2,
+                self.d_hat_l2,
+                self.outs.get_unchecked_mut(qi),
+            );
+        }
+    }
+}
+
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+impl CentreSink for [TileCentres] {
+    const TOPS: bool = true;
+    #[inline(always)]
+    unsafe fn put<const L: usize>(
+        &mut self,
+        qi: usize,
+        t: usize,
+        lane0: usize,
+        vals: &[i64; L],
+        _lanes: usize,
+        top: i32,
+    ) {
+        unsafe {
+            let out = self.get_unchecked_mut(qi);
+            let dst = out.vals.get_unchecked_mut(t).as_mut_ptr().add(lane0);
+            dst.cast::<[i64; L]>().write(*vals);
+            let tile_top = out.tops.get_unchecked_mut(t);
+            let top = i64::from(top);
+            *tile_top = if lane0 == 0 { top } else { top.max(*tile_top) };
+        }
+    }
+}
+
+/// Writes up to `lanes` doc scores for one query into its output slice (with `err`).
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+pub(in crate::simd) unsafe fn store_subtile_batch(
+    vals: &[i64],
+    lanes: usize,
+    doc0: usize,
+    out_pos: usize,
+    q: &BatchQuery<'_>,
+    r_l2: &[u32],
+    d_hat_l2: &[u32],
+    o: &mut [(i64, u64)],
+) {
+    unsafe {
+        for (l, &v) in vals.iter().enumerate().take(lanes) {
+            let doc_idx = doc0 + l;
+            let err = q.q_res_l2 * (*d_hat_l2.get_unchecked(doc_idx) as u64)
+                + q.q_l2 * (*r_l2.get_unchecked(doc_idx) as u64);
+            *o.get_unchecked_mut(out_pos + l) = (v, err);
+        }
+    }
+}
+
 /// Pre-packed query broadcast/pair tables for scoring multiple tile ranges with
 /// [`BatchQueryPack::score_tiles_tracked`] without re-packing or allocating per tile range.
 pub struct BatchQueryPack<'a> {
@@ -177,6 +303,65 @@ impl<'a> BatchQueryPack<'a> {
         self.queries.is_empty()
     }
 
+    /// Writes query `i`'s Stage-1 centres of the first `valid_docs` docs of tiles
+    /// `start_tile..start_tile + n_tiles` to `outs[i]`, and each tile's largest: the centres of
+    /// [`Self::score_tiles_tracked`] without the error terms. Lanes past `valid_docs` hold
+    /// unspecified values. Returns `false`, with `outs` untouched, for a group without such a
+    /// kernel: only `i32` groups of at least two queries on AVX-512 VNNI or `i8mm` have one.
+    #[allow(clippy::too_many_arguments)]
+    pub fn score_tile_centres(
+        &self,
+        start_tile: usize,
+        n_tiles: usize,
+        valid_docs: usize,
+        tile_codes: &[i8],
+        tile_zps: &[i16],
+        tile_steps: &[u16],
+        outs: &mut [TileCentres],
+    ) -> bool {
+        assert_eq!(self.queries.len(), outs.len());
+        assert!(n_tiles <= WINDOW_TILES);
+        assert!(valid_docs.div_ceil(TILE_DOCS) == n_tiles);
+        let end = start_tile + n_tiles;
+        assert!(end * self.n_blocks * TILE_BLOCK_BYTES <= tile_codes.len());
+        assert!(end * self.n_blocks * TILE_DOCS <= tile_zps.len().min(tile_steps.len()));
+
+        #[cfg(target_arch = "aarch64")]
+        if self.width == EpilogueWidth::I32 && !self.i8mm_tbl.is_empty() {
+            // SAFETY: `i8mm_tbl` is only packed on `NeonI8mm`, for `self.n_blocks` and
+            // `self.queries`; slice bounds are asserted above.
+            unsafe {
+                score_tiles_batch_neon_i8mm::<true, _>(
+                    start_tile,
+                    n_tiles,
+                    valid_docs,
+                    self.n_blocks,
+                    tile_codes,
+                    tile_zps,
+                    tile_steps,
+                    self.queries.len(),
+                    &self.i8mm_tbl,
+                    outs,
+                );
+            }
+            return true;
+        }
+        #[cfg(target_arch = "x86_64")]
+        let scored = avx512::try_score_tile_centres_avx512vnni(
+            self.avx512_tbl.as_ref(),
+            start_tile,
+            n_tiles,
+            self.n_blocks,
+            tile_codes,
+            tile_zps,
+            tile_steps,
+            outs,
+        );
+        #[cfg(not(target_arch = "x86_64"))]
+        let scored = false;
+        scored
+    }
+
     /// Score full-corpus tiles `[start_tile .. start_tile + n_tiles)` for all queries in `self`
     /// with zero heap allocations. `outs[i]` receives query `i`'s `(val, err)` pairs, bit-identical
     /// to [`score_tiles_tracked_with_tier`] whenever the pack's [`EpilogueWidth`] is exact.
@@ -211,8 +396,8 @@ impl<'a> BatchQueryPack<'a> {
         #[cfg(target_arch = "aarch64")]
         if self.tier.kind() == TierKind::NeonI8mm && self.queries.len() >= I8MM_MIN_Q {
             let kernel = match self.width {
-                EpilogueWidth::I32 => score_tiles_batch_neon_i8mm::<true>,
-                EpilogueWidth::I64 => score_tiles_batch_neon_i8mm::<false>,
+                EpilogueWidth::I32 => score_tiles_batch_neon_i8mm::<true, _>,
+                EpilogueWidth::I64 => score_tiles_batch_neon_i8mm::<false, _>,
             };
             // SAFETY: `NeonI8mm` is only minted when dotprod + i8mm are detected; `i8mm_tbl` was
             // packed for `self.n_blocks` and `self.queries`, and slice bounds are asserted above.
@@ -225,11 +410,15 @@ impl<'a> BatchQueryPack<'a> {
                     tile_codes,
                     tile_zps,
                     tile_steps,
-                    r_l2,
-                    d_hat_l2,
-                    self.queries,
+                    self.queries.len(),
                     &self.i8mm_tbl,
-                    outs,
+                    &mut TrackedSink {
+                        start_tile,
+                        queries: self.queries,
+                        r_l2,
+                        d_hat_l2,
+                        outs,
+                    },
                 );
             }
             return;

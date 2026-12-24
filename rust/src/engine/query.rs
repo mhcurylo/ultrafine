@@ -205,7 +205,8 @@ impl VerifiedIndex {
         );
     }
 
-    /// Stage-1 centres of the tiles from doc `base` (a multiple of `TILE_DOCS`), whole tiles.
+    /// Stage-1 centres of the tiles from doc `base` (a multiple of `TILE_DOCS`), whole tiles, and
+    /// with `TOPS_FROM_VALUES` the largest centre of each tile.
     #[inline]
     pub(crate) fn score_values_into(
         &self,
@@ -213,6 +214,7 @@ impl VerifiedIndex {
         prepared: &PreparedQuery,
         base: usize,
         out: &mut [i64],
+        tops: &mut [i64],
     ) {
         debug_assert!(base.is_multiple_of(TILE_DOCS));
         score_tiles_values_with_tier(
@@ -228,6 +230,7 @@ impl VerifiedIndex {
             prepared.qhat_sums.as_slice(),
             prepared.bias_128.as_slice(),
             out,
+            tops,
         );
     }
 
@@ -487,7 +490,13 @@ mod tests {
                 let mut want = vec![(0i64, 0u64); n - base];
                 ix.score_candidates_into(tier, &prep, None, base, n - base, &mut want);
                 let mut vals = vec![0i64; (n - base).next_multiple_of(TILE_DOCS)];
-                ix.score_values_into(tier, &prep, base, &mut vals);
+                let mut tops = vec![0i64; vals.len() / TILE_DOCS];
+                ix.score_values_into(tier, &prep, base, &mut vals, &mut tops);
+                let largest = vals.chunks(TILE_DOCS).map(|t| *t.iter().max().unwrap());
+                assert!(
+                    !crate::simd::TOPS_FROM_VALUES || largest.eq(tops),
+                    "{tier:?} base={base}"
+                );
                 let mut errs = vec![0u64; n - base];
                 ix.stage1_errs(&prep, base, &mut errs);
                 let got: Vec<_> = vals.into_iter().zip(errs).collect();

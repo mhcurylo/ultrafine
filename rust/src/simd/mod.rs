@@ -21,6 +21,8 @@ pub use batch::BatchQuery;
 pub use batch::BatchQueryPack;
 pub use batch::EpilogueWidth;
 pub use batch::MAX_BATCH_Q;
+pub use batch::TileCentres;
+pub use batch::WINDOW_TILES;
 #[cfg(feature = "__internals")]
 pub use batch::score_tiles_batch_tracked_with_tier;
 pub use scalar::dot_i16_i16_scalar;
@@ -783,8 +785,19 @@ pub fn score_tiles_tracked_with_tier(
     }
 }
 
+/// Whether [`score_tiles_values_with_tier`] writes the largest centre of each tile. On aarch64 it
+/// does not: [`tile_top`] next to the test that reads it is 3-5% faster on 8,192 docs x 128.
+pub(crate) const TOPS_FROM_VALUES: bool = cfg!(not(target_arch = "aarch64"));
+
+/// The largest of a tile's centres.
+#[inline(always)]
+pub(crate) fn tile_top(vals: &[i64; TILE_DOCS]) -> i64 {
+    vals.iter().fold(i64::MIN, |m, &v| m.max(v))
+}
+
 /// Stage-1 centres of every lane of tiles `start_tile..start_tile + out.len() / TILE_DOCS`, without
-/// error terms. Padding lanes of the last tile hold unspecified values.
+/// error terms, and with [`TOPS_FROM_VALUES`] the largest centre of each tile in `tops`. Padding
+/// lanes of the last tile hold unspecified values, which its entry of `tops` covers too.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn score_tiles_values_with_tier(
     tier: SimdTier,
@@ -799,9 +812,11 @@ pub(crate) fn score_tiles_values_with_tier(
     qhat_sums: &[i32],
     bias_128: &[i32],
     out: &mut [i64],
+    tops: &mut [i64],
 ) {
     let (tiles, rest) = out.as_chunks_mut::<TILE_DOCS>();
     assert!(rest.is_empty());
+    assert_eq!(tiles.len(), tops.len());
     let end = start_tile + tiles.len();
     let (cs, ms) = (n_blocks * TILE_BLOCK_BYTES, n_blocks * TILE_DOCS);
     assert!(end * cs <= tile_codes.len());
@@ -817,7 +832,7 @@ pub(crate) fn score_tiles_values_with_tier(
 
     #[cfg(target_arch = "x86_64")]
     if avx512::try_score_tiles_values_avx512vnni(
-        tier, n_blocks, codes, zps, steps, q_quads, q_scales, qhat_sums, tiles,
+        tier, n_blocks, codes, zps, steps, q_quads, q_scales, qhat_sums, tiles, tops,
     ) {
         return;
     }
@@ -831,7 +846,7 @@ pub(crate) fn score_tiles_values_with_tier(
         }
         return;
     }
-    for (t, vals) in tiles.iter_mut().enumerate() {
+    for ((t, vals), top) in tiles.iter_mut().enumerate().zip(tops) {
         let (tc, tz, ts) = (&codes[t * cs..], &zps[t * ms..], &steps[t * ms..]);
         match tier.kind() {
             #[cfg(target_arch = "x86_64")]
@@ -844,6 +859,9 @@ pub(crate) fn score_tiles_values_with_tier(
             _ => score_tile_sdot_scalar(
                 n_blocks, tc, tz, ts, q_i8, q_scales, qhat_sums, bias_128, vals,
             ),
+        }
+        if TOPS_FROM_VALUES {
+            *top = tile_top(vals);
         }
     }
 }

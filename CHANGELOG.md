@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Faster
+- **Batches without a filter on AVX-512 VNNI and arm `i8mm` CPUs:** `search_batch` skips 16 rows at once when none of them can reach the top `k`, for all three metrics. Hits, scores and certificates are the same. Throughput relative to `0.4.1` in batches of 8 over 1M rows, 1 thread / 4 threads:
+
+  | Data | Metric | arm (`c4a`) | AMD (`c4d`) | Intel (`c4`) |
+  |---|---|---|---|---|
+  | SIFT, 128 dimensions | L2 | 1.98x / 1.77x | 2.90x / 1.71x | 2.34x / 2.14x |
+  | SIFT, 128 dimensions | Dot | 1.81x / 1.62x | 2.52x / 1.51x | 1.93x / 1.79x |
+  | SIFT, 128 dimensions | Cosine | 1.37x / 1.30x | 1.84x / 1.15x | 2.31x / 2.08x |
+  | arXiv, 768 dimensions | L2 | 1.25x / 1.21x | 1.35x / 1.05x | 1.24x / 1.20x |
+  | arXiv, 768 dimensions | Dot | 1.20x / 1.16x | 1.26x / 1.05x | 1.16x / 1.13x |
+  | arXiv, 768 dimensions | Cosine | 1.10x / 1.08x | 1.11x / 1.03x | 1.19x / 1.16x |
+
+  Over 8,192 rows of SIFT on 4 threads the change is between -3% and +13%.
+- **One L2 or Dot query without a filter on AVX-512 VNNI CPUs:** about 1.1x on SIFT with 1 thread, at 8,192 and 1M rows. arXiv is within 2% of `0.4.1`.
+
 ## [0.4.1] - 2026-12-24
 
 A speed and memory release. It is a drop-in replacement for `0.4.0`: the API and the on-disk formats are the same, and searches return the same hits, scores, certificates and `state_hash` values. A few searches are slower; they are listed under **Slower in some cases**.

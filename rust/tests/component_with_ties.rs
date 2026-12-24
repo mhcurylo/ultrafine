@@ -343,7 +343,7 @@ fn tile_rejection_preserves_ties_and_deletes() {
     let gone: Vec<_> = docs.iter().step_by(7).map(|d| rid(d.0.clone())).collect();
     let order: Vec<usize> = (0..docs.len()).collect();
     let mut straddles = 0usize;
-    for metric in [Metric::Dot, Metric::L2] {
+    for metric in [Metric::Cosine, Metric::Dot, Metric::L2] {
         let s = store_in(metric, &docs, &order);
         let by_id: HashMap<String, Rec> =
             records(&s).into_iter().map(|r| (r.id.clone(), r)).collect();
@@ -352,7 +352,13 @@ fn tile_rejection_preserves_ties_and_deletes() {
             .map(|d| &by_id[&d.0])
             .map(|r| (&r.codes[..], r.norm))
             .collect();
-        for (qn, q) in qs.iter().enumerate().take(2 * pool.len()) {
+        // `dropped_tiles` has only the integer maps; the cosine drops are counted in `metric.rs`.
+        let counted = if metric == Metric::Cosine {
+            0
+        } else {
+            2 * pool.len()
+        };
+        for (qn, q) in qs.iter().enumerate().take(counted) {
             for k in [1usize, 5, 13, 40] {
                 let n = dropped_tiles(metric, &rows, &query_ints(q), k);
                 assert!(n >= 10, "{metric:?} q={qn} k={k}: {n} tiles dropped");
@@ -363,6 +369,31 @@ fn tile_rejection_preserves_ties_and_deletes() {
                 assert_eq!(s.delete(&gone).unwrap(), gone.len());
             }
             let recs = records(&s);
+            for (k, p) in [1usize, 5, 13, 40]
+                .into_iter()
+                .flat_map(|k| policies(k).map(|p| (k, p)))
+            {
+                let want: Vec<(Vec<String>, usize)> = qs
+                    .iter()
+                    .map(|q| {
+                        let qi = query_ints(q);
+                        let keys = recs.iter().map(|r| (key(metric, r, &qi), r.id.clone()));
+                        cut(keys.collect(), k, p)
+                    })
+                    .collect();
+                // Batches of 2 to 9 queries: every kernel group size, and a group of one.
+                for (nq, parallel) in (2..=9).flat_map(|nq| [(nq, false), (nq, true)]) {
+                    let rows: Vec<Vec<f32>> = qs.iter().cycle().take(nq).cloned().collect();
+                    let got = s.search_rows(&rows, &opts(k, p, parallel, None)).unwrap();
+                    for (qn, (r, (want, ties))) in got.iter().zip(want.iter().cycle()).enumerate() {
+                        let ctx = format!(
+                            "{metric:?} batch={nq} q={qn} k={k} {p:?} del={deleted} par={parallel}"
+                        );
+                        assert_eq!(&ids(r), want, "{ctx}");
+                        assert_eq!(r.cert.ties_beyond_k, *ties, "{ctx}");
+                    }
+                }
+            }
             for (qn, q) in qs.iter().enumerate() {
                 let qi = query_ints(q);
                 let cands: Vec<(i128, String)> = recs

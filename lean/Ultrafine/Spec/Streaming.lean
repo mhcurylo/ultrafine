@@ -197,6 +197,28 @@ theorem cosine_lazy_skip_is_push (v : Int) (e eMax k i : Nat) (st : Stream)
     st.push k (i, ⟨v, e⟩) = st :=
   Ultrafine.cosine_lazy_skip_is_push v e eMax k i st he hc
 
+/-- A push never lowers the cutoff, so a test against an earlier cutoff stays valid. -/
+theorem push_cut_ge {k : Nat} {st : Stream} {x : Doc} {c : Int} (h : st.cut = some c) :
+    ∃ c', (st.push k x).cut = some c' ∧ c ≤ c' :=
+  Ultrafine.push_cut_ge h
+
+/-- Cosine: a tile dropped on its largest centre `m` at an earlier cutoff `c` holds only documents
+    that would have left the accumulator unchanged. -/
+theorem cosine_tile_drop_is_push {v m c c' : Int} {e eMax : Nat} (k i : Nat) (st : Stream)
+    (hv : v ≤ m) (he : e ≤ eMax) (h : m + Int.ofNat eMax < c) (hcut : st.cut = some c')
+    (hcc : c ≤ c') : st.push k (i, ⟨v, e⟩) = st :=
+  Ultrafine.cosine_tile_drop_is_push k i st hv he h hcut hcc
+
+/-- `block_drop_is_push` for a tile dropped at an earlier cutoff `c`. -/
+theorem block_drop_is_push_later {b : BlockKind} {s lo hi mn : Nat} {d c c' : Int}
+    {docs : List (Nat × Nat)} (st : Stream) (h : BlockOk b s lo hi mn d (some c) docs true)
+    (hcut : st.cut = some c') (hcc : c ≤ c') {doc : Nat × Nat} (hd : Mem doc docs) {v : Int}
+    {e : Nat} (hx : v + Int.ofNat e ≤ d) (k i : Nat) {cq : Int} {rq2 : Nat}
+    (hc : FloorCert (2 ^ s) ((b.doc doc.1 doc.2).key v) cq)
+    (hr : RadiusCert (2 ^ s) ((b.doc doc.1 doc.2).radius e) rq2) :
+    st.push k (i, ⟨cq, rq2⟩) = st :=
+  Ultrafine.block_drop_is_push_later st h hcut hcc hd hx k i hc hr
+
 /-- Cosine threshold form: `v < c - eMax` implies `v + eMax < c`. -/
 theorem cosine_lazy_v_thresh_sound (v c : Int) (eMax : Nat)
     (h : v < c - Int.ofNat eMax) : v + Int.ofNat eMax < c :=
