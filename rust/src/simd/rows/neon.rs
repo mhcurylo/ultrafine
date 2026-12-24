@@ -1,0 +1,547 @@
+//! NEON kernels: `sdot` or `usdot` per doc, `usmmla` for batches.
+
+use super::{
+    BLOCK_SIZE, Docs, GROUP_BLOCKS, GROUP_CODES, GROUP_METAS, HALF, MAX_BATCH_Q, MAX_DOCS,
+};
+use super::{GATHER_AHEAD, QueryGroup, RowCodes, RowQuery, SCALE_AT, SUM_AT, hinted, zp_offset};
+use core::arch::aarch64::{
+    int8x16_t, int32x4_t, uint8x16_t, vaddq_s64, vaddvq_s32, vaddvq_s64, vdupq_n_s32, vdupq_n_s64,
+    vdupq_n_u8, veorq_u8, vget_low_s16, vget_low_s32, vget_low_u8, vget_low_u16, vld1q_s8,
+    vld1q_s16, vld1q_s32, vld1q_u8, vmlal_high_s16, vmlal_high_s32, vmlal_s16, vmlal_s32,
+    vmlaq_n_s32, vmlaq_s32, vmovl_high_s16, vmovl_high_s32, vmovl_high_u8, vmovl_high_u16,
+    vmovl_s16, vmovl_s32, vmovl_u8, vmovl_u16, vmulq_s32, vpaddq_s32, vreinterpretq_s8_u8,
+    vreinterpretq_s16_u16, vreinterpretq_s32_u32, vreinterpretq_u8_u64, vreinterpretq_u16_s16,
+    vreinterpretq_u64_u8, vst1q_s64, vtrn1q_u64, vtrn2q_u64, vuzp1q_s32, vuzp2q_s32, vzip1q_s16,
+    vzip1q_s32, vzip2q_s16, vzip2q_s32,
+};
+use core::arch::asm;
+
+/// Queries that share one pass over a doc: 2 accumulators each, next to 8 code registers.
+const PASS_Q: usize = 4;
+
+/// Docs scored together by the `usmmla` kernel.
+const DOCS: usize = 4;
+
+/// How far ahead of the codes being scored the `usmmla` scan hints into L2. On Apple cores a short
+/// L1 hint slows a scan.
+const BATCH_AHEAD: usize = 16 * 1024;
+
+#[inline(always)]
+fn hint_l1(p: *const u8) {
+    // SAFETY: a hint may name any address.
+    unsafe {
+        asm!("prfm pldl1keep, [{p}]", p = in(reg) p, options(nostack, readonly, preserves_flags));
+    }
+}
+
+#[inline(always)]
+fn hint_l2(p: *const u8) {
+    // SAFETY: a hint may name any address.
+    unsafe {
+        asm!("prfm pldl2keep, [{p}]", p = in(reg) p, options(nostack, readonly, preserves_flags));
+    }
+}
+
+/// `acc[i] += Σ_k a[4i + k]·b[4i + k]` for `u8` `a` and `i8` `b`. `vusdotq_s32` is unstable.
+#[target_feature(enable = "neon,i8mm")]
+#[inline]
+fn usdot(mut acc: int32x4_t, a: uint8x16_t, b: int8x16_t) -> int32x4_t {
+    // SAFETY: the target feature is enabled; registers only.
+    unsafe {
+        asm!(
+            "usdot {acc:v}.4s, {a:v}.16b, {b:v}.16b",
+            acc = inout(vreg) acc,
+            a = in(vreg) a,
+            b = in(vreg) b,
+            options(pure, nomem, nostack, preserves_flags),
+        );
+    }
+    acc
+}
+
+/// `acc[i] += Σ_k a[4i + k]·b[4i + k]` for `i8` lanes. `vdotq_s32` needs a newer Rust than the MSRV.
+#[target_feature(enable = "neon,dotprod")]
+#[inline]
+fn sdot(mut acc: int32x4_t, a: int8x16_t, b: int8x16_t) -> int32x4_t {
+    // SAFETY: the target feature is enabled; registers only.
+    unsafe {
+        asm!(
+            "sdot {acc:v}.4s, {a:v}.16b, {b:v}.16b",
+            acc = inout(vreg) acc,
+            a = in(vreg) a,
+            b = in(vreg) b,
+            options(pure, nomem, nostack, preserves_flags),
+        );
+    }
+    acc
+}
+
+/// `acc[2i + j] += Σ_k a[8i + k]·b[8j + k]` for `u8` `a` and `i8` `b`. `vusmmlaq_s32` is unstable.
+#[target_feature(enable = "neon,i8mm")]
+#[inline]
+fn usmmla(mut acc: int32x4_t, a: uint8x16_t, b: int8x16_t) -> int32x4_t {
+    // SAFETY: the target feature is enabled; registers only.
+    unsafe {
+        asm!(
+            "usmmla {acc:v}.4s, {a:v}.16b, {b:v}.16b",
+            acc = inout(vreg) acc,
+            a = in(vreg) a,
+            b = in(vreg) b,
+            options(pure, nomem, nostack, preserves_flags),
+        );
+    }
+    acc
+}
+
+/// The kernels that score doc by doc: `$dot` adds the dots of one half-block, with the code sum's
+/// share `$bias * sum` missing from it.
+macro_rules! define_doc_kernels {
+    (
+        $feature:literal, $dot:ident, $bias:literal,
+        $one:ident, $values:ident, $gather_values:ident, $batch:ident, $batch_docs:ident
+    ) => {
+        /// One doc against `Q` queries, exact in `i64`; hints the same offsets of the codes at
+        /// `ahead` if `PF`.
+        ///
+        /// # Safety
+        /// `c`, `m` and each of `qs` hold `ng` groups.
+        #[target_feature(enable = $feature)]
+        #[inline]
+        unsafe fn $one<const Q: usize, const PF: bool>(
+            ng: usize,
+            c: *const u8,
+            m: *const i16,
+            qs: [*const QueryGroup; Q],
+            ahead: *const u8,
+        ) -> [i64; Q] {
+            let mut lo = [vdupq_n_s64(0); Q];
+            let mut hi = [vdupq_n_s64(0); Q];
+            for g in 0..ng {
+                if PF {
+                    hint_l1(ahead.wrapping_add(g * GROUP_CODES));
+                    #[cfg(not(target_vendor = "apple"))]
+                    hint_l1(ahead.wrapping_add(g * GROUP_CODES + 64));
+                }
+                // SAFETY: `g < ng`.
+                unsafe {
+                    let c = c.add(g * GROUP_CODES);
+                    // No `array::from_fn`: a closure with these features is not inlined through it.
+                    let load = |i: usize| vld1q_u8(c.add(i * HALF));
+                    let codes = [
+                        load(0),
+                        load(1),
+                        load(2),
+                        load(3),
+                        load(4),
+                        load(5),
+                        load(6),
+                        load(7),
+                    ];
+                    let meta = vld1q_s16(m.add(g * GROUP_METAS));
+                    let zps = vmovl_s16(vget_low_s16(meta));
+                    let steps = vreinterpretq_s32_u32(vmovl_high_u16(vreinterpretq_u16_s16(meta)));
+                    for i in 0..Q {
+                        let q = &*qs[i].add(g);
+                        let part = |acc, i: usize| {
+                            $dot(acc, codes[i], vld1q_s8(q.codes.as_ptr().add(i * HALF)))
+                        };
+                        let block = |k: usize| part(part(vdupq_n_s32(0), k), k + GROUP_BLOCKS);
+                        let dot = vpaddq_s32(
+                            vpaddq_s32(block(0), block(1)),
+                            vpaddq_s32(block(2), block(3)),
+                        );
+                        let sums = vld1q_s32(q.scaled_sums.as_ptr());
+                        let mut dot = vmulq_s32(dot, vld1q_s32(q.scales.as_ptr()));
+                        if $bias != 0 {
+                            dot = vmlaq_n_s32(dot, sums, $bias);
+                        }
+                        lo[i] = vmlal_s32(lo[i], vget_low_s32(dot), vget_low_s32(steps));
+                        hi[i] = vmlal_high_s32(hi[i], dot, steps);
+                        lo[i] = vmlal_s32(lo[i], vget_low_s32(zps), vget_low_s32(sums));
+                        hi[i] = vmlal_high_s32(hi[i], zps, sums);
+                    }
+                }
+            }
+            let mut v = [0i64; Q];
+            for i in 0..Q {
+                v[i] = vaddvq_s64(vaddq_s64(lo[i], hi[i]));
+            }
+            v
+        }
+
+        /// # Safety
+        /// The CPU has the features, `start..start + out.len()` are docs and `q` has the rows'
+        /// groups.
+        #[target_feature(enable = $feature)]
+        pub(super) unsafe fn $values(
+            rows: &RowCodes<'_>,
+            q: &RowQuery,
+            start: usize,
+            out: &mut [i64],
+        ) {
+            let ng = rows.n_groups;
+            let q = [q.groups().as_ptr()];
+            let (mut c, mut m) = rows.at(start);
+            for o in out {
+                // SAFETY: a doc in range.
+                [*o] = unsafe { $one::<1, false>(ng, c, m, q, c) };
+                (c, m) = (
+                    c.wrapping_add(ng * GROUP_CODES),
+                    m.wrapping_add(ng * GROUP_METAS),
+                );
+            }
+        }
+
+        /// # Safety
+        /// The CPU has the features, `ids[..out.len()]` are docs and `q` has the rows' groups.
+        #[target_feature(enable = $feature)]
+        pub(super) unsafe fn $gather_values(
+            rows: &RowCodes<'_>,
+            q: &RowQuery,
+            ids: &[usize],
+            out: &mut [i64],
+        ) {
+            let q = [q.groups().as_ptr()];
+            for (j, o) in out.iter_mut().enumerate() {
+                let (pc, pm) = rows.at(hinted(ids, j + GATHER_AHEAD));
+                hint_l1(pm.cast());
+                let (c, m) = rows.at(ids[j]);
+                // SAFETY: `ids[j]` is a doc.
+                [*o] = unsafe { $one::<1, true>(rows.n_groups, c, m, q, pc) };
+            }
+        }
+
+        /// # Safety
+        /// The CPU has the features, `queries` have the rows' groups, the first
+        /// `count <= MAX_DOCS` of `docs` are docs.
+        #[target_feature(enable = $feature)]
+        pub(super) unsafe fn $batch(
+            rows: &RowCodes<'_>,
+            queries: &[&RowQuery],
+            docs: Docs<'_>,
+            count: usize,
+            vals: &mut [[i64; MAX_DOCS]; MAX_BATCH_Q],
+        ) {
+            // SAFETY (both arms): the caller's contract.
+            unsafe {
+                match docs {
+                    Docs::From(s) => $batch_docs::<false>(rows, queries, |j| s + j, count, vals),
+                    Docs::Ids(ids) => {
+                        $batch_docs::<true>(rows, queries, |j| hinted(ids, j), count, vals)
+                    }
+                }
+            }
+        }
+
+        /// # Safety
+        /// As the batch function, for docs `id(0)..id(count - 1)`; `id` gives hints from `count` on.
+        #[target_feature(enable = $feature)]
+        #[inline]
+        unsafe fn $batch_docs<const PF: bool>(
+            rows: &RowCodes<'_>,
+            queries: &[&RowQuery],
+            id: impl Fn(usize) -> usize,
+            count: usize,
+            vals: &mut [[i64; MAX_DOCS]; MAX_BATCH_Q],
+        ) {
+            let ng = rows.n_groups;
+            for j in 0..count {
+                let ((c, m), (pc, pm)) = (rows.at(id(j)), rows.at(id(j + 2)));
+                if PF {
+                    hint_l1(pm.cast());
+                }
+                for (qs, vals) in queries.chunks(PASS_Q).zip(vals.chunks_mut(PASS_Q)) {
+                    let q = |i: usize| qs[i].groups().as_ptr();
+                    // SAFETY (all arms): `id` is a doc.
+                    unsafe {
+                        match qs.len() {
+                            1 => put(vals, j, $one::<1, PF>(ng, c, m, [q(0)], pc)),
+                            2 => put(vals, j, $one::<2, PF>(ng, c, m, [q(0), q(1)], pc)),
+                            3 => put(vals, j, $one::<3, PF>(ng, c, m, [q(0), q(1), q(2)], pc)),
+                            _ => put(
+                                vals,
+                                j,
+                                $one::<4, PF>(ng, c, m, [q(0), q(1), q(2), q(3)], pc),
+                            ),
+                        }
+                    }
+                }
+            }
+        }
+    };
+}
+
+#[target_feature(enable = "neon,dotprod")]
+#[inline]
+fn sdot_shifted(acc: int32x4_t, c: uint8x16_t, q: int8x16_t) -> int32x4_t {
+    sdot(acc, vreinterpretq_s8_u8(veorq_u8(c, vdupq_n_u8(0x80))), q)
+}
+
+define_doc_kernels!(
+    "neon,dotprod,i8mm",
+    usdot,
+    0,
+    one_usdot,
+    values_i8mm,
+    gather_values_i8mm,
+    batch_usdot,
+    batch_docs_usdot
+);
+define_doc_kernels!(
+    "neon,dotprod",
+    sdot_shifted,
+    128,
+    one_dotprod,
+    values_dotprod,
+    gather_values_dotprod,
+    batch_dotprod,
+    batch_docs_dotprod
+);
+
+#[inline(always)]
+fn put<const Q: usize>(vals: &mut [[i64; MAX_DOCS]], j: usize, v: [i64; Q]) {
+    for (vals, v) in vals.iter_mut().zip(v) {
+        vals[j] = v;
+    }
+}
+
+/// Two queries' part of a block group for the `usmmla` kernel.
+#[derive(Clone, Copy)]
+#[repr(C, align(64))]
+pub(super) struct PairGroup {
+    /// Per block and 8 codes: those of the first query, then those of the second.
+    codes: [[[i8; 16]; 4]; GROUP_BLOCKS],
+    /// Per block, `[first, second, first, second]`.
+    scales: [[i32; 4]; GROUP_BLOCKS],
+    scaled_sums: [[i32; 4]; GROUP_BLOCKS],
+}
+
+/// `[g * pairs + p]`: block group `g` of queries `2p` and `2p + 1`. An odd last query is paired with
+/// itself.
+pub(super) fn pack(queries: &[&RowQuery]) -> Vec<PairGroup> {
+    let ng = queries[0].groups().len();
+    let mut table = Vec::with_capacity(ng * queries.len().div_ceil(2));
+    for g in 0..ng {
+        for pair in queries.chunks(2) {
+            let q = [&pair[0].groups()[g], &pair[pair.len() - 1].groups()[g]];
+            table.push(PairGroup {
+                codes: core::array::from_fn(|k| {
+                    core::array::from_fn(|o| {
+                        let at = o / 2 * (GROUP_CODES / 2) + k * HALF + o % 2 * 8;
+                        core::array::from_fn(|i| q[i / 8].codes[at + i % 8])
+                    })
+                }),
+                scales: core::array::from_fn(|k| {
+                    core::array::from_fn(|i| q[i % 2].scales[SCALE_AT[k]])
+                }),
+                scaled_sums: core::array::from_fn(|k| {
+                    core::array::from_fn(|i| q[i % 2].scaled_sums[SUM_AT[k]])
+                }),
+            });
+        }
+    }
+    table
+}
+
+/// 4 docs against `P` query pairs modulo `2^32`: one `usmmla` scores 2 docs x 2 queries x 8 codes.
+/// The score of doc `d` for query `q` goes to `vals[q][j + d]`. Hints the same offsets of the codes
+/// at `ahead`.
+///
+/// # Safety
+/// `c` and `m` hold `ng` groups each, `t` holds `ng * P`, and `j + 4 <= MAX_DOCS`.
+#[target_feature(enable = "neon,dotprod,i8mm")]
+#[inline]
+unsafe fn four<const P: usize>(
+    ng: usize,
+    c: [*const u8; DOCS],
+    m: [*const i16; DOCS],
+    ahead: [*const u8; DOCS],
+    t: *const PairGroup,
+    j: usize,
+    vals: &mut [[i64; MAX_DOCS]; MAX_BATCH_Q],
+) {
+    // [doc 0 q a, doc 0 q b, doc 1 q a, doc 1 q b] and the same of docs 2 and 3.
+    let mut acc01 = [vdupq_n_s32(0); P];
+    let mut acc23 = [vdupq_n_s32(0); P];
+    for g in 0..ng {
+        for p in ahead {
+            hint_l2(p.wrapping_add(g * GROUP_CODES));
+            #[cfg(not(target_vendor = "apple"))]
+            hint_l2(p.wrapping_add(g * GROUP_CODES + 64));
+        }
+        // SAFETY: `g < ng`.
+        unsafe {
+            let t = t.add(g * P);
+            let load = |d: usize| vld1q_s16(m[d].add(g * GROUP_METAS));
+            let meta = [load(0), load(1), load(2), load(3)];
+            // Per block, the values of two docs side by side.
+            let (z01, z23) = (vzip1q_s16(meta[0], meta[1]), vzip1q_s16(meta[2], meta[3]));
+            let (s01, s23) = (vzip2q_s16(meta[0], meta[1]), vzip2q_s16(meta[2], meta[3]));
+            let zps = [
+                (vmovl_s16(vget_low_s16(z01)), vmovl_s16(vget_low_s16(z23))),
+                (vmovl_high_s16(z01), vmovl_high_s16(z23)),
+            ];
+            let u = |x| vreinterpretq_u16_s16(x);
+            let w = |x| vreinterpretq_s32_u32(x);
+            let steps = [
+                (
+                    w(vmovl_u16(vget_low_u16(u(s01)))),
+                    w(vmovl_u16(vget_low_u16(u(s23)))),
+                ),
+                (w(vmovl_high_u16(u(s01))), w(vmovl_high_u16(u(s23)))),
+            ];
+            for k in 0..GROUP_BLOCKS {
+                let at = g * GROUP_CODES + k * HALF;
+                let load = |d: usize, h: usize| {
+                    vreinterpretq_u64_u8(vld1q_u8(c[d].add(at + h * (GROUP_CODES / 2))))
+                };
+                // Codes `8o..8o + 8` of two docs.
+                let pair = |d: usize, o: usize| {
+                    let (x, y) = (load(d, o / 2), load(d + 1, o / 2));
+                    vreinterpretq_u8_u64(if o.is_multiple_of(2) {
+                        vtrn1q_u64(x, y)
+                    } else {
+                        vtrn2q_u64(x, y)
+                    })
+                };
+                let d01 = [pair(0, 0), pair(0, 1), pair(0, 2), pair(0, 3)];
+                let d23 = [pair(2, 0), pair(2, 1), pair(2, 2), pair(2, 3)];
+                let twice = |x| {
+                    if k % 2 == 0 {
+                        vzip1q_s32(x, x)
+                    } else {
+                        vzip2q_s32(x, x)
+                    }
+                };
+                let (z, s) = (zps[k / 2], steps[k / 2]);
+                let (z01, z23, s01, s23) = (twice(z.0), twice(z.1), twice(s.0), twice(s.1));
+                for p in 0..P {
+                    let q = &*t.add(p);
+                    let mut r01 = vdupq_n_s32(0);
+                    let mut r23 = vdupq_n_s32(0);
+                    for o in 0..4 {
+                        let codes = vld1q_s8(q.codes[k][o].as_ptr());
+                        r01 = usmmla(r01, d01[o], codes);
+                        r23 = usmmla(r23, d23[o], codes);
+                    }
+                    let scales = vld1q_s32(q.scales[k].as_ptr());
+                    let sums = vld1q_s32(q.scaled_sums[k].as_ptr());
+                    acc01[p] =
+                        vmlaq_s32(vmlaq_s32(acc01[p], z01, sums), s01, vmulq_s32(r01, scales));
+                    acc23[p] =
+                        vmlaq_s32(vmlaq_s32(acc23[p], z23, sums), s23, vmulq_s32(r23, scales));
+                }
+            }
+        }
+    }
+    for p in 0..P {
+        let halves = [
+            vuzp1q_s32(acc01[p], acc23[p]),
+            vuzp2q_s32(acc01[p], acc23[p]),
+        ];
+        for (i, v) in halves.into_iter().enumerate() {
+            let out: &mut [i64] = &mut vals[2 * p + i][j..j + DOCS];
+            // SAFETY: `out` has 4 elements.
+            unsafe {
+                vst1q_s64(out.as_mut_ptr(), vmovl_s32(vget_low_s32(v)));
+                vst1q_s64(out.as_mut_ptr().add(2), vmovl_high_s32(v));
+            }
+        }
+    }
+}
+
+/// # Safety
+/// The CPU has the features, `t` is [`pack`] of `nq` queries with the rows' groups, the first
+/// `count <= MAX_DOCS` of `docs` are docs.
+#[target_feature(enable = "neon,dotprod,i8mm")]
+pub(super) unsafe fn batch_i8mm(
+    rows: &RowCodes<'_>,
+    t: &[PairGroup],
+    nq: usize,
+    docs: Docs<'_>,
+    count: usize,
+    vals: &mut [[i64; MAX_DOCS]; MAX_BATCH_Q],
+) {
+    // SAFETY (all arms): the caller's contract.
+    unsafe {
+        match nq.div_ceil(2) {
+            1 => batch_p::<1>(rows, t, docs, count, vals),
+            2 => batch_p::<2>(rows, t, docs, count, vals),
+            3 => batch_p::<3>(rows, t, docs, count, vals),
+            _ => batch_p::<4>(rows, t, docs, count, vals),
+        }
+    }
+}
+
+/// # Safety
+/// As [`batch_i8mm`] for `P` pairs.
+#[target_feature(enable = "neon,dotprod,i8mm")]
+#[inline(never)]
+unsafe fn batch_p<const P: usize>(
+    rows: &RowCodes<'_>,
+    t: &[PairGroup],
+    docs: Docs<'_>,
+    count: usize,
+    vals: &mut [[i64; MAX_DOCS]; MAX_BATCH_Q],
+) {
+    let ng = rows.n_groups;
+    assert!(t.len() == ng * P);
+    let (nc, nm) = (ng * GROUP_CODES, ng * GROUP_METAS);
+    let docs_ahead = BATCH_AHEAD.div_ceil(nc);
+    for j in (0..count).step_by(DOCS) {
+        let (mut c, mut m, mut ahead) = (
+            [core::ptr::null(); DOCS],
+            [core::ptr::null(); DOCS],
+            [core::ptr::null(); DOCS],
+        );
+        // A short last step repeats its last doc.
+        let last = count - 1 - j;
+        for d in 0..DOCS {
+            let (id, next) = match docs {
+                Docs::From(s) => (s + j + d.min(last), s + j + d + docs_ahead),
+                Docs::Ids(ids) => (ids[j + d.min(last)], hinted(ids, j + d + 2 * DOCS)),
+            };
+            (c[d], m[d]) = rows.at(id);
+            let (pc, pm) = rows.at(next);
+            ahead[d] = pc;
+            for l in (0..nm).step_by(32) {
+                hint_l2(pm.wrapping_add(l).cast());
+            }
+        }
+        // SAFETY: the pointers are those of docs, and `j + 4 <= MAX_DOCS`, a multiple of 4.
+        unsafe { four::<P>(ng, c, m, ahead, t.as_ptr(), j, vals) };
+    }
+}
+
+/// # Safety
+/// `id` is a doc, and `q` and `q_sums` have the rows' groups.
+#[target_feature(enable = "neon")]
+pub(super) unsafe fn value_i16(rows: &RowCodes<'_>, id: usize, q: &[i16], q_sums: &[i32]) -> i64 {
+    let (c, m) = rows.at(id);
+    let mut v = 0i64;
+    for (b, (q, &sum)) in q.as_chunks::<BLOCK_SIZE>().0.iter().zip(q_sums).enumerate() {
+        // SAFETY: block `b` lies in the doc's groups; `q` has 32 values.
+        unsafe {
+            let c = c.add(super::code_offset(b, 0));
+            // `32 * 255 * 32768 < 2^31`.
+            let mut dot = vdupq_n_s32(0);
+            for h in 0..2 {
+                let codes = vld1q_u8(c.add(h * (GROUP_CODES / 2)));
+                let lo = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(codes)));
+                let hi = vreinterpretq_s16_u16(vmovl_high_u8(codes));
+                let (q0, q1) = (
+                    vld1q_s16(q.as_ptr().add(h * HALF)),
+                    vld1q_s16(q.as_ptr().add(h * HALF + 8)),
+                );
+                dot = vmlal_s16(dot, vget_low_s16(lo), vget_low_s16(q0));
+                dot = vmlal_high_s16(dot, lo, q0);
+                dot = vmlal_s16(dot, vget_low_s16(hi), vget_low_s16(q1));
+                dot = vmlal_high_s16(dot, hi, q1);
+            }
+            let m = m.add(zp_offset(b));
+            v += i64::from(*m) * i64::from(sum)
+                + i64::from(*m.add(GROUP_BLOCKS) as u16) * i64::from(vaddvq_s32(dot));
+        }
+    }
+    v
+}

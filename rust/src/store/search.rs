@@ -282,7 +282,7 @@ impl StoreInner {
     }
 
     /// Candidate slots for a search: when unfiltered and `>= 50%` of slots are visible, keep the
-    /// scan on the contiguous masked tile path (`OwnedCandidates::DeadMask`) with zero slot-list
+    /// scan on the contiguous masked path (`OwnedCandidates::DeadMask`) with zero slot-list
     /// allocation; otherwise return sorted live, unexpired slot indices.
     ///
     /// Candidate lists that must agree with each other take one `now_ms`.

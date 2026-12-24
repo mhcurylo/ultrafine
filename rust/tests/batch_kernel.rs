@@ -1,14 +1,16 @@
-//! Step 7: batched multi-query tile kernel — bit-parity with the single-query kernel, plus an
-//! `#[ignore]` throughput kill test (`cargo test --release --test batch_kernel -- --ignored --nocapture`).
+//! Row kernels of every tier against a reference that reads the rows block by block: single
+//! queries, id lists, batches and the `i16` query, and that none of them allocates.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::time::Instant;
-use ultrafine_vec::simd::{
-    BatchQuery, BatchQueryPack, EpilogueWidth, MAX_BATCH_Q, QUADS_PER_BLOCK, SimdTier,
-    TILE_BLOCK_BYTES, TILE_DOCS, score_tiles_batch_tracked_with_tier,
-    score_tiles_tracked_with_tier,
+use ultrafine_vec::simd::SimdTier;
+use ultrafine_vec::simd::rows::{
+    BatchBufs, Docs, EpilogueWidth, MAX_BATCH_Q, MAX_DOCS, RowBatch, RowCodes,
 };
+
+#[path = "common/rows.rs"]
+mod rows;
+use rows::{Lcg, Query, Rows};
 
 struct CountingAlloc;
 
@@ -40,378 +42,245 @@ unsafe impl GlobalAlloc for CountingAlloc {
 #[global_allocator]
 static ALLOC: CountingAlloc = CountingAlloc;
 
-struct Lcg(u64);
-impl Lcg {
-    fn next(&mut self) -> u64 {
-        self.0 = self
-            .0
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        self.0 >> 33
-    }
-    fn range(&mut self, lo: i64, hi: i64) -> i64 {
-        lo + (self.next() as i64).rem_euclid(hi - lo + 1)
-    }
-}
-
-struct Tiles {
-    n_blocks: usize,
-    codes: Vec<i8>,
-    zps: Vec<i16>,
-    steps: Vec<u16>,
-    r_l2: Vec<u32>,
-    d_hat_l2: Vec<u32>,
-}
-
-fn tiles(rng: &mut Lcg, n_tiles: usize, n_blocks: usize) -> Tiles {
-    let n = n_tiles * TILE_DOCS;
-    Tiles {
-        n_blocks,
-        codes: (0..n_tiles * n_blocks * TILE_BLOCK_BYTES)
-            .map(|_| rng.range(-128, 127) as i8)
-            .collect(),
-        zps: (0..n * n_blocks)
-            .map(|_| rng.range(-32768, 32767) as i16)
-            .collect(),
-        steps: (0..n * n_blocks)
-            .map(|_| rng.range(0, 65535) as u16)
-            .collect(),
-        r_l2: (0..n).map(|_| rng.range(0, 1 << 20) as u32).collect(),
-        d_hat_l2: (0..n).map(|_| rng.range(0, 1 << 20) as u32).collect(),
-    }
-}
-
-struct Q {
-    q_i8: Vec<i8>,
-    q_quads: Vec<i32>,
-    q_scales: Vec<i32>,
-    qhat_sums: Vec<i32>,
-    bias_128: Vec<i32>,
-    q_l2: u64,
-    q_res_l2: u64,
-}
-
-fn query(rng: &mut Lcg, n_blocks: usize) -> Q {
-    let q_i8: Vec<i8> = (0..n_blocks * 32)
-        .map(|_| rng.range(-127, 127) as i8)
-        .collect();
-    let q_quads = q_i8
-        .chunks(4)
-        .map(|c| i32::from_ne_bytes([c[0] as u8, c[1] as u8, c[2] as u8, c[3] as u8]))
-        .collect::<Vec<_>>();
-    assert_eq!(q_quads.len(), n_blocks * QUADS_PER_BLOCK);
-    let q_scales: Vec<i32> = (0..n_blocks).map(|_| rng.range(1, 259) as i32).collect();
-    let sums: Vec<i32> = q_i8
-        .chunks(32)
-        .map(|c| c.iter().map(|&v| v as i32).sum())
-        .collect();
-    Q {
-        qhat_sums: sums.iter().zip(&q_scales).map(|(s, c)| s * c).collect(),
-        bias_128: sums.iter().map(|s| 128 * s).collect(),
-        q_i8,
-        q_quads,
-        q_scales,
-        q_l2: rng.range(0, 1 << 22) as u64,
-        q_res_l2: rng.range(0, 1 << 22) as u64,
-    }
-}
-
-fn view(q: &Q) -> BatchQuery<'_> {
-    BatchQuery {
-        q_i8: &q.q_i8,
-        q_quads: &q.q_quads,
-        q_scales: &q.q_scales,
-        qhat_sums: &q.qhat_sums,
-        bias_128: &q.bias_128,
-        q_l2: q.q_l2,
-        q_res_l2: q.q_res_l2,
-    }
-}
-
-fn single(
-    tier: SimdTier,
-    t: &Tiles,
-    start: usize,
-    nt: usize,
-    valid: usize,
-    q: &Q,
-) -> Vec<(i64, u64)> {
-    let mut out = vec![(0, 0); valid];
-    score_tiles_tracked_with_tier(
-        tier,
-        start,
-        nt,
-        valid,
-        t.n_blocks,
-        &t.codes,
-        &t.zps,
-        &t.steps,
-        &t.r_l2,
-        &t.d_hat_l2,
-        &q.q_i8,
-        &q.q_quads,
-        &q.q_scales,
-        &q.qhat_sums,
-        &q.bias_128,
-        q.q_l2,
-        q.q_res_l2,
-        &mut out,
-    );
-    out
-}
-
-fn batch(
-    tier: SimdTier,
-    width: EpilogueWidth,
-    t: &Tiles,
-    start: usize,
-    nt: usize,
-    valid: usize,
-    qs: &[Q],
-) -> Vec<Vec<(i64, u64)>> {
-    let mut outs: Vec<Vec<(i64, u64)>> = qs.iter().map(|_| vec![(0, 0); valid]).collect();
-    let views: Vec<BatchQuery<'_>> = qs.iter().map(view).collect();
-    let mut refs: Vec<&mut [(i64, u64)]> = outs.iter_mut().map(|o| o.as_mut_slice()).collect();
-    score_tiles_batch_tracked_with_tier(
-        tier,
-        width,
-        start,
-        nt,
-        valid,
-        t.n_blocks,
-        &t.codes,
-        &t.zps,
-        &t.steps,
-        &t.r_l2,
-        &t.d_hat_l2,
-        &views,
-        &mut refs,
-    );
-    outs
-}
-
-fn batch_packed(
-    pack: &BatchQueryPack<'_>,
-    t: &Tiles,
-    start: usize,
-    nt: usize,
-    valid: usize,
-) -> (Vec<Vec<(i64, u64)>>, usize) {
-    let mut outs: Vec<Vec<(i64, u64)>> = (0..pack.len()).map(|_| vec![(0, 0); valid]).collect();
-    let mut refs: Vec<&mut [(i64, u64)]> = outs.iter_mut().map(|o| o.as_mut_slice()).collect();
+fn no_allocs<T>(what: &str, f: impl FnOnce() -> T) -> T {
     THREAD_ALLOCS.with(|c| c.set(0));
-    pack.score_tiles_tracked(
-        start,
-        nt,
-        valid,
-        &t.codes,
-        &t.zps,
-        &t.steps,
-        &t.r_l2,
-        &t.d_hat_l2,
-        &mut refs,
-    );
-    let allocs = THREAD_ALLOCS.with(|c| c.get());
-    (outs, allocs)
+    let r = f();
+    assert_eq!(THREAD_ALLOCS.with(Cell::get), 0, "{what} allocated");
+    r
 }
 
-const WIDTHS: [EpilogueWidth; 2] = [EpilogueWidth::I64, EpilogueWidth::I32];
+/// Whole groups, a padded last group, and more groups than a query holds inline.
+const BLOCKS: [usize; 7] = [1, 3, 4, 7, 24, 48, 65];
 
-/// `got` is what a kernel of `width` may return for the exact pairs `want`: at `I32`, a score
-/// outside `[-2^31, 2^31)` may be off by a multiple of `2^32`.
-fn matches(width: EpilogueWidth, got: &[(i64, u64)], want: &[(i64, u64)]) -> bool {
-    got.len() == want.len()
-        && got.iter().zip(want).all(|(g, w)| {
-            let wraps = width == EpilogueWidth::I32 && i32::try_from(w.0).is_err();
-            g.1 == w.1 && (g.0 == w.0 || wraps && g.0 as i32 == w.0 as i32)
-        })
+/// Largest norm that lets a batch of these queries accumulate in `i32`, and one that does not.
+const MAX_NORMS: [u32; 2] = [0, u32::MAX];
+
+#[test]
+fn single_query_kernels_equal_the_reference() {
+    let mut rng = Lcg(7);
+    for n_blocks in BLOCKS {
+        let n = 2 * MAX_DOCS + 9;
+        let rows = Rows::random(&mut rng, n, n_blocks);
+        let rows = if n_blocks % 2 == 1 {
+            rows.unaligned()
+        } else {
+            rows
+        };
+        let q = Query::random(&mut rng, n_blocks);
+        let want = q.scores(&rows);
+        let ids: Vec<usize> = (0..n + 40)
+            .map(|_| rng.range(0, n as i64 - 1) as usize)
+            .collect();
+        // Drops about half of the docs.
+        let mut sorted: Vec<i64> = want.iter().map(|w| w.0).collect();
+        sorted.sort_unstable();
+        let v_skip = sorted[n / 2];
+        for tier in SimdTier::supported() {
+            for (start, len) in [(0, n), (5, 1), (n - 6, 6), (n, 0), (3, MAX_DOCS + 1)] {
+                let mut got = vec![(0, 0); len];
+                no_allocs("score", || rows.view().score(tier, &q.row, start, &mut got));
+                assert_eq!(got, want[start..start + len], "{tier:?} {n_blocks} {start}");
+                let mut vals = vec![0; len];
+                rows.view().values(tier, &q.row, start, &mut vals);
+                assert!(
+                    vals.iter().eq(got.iter().map(|g| &g.0)),
+                    "{tier:?} {n_blocks}"
+                );
+            }
+            for len in [0, 1, 7, n, ids.len()] {
+                let mut got = vec![(0, 0); len];
+                no_allocs("score_ids", || {
+                    rows.view()
+                        .score_ids(tier, &q.row, i64::MIN, &ids, &mut got);
+                });
+                let all: Vec<_> = ids[..len].iter().map(|&d| want[d]).collect();
+                assert_eq!(got, all, "{tier:?} {n_blocks} {len}");
+                rows.view()
+                    .score_ids(tier, &q.row, v_skip, &ids[..len], &mut got);
+                let kept = |w: (i64, u64)| if w.0 < v_skip { (i64::MIN, 0) } else { w };
+                assert!(
+                    got.iter()
+                        .eq(all.iter().map(|&w| kept(w)).collect::<Vec<_>>().iter())
+                );
+            }
+        }
+    }
+}
+
+/// With `i32` accumulation a score outside `[-2^31, 2^31)` is off by a multiple of `2^32`.
+#[test]
+fn batch_kernels_equal_the_reference() {
+    let mut rng = Lcg(11);
+    let mut wrapped = 0;
+    for n_blocks in BLOCKS {
+        let n = 200;
+        let rows = Rows::random(&mut rng, n, n_blocks);
+        let qs: Vec<Query> = (0..MAX_BATCH_Q)
+            .map(|_| Query::random(&mut rng, n_blocks))
+            .collect();
+        let want: Vec<_> = qs.iter().map(|q| q.scores(&rows)).collect();
+        let ids: Vec<usize> = (0..n)
+            .map(|_| rng.range(0, n as i64 - 1) as usize)
+            .collect();
+        let mut bufs = BatchBufs::new();
+        for tier in SimdTier::supported() {
+            for (nq, max_norm) in (0..=MAX_BATCH_Q).flat_map(|q| MAX_NORMS.map(|m| (q, m))) {
+                let batch = RowBatch::new(tier, qs[..nq].iter().map(|q| &q.row), max_norm);
+                assert_eq!((batch.len(), batch.is_empty()), (nq, nq == 0));
+                for count in [0, 1, 3, 4, 71, MAX_DOCS] {
+                    for start in [0, 2, n - count] {
+                        for docs in [Docs::From(start), Docs::Ids(&ids[start..])] {
+                            let got = no_allocs("RowBatch::score", || {
+                                batch.score(&rows.view(), docs, count, &mut bufs)
+                            });
+                            assert_eq!(got.len(), nq);
+                            for (want, got) in want.iter().zip(got) {
+                                for (j, &(v, e)) in got[..count].iter().enumerate() {
+                                    let d = match docs {
+                                        Docs::From(s) => s + j,
+                                        Docs::Ids(ids) => ids[j],
+                                    };
+                                    let want = want[d];
+                                    let same =
+                                        v == want.0 || max_norm == 0 && v as i32 == want.0 as i32;
+                                    wrapped += usize::from(v != want.0);
+                                    assert!(same && e == want.1, "{tier:?} {nq} {max_norm} {d}");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(wrapped > 0, rows::has_i32_batch());
+}
+
+#[test]
+fn i16_query_kernel_equals_the_reference() {
+    let mut rng = Lcg(13);
+    for n_blocks in BLOCKS {
+        let rows = Rows::random(&mut rng, 5, n_blocks);
+        for extreme in [false, true] {
+            let q: Vec<i16> = (0..n_blocks * 32)
+                .map(|_| {
+                    if extreme {
+                        i16::MIN
+                    } else {
+                        rng.range(-32768, 32767) as i16
+                    }
+                })
+                .collect();
+            let sums: Vec<i32> = q
+                .chunks(32)
+                .map(|b| b.iter().map(|&x| i32::from(x)).sum())
+                .collect();
+            for (d, doc) in rows.blocks.iter().enumerate() {
+                let want: i64 = doc
+                    .iter()
+                    .zip(q.chunks(32))
+                    .flat_map(|((codes, zp, step), q)| {
+                        codes.iter().zip(q).map(|(&c, &q)| {
+                            (i64::from(*zp) + i64::from(*step) * i64::from(c)) * i64::from(q)
+                        })
+                    })
+                    .sum();
+                for tier in SimdTier::supported() {
+                    let got = no_allocs("value_i16", || rows.view().value_i16(tier, d, &q, &sums));
+                    assert_eq!(got, want, "{tier:?} {n_blocks} {extreme}");
+                }
+            }
+        }
+    }
 }
 
 #[test]
 fn epilogue_width_is_i32_exactly_when_the_score_bound_fits() {
-    let q = |q_l2, q_res_l2| BatchQuery {
-        q_i8: &[],
-        q_quads: &[],
-        q_scales: &[],
-        qhat_sums: &[],
-        bias_128: &[],
-        q_l2,
-        q_res_l2,
-    };
-    let of = |qs: &[BatchQuery<'_>], d| EpilogueWidth::for_norms(qs, d);
+    let of = EpilogueWidth::for_query;
     // (2^15 + 2^15) * 2^15 = 2^31 is the first bound that does not fit.
-    let edge = q(1 << 15, 1 << 15);
-    assert_eq!(of(&[edge], (1 << 15) - 1), EpilogueWidth::I32);
-    assert_eq!(of(&[edge], 1 << 15), EpilogueWidth::I64);
-    // Either norm alone can cross the bound, and one query is enough.
-    let unit = q(32767, 300);
-    assert_eq!(of(&[unit, unit], 32900), EpilogueWidth::I32);
-    assert_eq!(of(&[unit, q(1 << 17, 0)], 32900), EpilogueWidth::I64);
-    assert_eq!(of(&[unit, q(0, 1 << 17)], 32900), EpilogueWidth::I64);
+    assert_eq!(of(1 << 15, 1 << 15, (1 << 15) - 1), EpilogueWidth::I32);
+    assert_eq!(of(1 << 15, 1 << 15, 1 << 15), EpilogueWidth::I64);
+    // Either norm alone can cross the bound.
+    assert_eq!(of(32767, 300, 32900), EpilogueWidth::I32);
+    assert_eq!(of(1 << 17, 0, 32900), EpilogueWidth::I64);
+    assert_eq!(of(0, 1 << 17, 32900), EpilogueWidth::I64);
     // No overflow at the ends of the types.
-    assert_eq!(of(&[q(u64::MAX, u64::MAX)], u32::MAX), EpilogueWidth::I64);
-    assert_eq!(of(&[], u32::MAX), EpilogueWidth::I32);
+    assert_eq!(of(u64::MAX, u64::MAX, u32::MAX), EpilogueWidth::I64);
 }
 
 #[test]
-fn batch_kernel_is_bit_identical_to_single_query_kernel() {
-    let tiers = SimdTier::supported();
-    eprintln!("batch parity tiers: {tiers:?}");
-    let mut rng = Lcg(7);
-    for &n_blocks in &[1usize, 3, 24] {
-        let t = tiles(&mut rng, 5, n_blocks);
-        for nq in 0..=MAX_BATCH_Q {
-            let qs: Vec<Q> = (0..nq).map(|_| query(&mut rng, n_blocks)).collect();
-            let views: Vec<BatchQuery<'_>> = qs.iter().map(view).collect();
-            for (tier, width) in tiers.iter().flat_map(|&t| WIDTHS.map(|w| (t, w))) {
-                let pack = BatchQueryPack::new(tier, width, t.n_blocks, &views);
-                assert_eq!(pack.len(), nq);
-                assert_eq!(pack.is_empty(), nq == 0);
-                // Full range, a ragged tail (valid not a multiple of 4 or 16), an offset start,
-                // and an empty valid slice.
-                for &(start, nt, valid) in &[
-                    (0usize, 5usize, 80usize),
-                    (0, 5, 71),
-                    (2, 3, 33),
-                    (4, 1, 1),
-                    (0, 0, 0),
-                ] {
-                    let (got, allocs) = batch_packed(&pack, &t, start, nt, valid);
-                    assert_eq!(
-                        allocs, 0,
-                        "BatchQueryPack::score_tiles_tracked allocated {allocs} times on {tier:?} (nq={nq}, valid={valid})"
-                    );
-                    for (q, g) in qs.iter().zip(&got) {
-                        let want = single(SimdTier::scalar(), &t, start, nt, valid, q);
-                        assert_eq!(single(tier, &t, start, nt, valid, q), want, "{tier:?}");
-                        assert!(matches(width, g, &want), "{tier:?} {width:?}");
-                    }
-                }
-                if n_blocks == 24 && (nq == 0 || nq == 3 || nq == MAX_BATCH_Q) {
-                    assert_eq!(
-                        batch(tier, width, &t, 0, 5, 71, &qs),
-                        batch_packed(&pack, &t, 0, 5, 71).0
-                    );
-                }
-            }
-        }
+fn kernels_reject_out_of_range_inputs_on_every_tier() {
+    fn panics<T>(what: &str, f: impl FnOnce() -> T) {
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            f();
+        }));
+        assert!(r.is_err(), "{what} accepted");
     }
-    // Above MAX_BLOCKS_INLINE (64) to exercise 65-block batch parity across tiers.
-    let t65 = tiles(&mut rng, 1, 65);
-    let qs65: Vec<Q> = (0..2).map(|_| query(&mut rng, 65)).collect();
-    let views65: Vec<BatchQuery<'_>> = qs65.iter().map(view).collect();
-    for (tier, width) in tiers.iter().flat_map(|&t| WIDTHS.map(|w| (t, w))) {
-        let pack = BatchQueryPack::new(tier, width, t65.n_blocks, &views65);
-        let (got, allocs) = batch_packed(&pack, &t65, 0, 1, TILE_DOCS);
-        assert_eq!(allocs, 0, "65-block batch allocated on {tier:?}");
-        for (q, g) in qs65.iter().zip(&got) {
-            let want = single(SimdTier::scalar(), &t65, 0, 1, TILE_DOCS, q);
-            assert_eq!(single(tier, &t65, 0, 1, TILE_DOCS, q), want, "{tier:?}");
-            assert!(matches(width, g, &want), "{tier:?} {width:?}");
-        }
+    let mut rng = Lcg(17);
+    let rows = Rows::random(&mut rng, 20, 5);
+    let v = rows.view();
+    let (q, other) = (Query::random(&mut rng, 5), Query::random(&mut rng, 9));
+    let (codes, metas, norms) = (vec![0u8; 512], vec![0i16; 32], vec![0u32; 2]);
+    for (n, len) in [(0, 0), (1, 256), (2, 512)] {
+        let v = RowCodes::new(5, &codes[..len], &metas[..n * 16], &norms[..n], &norms[..n]);
+        assert_eq!((v.len(), v.is_empty()), (n, n == 0));
     }
-}
-
-#[test]
-#[ignore = "throughput kill test; run in release with --ignored --nocapture"]
-fn batch_kernel_throughput_kill_test() {
-    let (tier, width) = (SimdTier::detect(), EpilogueWidth::I32);
-    let n_blocks = 24; // 768 dims
-    for &n_docs in &[100_000usize, 1_000_000] {
-        let mut rng = Lcg(11);
-        let nt = n_docs / TILE_DOCS;
-        let t = tiles(&mut rng, nt, n_blocks);
-        let qs: Vec<Q> = (0..MAX_BATCH_Q)
-            .map(|_| query(&mut rng, n_blocks))
-            .collect();
-        let reps = if n_docs > 200_000 { 3 } else { 20 };
-        let _ = batch(tier, width, &t, 0, nt, n_docs, &qs[..1]);
-        let t0 = Instant::now();
-        for _ in 0..reps {
-            for q in &qs {
-                std::hint::black_box(single(tier, &t, 0, nt, n_docs, q));
-            }
-        }
-        let s = t0.elapsed().as_secs_f64() / (reps * qs.len()) as f64;
-        let par = |bq: usize| {
-            use rayon::prelude::*;
-            let chunk_tiles = 256usize;
-            let views: Vec<BatchQuery<'_>> = qs.iter().map(view).collect();
-            let packs: Vec<BatchQueryPack<'_>> = views
-                .chunks(bq)
-                .map(|chunk| BatchQueryPack::new(tier, width, n_blocks, chunk))
-                .collect();
-            let t0 = Instant::now();
-            for _ in 0..reps {
-                for (group, pack) in qs.chunks(bq).zip(&packs) {
-                    (0..nt.div_ceil(chunk_tiles))
-                        .into_par_iter()
-                        .for_each(|ci| {
-                            let st = ci * chunk_tiles;
-                            let n = chunk_tiles.min(nt - st);
-                            if group.len() == 1 {
-                                std::hint::black_box(single(
-                                    tier,
-                                    &t,
-                                    st,
-                                    n,
-                                    n * TILE_DOCS,
-                                    &group[0],
-                                ));
-                            } else {
-                                let mut outs: Vec<Vec<(i64, u64)>> = (0..pack.len())
-                                    .map(|_| vec![(0, 0); n * TILE_DOCS])
-                                    .collect();
-                                let mut refs: Vec<&mut [(i64, u64)]> =
-                                    outs.iter_mut().map(|o| o.as_mut_slice()).collect();
-                                pack.score_tiles_tracked(
-                                    st,
-                                    n,
-                                    n * TILE_DOCS,
-                                    &t.codes,
-                                    &t.zps,
-                                    &t.steps,
-                                    &t.r_l2,
-                                    &t.d_hat_l2,
-                                    &mut refs,
-                                );
-                                std::hint::black_box(outs);
-                            }
-                        });
-                }
-            }
-            t0.elapsed().as_secs_f64() / (reps * qs.len()) as f64
-        };
-        let p1 = par(1);
-        for &bq in &[2usize, 4, 8] {
-            let pb = par(bq);
-            println!(
-                "n={n_docs} {}T: single {:.2} ms/q | batch Q={bq} {:.2} ms/q  ({:.2}x)",
-                rayon::current_num_threads(),
-                p1 * 1e3,
-                pb * 1e3,
-                p1 / pb
-            );
-        }
-        let views: Vec<BatchQuery<'_>> = qs.iter().map(view).collect();
-        for &bq in &[1usize, 2, 4, 8] {
-            let packs: Vec<BatchQueryPack<'_>> = views
-                .chunks(bq)
-                .map(|chunk| BatchQueryPack::new(tier, width, n_blocks, chunk))
-                .collect();
-            let t0 = Instant::now();
-            for _ in 0..reps {
-                for pack in &packs {
-                    std::hint::black_box(batch_packed(pack, &t, 0, nt, n_docs).0);
-                }
-            }
-            let b = t0.elapsed().as_secs_f64() / (reps * qs.len()) as f64;
-            println!(
-                "n={n_docs} 1T: single {:.2} ms/q | batch Q={bq} {:.2} ms/q  ({:.2}x)",
-                s * 1e3,
-                b * 1e3,
-                s / b
-            );
+    panics("short codes", || {
+        RowCodes::new(5, &codes[1..], &metas, &norms, &norms)
+    });
+    panics("short metas", || {
+        RowCodes::new(5, &codes, &metas[1..], &norms, &norms)
+    });
+    panics("short r_l2", || {
+        RowCodes::new(5, &codes, &metas, &norms[1..], &norms)
+    });
+    panics("short d_hat_l2", || {
+        RowCodes::new(5, &codes, &metas, &norms, &norms[1..])
+    });
+    panics("no blocks", || RowCodes::new(0, &[], &[], &norms, &norms));
+    let mut bufs = BatchBufs::new();
+    let many = [&q.row; MAX_BATCH_Q + 1];
+    let q16 = vec![1i16; 5 * 32];
+    for tier in SimdTier::supported() {
+        let mut out = [(0, 0); 2];
+        panics("range past the end", || v.score(tier, &q.row, 19, &mut out));
+        panics("start past the end", || {
+            v.score(tier, &q.row, usize::MAX, &mut out)
+        });
+        panics("id past the end", || {
+            v.score_ids(tier, &q.row, i64::MIN, &[3, 20], &mut out)
+        });
+        panics("too few ids", || {
+            v.score_ids(tier, &q.row, i64::MIN, &[3], &mut out)
+        });
+        panics("query of other rows", || {
+            v.score(tier, &other.row, 0, &mut out)
+        });
+        panics("i16 id", || v.value_i16(tier, 20, &q16, &[32; 5]));
+        panics("i16 dims", || v.value_i16(tier, 0, &q16[1..], &[32; 5]));
+        panics("i16 blocks", || v.value_i16(tier, 0, &q16[..128], &[32; 4]));
+        // Ids past the scored ones are only hints.
+        let ids = [3, 4, 20, usize::MAX, 1 << 60];
+        v.score_ids(tier, &q.row, i64::MIN, &ids, &mut out);
+        panics("batch size", || RowBatch::new(tier, many.into_iter(), 0));
+        for nq in [1, 2, MAX_BATCH_Q] {
+            let batch = RowBatch::new(tier, many[..nq].iter().copied(), 0);
+            let mut score = |docs, count| batch.score(&v, docs, count, &mut bufs).len();
+            assert_eq!(score(Docs::Ids(&ids), 2), nq);
+            panics("batch range", || score(Docs::From(19), 2));
+            panics("batch start", || score(Docs::From(usize::MAX), 1));
+            panics("batch id", || score(Docs::Ids(&[20]), 1));
+            panics("batch ids", || score(Docs::Ids(&[3]), 2));
+            let many = Rows::random(&mut Lcg(1), MAX_DOCS + 1, 5);
+            panics("batch count", || {
+                batch
+                    .score(&many.view(), Docs::From(0), MAX_DOCS + 1, &mut bufs)
+                    .len()
+            });
+            let batch = RowBatch::new(tier, [&other.row; 2][..nq.min(2)].iter().copied(), 0);
+            panics("batch of other rows", || {
+                batch.score(&v, Docs::From(0), 1, &mut bufs).len()
+            });
         }
     }
 }

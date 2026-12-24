@@ -1,15 +1,22 @@
 //! `UFV3` index file format (version 4): header, layout and (de)serialization.
 //!
 //! Little-endian: the 44-byte header (magic, version, logical and padded dimension, row count,
-//! block size, tile width, `S_REF`), then the columns `tile_codes`, `tile_zps`, `tile_steps`,
-//! `r_l2`, `d_hat_l2`, `u_sq`, then a trailer: the CRC32 of every preceding byte.
+//! block size, tile width, `S_REF`), then the columns codes, zero points, steps, `r_l2`,
+//! `d_hat_l2`, `u_sq`, then a trailer: the CRC32 of every preceding byte.
+//!
+//! The first three columns are in tiles of [`TILE_DOCS`] docs, the last tile padded with docs of
+//! codes and zero points 0 and steps 1. A tile holds per block 512 code bytes (`code ^ 0x80`): for
+//! each 4 docs, 8 times 4 codes of each doc; and per block one zero point and one step per doc.
+//! In RAM the rows are doc-contiguous ([`QuantRows`]); [`write_tiles`] and [`read_tiles`] convert.
 
-use super::build::{MAX_STEP, huge_vec};
+use super::build::MAX_STEP;
 use super::exact::{ExactStore, open_exact_file};
+use super::rows::QuantRows;
 use super::{VerifiedIndex, ceilsqrt_u64, padded_dim_for};
 use crate::disk::checksum::{FileChecksums, VerifyingReader};
 use crate::error::{Result, UltrafineError};
-use crate::simd::{TILE_BLOCK_BYTES, TILE_DOCS};
+use crate::simd::TILE_DOCS;
+use crate::simd::rows::{GROUP_BLOCKS, code_offset, zp_offset};
 use crate::types::{BLOCK_SIZE, S_REF};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, BufWriter, Read, Write};
@@ -24,6 +31,9 @@ const UFV3_VERSION: u32 = 4;
 const UFV3_HEADER_LEN: usize = 44;
 
 const UFV3_TRAILER_LEN: usize = 4;
+
+/// Code bytes of one block of a tile.
+const TILE_BLOCK_BYTES: usize = TILE_DOCS * BLOCK_SIZE;
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -57,9 +67,6 @@ fn checked_n_docs(n_docs_u64: u64, padded_dim: usize) -> Result<usize> {
 struct Ufv3Layout {
     n_docs: usize,
     n_blocks: usize,
-    n_tiles: usize,
-    tile_codes_bytes: usize,
-    tile_meta_elems: usize,
     expected_ufv_len: u64,
     expected_exact_bytes: usize,
 }
@@ -67,26 +74,106 @@ struct Ufv3Layout {
 fn checked_ufv3_layout(n_docs_u64: u64, padded_dim: usize) -> Result<Ufv3Layout> {
     let n_blocks = padded_dim / BLOCK_SIZE;
     let n_docs = checked_n_docs(n_docs_u64, padded_dim)?;
-    let n_tiles = n_docs.div_ceil(TILE_DOCS);
-    let tile_codes_bytes = n_tiles * n_blocks * TILE_BLOCK_BYTES;
-    let tile_meta_elems = n_tiles * n_blocks * TILE_DOCS;
-    let tile_meta_bytes = tile_meta_elems * 2;
-    let r_bytes = n_docs * 4;
-    let expected_ufv_len = (UFV3_HEADER_LEN as u64)
-        + tile_codes_bytes as u64
-        + (tile_meta_bytes as u64) * 2
-        + (r_bytes as u64) * 4
-        + UFV3_TRAILER_LEN as u64;
-    let expected_exact_bytes = n_docs * padded_dim * 2;
+    let tile_bytes = n_blocks * (TILE_BLOCK_BYTES + TILE_DOCS * 4);
+    let expected_ufv_len = (UFV3_HEADER_LEN + UFV3_TRAILER_LEN) as u64
+        + n_docs.div_ceil(TILE_DOCS) as u64 * tile_bytes as u64
+        + n_docs as u64 * 16;
     Ok(Ufv3Layout {
         n_docs,
         n_blocks,
-        n_tiles,
-        tile_codes_bytes,
-        tile_meta_elems,
         expected_ufv_len,
-        expected_exact_bytes,
+        expected_exact_bytes: n_docs * padded_dim * 2,
     })
+}
+
+/// Offset in a tile's codes of codes `4 * g..4 * g + 4` of block `b` of its doc `lane`.
+#[inline(always)]
+const fn tile_offset(b: usize, lane: usize, g: usize) -> usize {
+    b * TILE_BLOCK_BYTES + lane / 4 * 4 * BLOCK_SIZE + g * 16 + lane % 4 * 4
+}
+
+/// Write the tiled columns of `rows`.
+fn write_tiles<W: Write>(w: &mut W, n_blocks: usize, rows: &QuantRows) -> std::io::Result<()> {
+    let tiles = || {
+        (0..rows.len())
+            .step_by(TILE_DOCS)
+            .map(|d| d..(d + TILE_DOCS).min(rows.len()))
+    };
+    let mut codes = vec![0u8; n_blocks * TILE_BLOCK_BYTES];
+    for docs in tiles() {
+        codes.fill(0);
+        for (lane, doc) in docs.enumerate() {
+            let row = rows.row(doc).0;
+            for b in 0..n_blocks {
+                for g in 0..BLOCK_SIZE / 4 {
+                    let from = code_offset(b, 4 * g);
+                    let quad = u32::from_ne_bytes(*row[from..].first_chunk().expect("4 codes"));
+                    let to = tile_offset(b, lane, g);
+                    codes[to..to + 4].copy_from_slice(&(quad ^ 0x8080_8080).to_ne_bytes());
+                }
+            }
+        }
+        w.write_all(&codes)?;
+    }
+    let mut metas = vec![0i16; n_blocks * TILE_DOCS];
+    for (at, padding) in [(0, 0), (GROUP_BLOCKS, 1)] {
+        for docs in tiles() {
+            metas.fill(padding);
+            for (lane, doc) in docs.enumerate() {
+                let row = rows.row(doc).1;
+                for b in 0..n_blocks {
+                    metas[b * TILE_DOCS + lane] = row[zp_offset(b) + at];
+                }
+            }
+            write_le_slice(w, &metas)?;
+        }
+    }
+    Ok(())
+}
+
+/// Read what [`write_tiles`] wrote into `rows`, which are zero. `Some` is a step that no block has:
+/// an error unless a checksum mismatch explains it.
+fn read_tiles<R: Read>(
+    r: &mut R,
+    n_blocks: usize,
+    rows: &mut QuantRows,
+) -> std::io::Result<Option<u16>> {
+    let n = rows.len();
+    let mut rows = rows.tail_mut(0);
+    let tiles = || (0..n).step_by(TILE_DOCS).map(|d| d..(d + TILE_DOCS).min(n));
+    let mut codes = vec![0u8; n_blocks * TILE_BLOCK_BYTES];
+    for docs in tiles() {
+        r.read_exact(&mut codes)?;
+        for (lane, doc) in docs.enumerate() {
+            let row = rows.row_mut(doc).0;
+            for b in 0..n_blocks {
+                for g in 0..BLOCK_SIZE / 4 {
+                    let from = tile_offset(b, lane, g);
+                    let quad = u32::from_ne_bytes(*codes[from..].first_chunk().expect("4 codes"));
+                    let to = code_offset(b, 4 * g);
+                    row[to..to + 4].copy_from_slice(&(quad ^ 0x8080_8080).to_ne_bytes());
+                }
+            }
+        }
+    }
+    let mut bad_step = None;
+    let mut metas = vec![0i16; n_blocks * TILE_DOCS];
+    for at in [0, GROUP_BLOCKS] {
+        for docs in tiles() {
+            read_le_slice(r, &mut metas)?;
+            if at != 0 && bad_step.is_none() {
+                let mut steps = metas.iter().map(|&s| s as u16);
+                bad_step = steps.find(|&s| s == 0 || s > MAX_STEP);
+            }
+            for (lane, doc) in docs.enumerate() {
+                let row = rows.row_mut(doc).1;
+                for b in 0..n_blocks {
+                    row[zp_offset(b) + at] = metas[b * TILE_DOCS + lane];
+                }
+            }
+        }
+    }
+    Ok(bad_step)
 }
 
 mod sealed {
@@ -120,12 +207,12 @@ macro_rules! impl_le_int {
     };
 }
 
-impl_le_int!(i16, u16, u32, u64);
+impl_le_int!(i16, u32, u64);
 
 pub(super) fn write_le_slice<T: LeInt, W: Write>(w: &mut W, slice: &[T]) -> std::io::Result<()> {
     #[cfg(target_endian = "little")]
     {
-        // SAFETY: `T` is a fixed-width integer (`i16`/`u16`/`u32`/`u64`) with no padding bytes;
+        // SAFETY: `T` is a fixed-width integer (`i16`/`u32`/`u64`) with no padding bytes;
         // alignment 1 for `&[u8]` is always satisfied.
         let bytes = unsafe {
             std::slice::from_raw_parts(slice.as_ptr().cast::<u8>(), std::mem::size_of_val(slice))
@@ -144,7 +231,7 @@ pub(super) fn write_le_slice<T: LeInt, W: Write>(w: &mut W, slice: &[T]) -> std:
 fn read_le_slice<T: LeInt, R: Read>(r: &mut R, slice: &mut [T]) -> std::io::Result<()> {
     #[cfg(target_endian = "little")]
     {
-        // SAFETY: `T` is a fixed-width integer (`i16`/`u16`/`u32`/`u64`) with no padding bytes,
+        // SAFETY: `T` is a fixed-width integer (`i16`/`u32`/`u64`) with no padding bytes,
         // populated directly from disk in little-endian order.
         let bytes = unsafe {
             std::slice::from_raw_parts_mut(
@@ -236,18 +323,11 @@ fn check_row_bounds(padded_dim: usize, r_l2: &[u32], d_hat_l2: &[u32], u_sq: &[u
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn write_ufv3_file(
+pub(super) fn write_ufv_file(
     ufv_path: &Path,
     logical_dim: usize,
     padded_dim: usize,
-    n_docs: usize,
-    tile_codes: &[i8],
-    tile_zps: &[i16],
-    tile_steps: &[u16],
-    r_l2: &[u32],
-    d_hat_l2: &[u32],
-    u_sq: &[u64],
+    rows: &QuantRows,
 ) -> Result<()> {
     let logical_dim_u32 =
         u32::try_from(logical_dim).map_err(|_| UltrafineError::InvalidDim { dim: logical_dim })?;
@@ -269,21 +349,15 @@ pub(super) fn write_ufv3_file(
         w.write_all(&UFV3_VERSION.to_le_bytes())?;
         w.write_all(&logical_dim_u32.to_le_bytes())?;
         w.write_all(&padded_dim_u32.to_le_bytes())?;
-        w.write_all(&(n_docs as u64).to_le_bytes())?;
+        w.write_all(&(rows.len() as u64).to_le_bytes())?;
         w.write_all(&(BLOCK_SIZE as u32).to_le_bytes())?;
         w.write_all(&(TILE_DOCS as u32).to_le_bytes())?;
         w.write_all(&S_REF.to_le_bytes())?;
 
-        // SAFETY: `i8` and `u8` have identical layout (size 1, alignment 1).
-        let raw_codes = unsafe {
-            std::slice::from_raw_parts(tile_codes.as_ptr().cast::<u8>(), tile_codes.len())
-        };
-        w.write_all(raw_codes)?;
-        write_le_slice(&mut w, tile_zps)?;
-        write_le_slice(&mut w, tile_steps)?;
-        write_le_slice(&mut w, r_l2)?;
-        write_le_slice(&mut w, d_hat_l2)?;
-        write_le_slice(&mut w, u_sq)?;
+        write_tiles(&mut w, padded_dim / BLOCK_SIZE, rows)?;
+        write_le_slice(&mut w, &rows.r_l2)?;
+        write_le_slice(&mut w, &rows.d_hat_l2)?;
+        write_le_slice(&mut w, &rows.u_sq)?;
         let crc = w.hasher.finalize();
         let mut w = w.inner;
         w.write_all(&crc.to_le_bytes())?;
@@ -302,17 +376,11 @@ impl VerifiedIndex {
     /// `Io` when a file cannot be written, synced or renamed.
     pub fn save(&self, dir: &Path) -> Result<()> {
         fs::create_dir_all(dir)?;
-        write_ufv3_file(
+        write_ufv_file(
             &dir.join("index.ufv"),
             self.logical_dim,
             self.padded_dim,
-            self.n_docs,
-            &self.tile_codes,
-            &self.tile_zps,
-            &self.tile_steps,
-            &self.r_l2,
-            &self.d_hat_l2,
-            &self.u_sq,
+            &self.rows,
         )?;
         let exact_path = dir.join("exact_i16.bin");
 
@@ -450,30 +518,12 @@ impl VerifiedIndex {
                 )));
             }
 
-            let mut tile_codes = huge_vec(layout.tile_codes_bytes, 0i8);
-            // SAFETY: `i8` and `u8` have identical layout (size 1, alignment 1).
-            let raw_codes = unsafe {
-                std::slice::from_raw_parts_mut(
-                    tile_codes.as_mut_ptr().cast::<u8>(),
-                    layout.tile_codes_bytes,
-                )
-            };
-            reader.read_exact(raw_codes)?;
-
-            let mut tile_zps = huge_vec(layout.tile_meta_elems, 0i16);
-            read_le_slice(&mut reader, &mut tile_zps)?;
-
-            let mut tile_steps = huge_vec(layout.tile_meta_elems, 0u16);
-            read_le_slice(&mut reader, &mut tile_steps)?;
-
-            let mut r_l2 = vec![0u32; layout.n_docs];
-            read_le_slice(&mut reader, &mut r_l2)?;
-
-            let mut d_hat_l2 = vec![0u32; layout.n_docs];
-            read_le_slice(&mut reader, &mut d_hat_l2)?;
-
-            let mut u_sq = vec![0u64; layout.n_docs];
-            read_le_slice(&mut reader, &mut u_sq)?;
+            let mut rows = QuantRows::zeroed(layout.n_blocks, layout.n_docs)
+                .ok_or_else(|| UltrafineError::CorruptIndex("index size overflow".to_string()))?;
+            let bad_step = read_tiles(&mut reader, layout.n_blocks, &mut rows)?;
+            read_le_slice(&mut reader, &mut rows.r_l2)?;
+            read_le_slice(&mut reader, &mut rows.d_hat_l2)?;
+            read_le_slice(&mut reader, &mut rows.u_sq)?;
             let crc = reader.hasher.take().map(crc32fast::Hasher::finalize);
             let mut trailer = [0u8; UFV3_TRAILER_LEN];
             reader.read_exact(&mut trailer)?;
@@ -484,12 +534,12 @@ impl VerifiedIndex {
             }
             reader.inner.finish()?;
 
-            if let Some(step) = tile_steps.iter().find(|&&s| s == 0 || s > MAX_STEP) {
+            if let Some(step) = bad_step {
                 return Err(UltrafineError::CorruptIndex(format!(
                     "index.ufv block step {step} is not in 1..={MAX_STEP}"
                 )));
             }
-            check_row_bounds(padded_dim, &r_l2, &d_hat_l2, &u_sq)?;
+            check_row_bounds(padded_dim, &rows.r_l2, &rows.d_hat_l2, &rows.u_sq)?;
 
             let exact = open_exact_file(
                 exact_path,
@@ -503,13 +553,7 @@ impl VerifiedIndex {
                 padded_dim,
                 n_blocks: layout.n_blocks,
                 n_docs: layout.n_docs,
-                n_tiles: layout.n_tiles,
-                tile_codes,
-                tile_zps,
-                tile_steps,
-                r_l2,
-                d_hat_l2,
-                u_sq,
+                rows,
                 max_rd: OnceLock::new(),
                 exact,
             });

@@ -13,13 +13,13 @@ mod finish;
 mod metric;
 mod mmr;
 mod query;
+mod rows;
 mod scan;
 mod segments;
 mod ufv;
 
 use crate::types::BLOCK_SIZE;
 
-pub(crate) use build::BULK_PAR_MIN_DOCS;
 pub use build::VerifiedIndexBuilder;
 #[cfg(test)]
 pub(crate) use certify::BySlot;
@@ -37,6 +37,8 @@ pub use metric::lean_bridge;
 pub use metric::u_sq_bound;
 pub(crate) use metric::{BlockBound, DocRec, HybridMapSpec, Identity, IntMapSpec, MapSpec};
 pub(crate) use mmr::mmr_select;
+pub(crate) use rows::BULK_PAR_MIN_DOCS;
+use rows::QuantRows;
 #[cfg(feature = "__internals")]
 pub use scan::{SCAN_FILTERED_INLINE, SCAN_PAR_MIN_DOCS_OVERRIDE};
 pub(crate) use scan::{SCAN_PAR_MIN_DOCS, ScanMask};
@@ -115,7 +117,7 @@ pub struct SearchResult {
     pub cert: SearchCertificate,
 }
 
-/// `INT8-block32-asym` vertical micro-block (`UFV3`) vector index with two-sided `L2` bounds,
+/// `INT8-block32-asym` vector index (`UFV3` on disk) with two-sided `L2` bounds,
 /// addressed by row slot. Top-k is exact relative to `INT16` brute force, ordered by
 /// (score desc, slot asc). The `f32` / `f64` constructors store unit codes and discard each
 /// row's norm, so scores are cosine; [`Self::from_i16_in_memory`] scores the given codes' raw dot
@@ -127,21 +129,8 @@ pub struct VerifiedIndex {
     padded_dim: usize,
     n_blocks: usize,
     n_docs: usize,
-    n_tiles: usize,
-    /// Vertically packed shifted `i8` codes (`c_u8 ^ 0x80`), `[n_tiles * n_blocks * 512]`.
-    tile_codes: Vec<i8>,
-    /// Vertically packed block zero-points `[n_tiles * n_blocks * TILE_DOCS]`.
-    tile_zps: Vec<i16>,
-    /// Vertically packed block steps `[n_tiles * n_blocks * TILE_DOCS]` (`>= 1`; padding lanes `1`).
-    tile_steps: Vec<u16>,
-    /// Whole-vector integer L2 residual norm `ceilsqrt(||d_ref - d_hat||_2^2)` per doc `[n_docs]`.
-    r_l2: Vec<u32>,
-    /// Whole-vector integer L2 norm `ceilsqrt(||d_hat||_2^2)` per doc `[n_docs]`.
-    d_hat_l2: Vec<u32>,
-    /// Exact squared norm `||u_d||_2^2` of the reference `i16` row per doc `[n_docs]` (the
-    /// integer Dot / L2 map needs it; persisted so an mmap open never scans
-    /// `exact_i16.bin`).
-    u_sq: Vec<u64>,
+    /// Quantized rows and their integer norms.
+    rows: QuantRows,
     /// `(max r_l2, max d_hat_l2)` over all docs: bounds every Stage-1 error term, so the
     /// integer Dot / L2 map can size its per-query shift soundly. Computed on first use.
     max_rd: OnceLock<(u32, u32)>,
@@ -174,15 +163,10 @@ impl VerifiedIndex {
         self.n_docs == 0
     }
 
-    /// Resident RAM bytes used by the compressed quantized index (`tile_codes + tile_zps + tile_steps + r_l2 + d_hat_l2 + u_sq`).
+    /// Resident RAM bytes of the quantized rows: codes, block parameters and integer norms.
     #[must_use]
     pub fn quantized_ram_bytes(&self) -> usize {
-        self.tile_codes.len()
-            + self.tile_zps.len() * 2
-            + self.tile_steps.len() * 2
-            + self.r_l2.len() * 4
-            + self.d_hat_l2.len() * 4
-            + self.u_sq.len() * 8
+        self.rows.ram_bytes()
     }
 
     /// Size of the exact `i16` fallback store (on disk if `mmap`, in RAM if `Memory`).
@@ -202,15 +186,15 @@ impl VerifiedIndex {
     pub(crate) fn max_rd(&self) -> (u32, u32) {
         *self.max_rd.get_or_init(|| {
             (
-                self.r_l2.iter().copied().max().unwrap_or(0),
-                self.d_hat_l2.iter().copied().max().unwrap_or(0),
+                self.rows.r_l2.iter().copied().max().unwrap_or(0),
+                self.rows.d_hat_l2.iter().copied().max().unwrap_or(0),
             )
         })
     }
 
     /// Exact `||u_d||_2^2` of doc `doc_idx`'s reference `i16` row (persisted, no exact read).
     pub(crate) fn u_sq(&self, doc_idx: usize) -> u64 {
-        self.u_sq[doc_idx]
+        self.rows.u_sq[doc_idx]
     }
 
     pub(crate) fn exact_doc_slice<'a>(

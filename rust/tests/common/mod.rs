@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 pub mod ids;
+pub mod rows;
 pub mod threads;
 
 use proptest::prelude::ProptestConfig;

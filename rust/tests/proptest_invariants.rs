@@ -1,7 +1,7 @@
 //! Property-based invariant tests (`proptest`) for `ultrafine-vec`.
 //!
 //! Verifies four core mathematical & engineering invariants:
-//! 1. SIMD vs scalar bit-for-bit parity (`dot_i16_i16`, `dot_i16_le_bytes`, tile kernels)
+//! 1. SIMD vs scalar bit-for-bit parity (`dot_i16_i16`, `dot_i16_le_bytes`, row kernels)
 //!    across arbitrary dims (esp. non-multiples of 32) & extreme values.
 //! 2. Cauchy–Schwarz bound soundness: `|exact_i16_dot - approx_i8_dot| <= err_bound`
 //!    (runtime bridge to Lean 4's `trackedDotL2_sound`).
@@ -10,6 +10,7 @@
 
 use crate::common;
 use common::ids::{IdName, rid};
+use common::rows::{Lcg, Query, Rows};
 use common::{cases, dropped_tiles};
 
 use std::cell::Cell;
@@ -18,9 +19,7 @@ use proptest::prelude::*;
 use tempfile::TempDir;
 use ultrafine_vec::VerifiedIndex;
 use ultrafine_vec::simd::{
-    QUADS_PER_BLOCK, SUBTILE_BLOCK_BYTES, SimdTier, TILE_BLOCK_BYTES, TILE_DOCS, dot_i16_i16,
-    dot_i16_i16_scalar, dot_i16_le_bytes, dot_i16_le_bytes_scalar,
-    score_filtered_tracked_with_tier, score_tiles_tracked_with_tier,
+    SimdTier, dot_i16_i16, dot_i16_i16_scalar, dot_i16_le_bytes, dot_i16_le_bytes_scalar,
 };
 use ultrafine_vec::{INLINE, Threads, payload};
 use ultrafine_vec::{Metric, SearchOptions, UltrafineError, UpsertRecord, VerifiedStore};
@@ -323,215 +322,25 @@ proptest! {
     }
 
     #[test]
-    fn prop_vertical_tiles_and_filtered_tier_parity(
-        n_tiles in 1usize..=5,
-        tail_drop in 0usize..16,
+    fn prop_row_kernels_equal_the_reference(
+        n in 1usize..=80,
         n_blocks in 1usize..=8,
+        picks in prop::collection::vec(any::<prop::sample::Index>(), 0..100),
         seed in any::<u64>(),
     ) {
-        let valid_docs = (n_tiles * TILE_DOCS).saturating_sub(tail_drop).max(1);
-        let eff_tiles = valid_docs.div_ceil(TILE_DOCS);
-        let padded_dim = n_blocks * 32;
-
-        let mut state = seed ^ 0x517c_c1b7_2722_0a95;
-        let mut next_u64 = || -> u64 {
-            state = state
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            state
-        };
-
-        let mut tile_codes = vec![0i8; eff_tiles * n_blocks * TILE_BLOCK_BYTES];
-        for c in &mut tile_codes {
-            *c = ((next_u64() >> 24) & 0xff) as i8;
+        let mut rng = Lcg(seed);
+        let rows = Rows::random(&mut rng, n, n_blocks);
+        let q = Query::random(&mut rng, n_blocks);
+        let want = q.scores(&rows);
+        let ids: Vec<usize> = picks.iter().map(|p| p.index(n)).collect();
+        for tier in SimdTier::supported() {
+            let mut all = vec![(0i64, 0u64); n];
+            rows.view().score(tier, &q.row, 0, &mut all);
+            prop_assert_eq!(&all, &want);
+            let mut some = vec![(0i64, 0u64); ids.len()];
+            rows.view().score_ids(tier, &q.row, i64::MIN, &ids, &mut some);
+            prop_assert!(some.iter().eq(ids.iter().map(|&d| &want[d])));
         }
-        let mut tile_zps = vec![0i16; eff_tiles * n_blocks * TILE_DOCS];
-        for z in &mut tile_zps {
-            *z = ((next_u64() >> 32) as i16).clamp(-32767, 32767);
-        }
-        let mut tile_steps = vec![1u16; eff_tiles * n_blocks * TILE_DOCS];
-        for s in &mut tile_steps {
-            *s = ((next_u64() % 512) + 1) as u16;
-        }
-        let r_l2: Vec<u32> = (0..valid_docs).map(|_| (next_u64() % 5000) as u32).collect();
-        let d_hat_l2: Vec<u32> = (0..valid_docs).map(|_| (next_u64() % 40000) as u32).collect();
-
-        let mut q_i8 = vec![0i8; padded_dim];
-        for q in &mut q_i8 {
-            *q = (((next_u64() >> 32) as i32) % 255 - 127) as i8;
-        }
-        let q_quads: Vec<i32> = q_i8
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|c| i32::from_ne_bytes([c[0] as u8, c[1] as u8, c[2] as u8, c[3] as u8]))
-            .collect();
-        let q_scales: Vec<i32> = (0..n_blocks).map(|_| ((next_u64() % 259) + 1) as i32).collect();
-        let mut qhat_sums = vec![0i32; n_blocks];
-        let mut bias_128 = vec![0i32; n_blocks];
-        for b in 0..n_blocks {
-            let qs: i32 = q_i8[b * 32..(b + 1) * 32].iter().map(|&x| x as i32).sum();
-            qhat_sums[b] = q_scales[b] * qs;
-            bias_128[b] = 128 * qs;
-        }
-        let q_l2 = 32767u64;
-        let q_res_l2 = 1234u64;
-
-        let mut out_simd = vec![(0i64, 0u64); valid_docs];
-        let mut out_scalar = vec![(0i64, 0u64); valid_docs];
-        score_tiles_tracked_with_tier(
-            SimdTier::detect(),
-            0,
-            eff_tiles,
-            valid_docs,
-            n_blocks,
-            &tile_codes,
-            &tile_zps,
-            &tile_steps,
-            &r_l2,
-            &d_hat_l2,
-            &q_i8,
-            &q_quads,
-            &q_scales,
-            &qhat_sums,
-            &bias_128,
-            q_l2,
-            q_res_l2,
-            &mut out_simd,
-        );
-        score_tiles_tracked_with_tier(
-            SimdTier::scalar(),
-            0,
-            eff_tiles,
-            valid_docs,
-            n_blocks,
-            &tile_codes,
-            &tile_zps,
-            &tile_steps,
-            &r_l2,
-            &d_hat_l2,
-            &q_i8,
-            &q_quads,
-            &q_scales,
-            &qhat_sums,
-            &bias_128,
-            q_l2,
-            q_res_l2,
-            &mut out_scalar,
-        );
-        prop_assert_eq!(&out_simd, &out_scalar);
-
-        #[cfg(target_arch = "x86_64")]
-        if std::is_x86_feature_detected!("avx2") {
-            let mut out_avx2 = vec![(0i64, 0u64); valid_docs];
-            score_tiles_tracked_with_tier(
-                SimdTier::try_new(ultrafine_vec::simd::TierKind::Avx2).unwrap(),
-                0,
-                eff_tiles,
-                valid_docs,
-                n_blocks,
-                &tile_codes,
-                &tile_zps,
-                &tile_steps,
-                &r_l2,
-                &d_hat_l2,
-                &q_i8,
-                &q_quads,
-                &q_scales,
-                &qhat_sums,
-                &bias_128,
-                q_l2,
-                q_res_l2,
-                &mut out_avx2,
-            );
-            prop_assert_eq!(&out_avx2, &out_scalar);
-        }
-
-        // Filtered runs exercising tile (>=4), subtile (2..=3), single (1), and unsorted IDs.
-        let mut allowed_ids = Vec::new();
-        for id in 0..valid_docs {
-            if (next_u64() % 3) != 0 {
-                allowed_ids.push(id);
-            }
-        }
-        // Append an unsorted tail if valid_docs >= 6
-        if valid_docs >= 6 {
-            allowed_ids.push(valid_docs - 1);
-            allowed_ids.push(0);
-            allowed_ids.push(valid_docs / 2);
-        }
-        let mut f_simd = vec![(0i64, 0u64); allowed_ids.len()];
-        let mut f_scalar = vec![(0i64, 0u64); allowed_ids.len()];
-        score_filtered_tracked_with_tier(
-            SimdTier::detect(),
-            &allowed_ids,
-            0,
-            allowed_ids.len(),
-            n_blocks,
-            &tile_codes,
-            &tile_zps,
-            &tile_steps,
-            &r_l2,
-            &d_hat_l2,
-            &q_i8,
-            &q_quads,
-            &q_scales,
-            &qhat_sums,
-            &bias_128,
-            q_l2,
-            q_res_l2,
-            &mut f_simd,
-        );
-        score_filtered_tracked_with_tier(
-            SimdTier::scalar(),
-            &allowed_ids,
-            0,
-            allowed_ids.len(),
-            n_blocks,
-            &tile_codes,
-            &tile_zps,
-            &tile_steps,
-            &r_l2,
-            &d_hat_l2,
-            &q_i8,
-            &q_quads,
-            &q_scales,
-            &qhat_sums,
-            &bias_128,
-            q_l2,
-            q_res_l2,
-            &mut f_scalar,
-        );
-        prop_assert_eq!(&f_simd, &f_scalar);
-        #[cfg(target_arch = "x86_64")]
-        if std::is_x86_feature_detected!("avx2") {
-            let mut f_avx2 = vec![(0i64, 0u64); allowed_ids.len()];
-            score_filtered_tracked_with_tier(
-                SimdTier::try_new(ultrafine_vec::simd::TierKind::Avx2).unwrap(),
-                &allowed_ids,
-                0,
-                allowed_ids.len(),
-                n_blocks,
-                &tile_codes,
-                &tile_zps,
-                &tile_steps,
-                &r_l2,
-                &d_hat_l2,
-                &q_i8,
-                &q_quads,
-                &q_scales,
-                &qhat_sums,
-                &bias_128,
-                q_l2,
-                q_res_l2,
-                &mut f_avx2,
-            );
-            prop_assert_eq!(&f_avx2, &f_scalar);
-        }
-        for (pos, &id) in allowed_ids.iter().enumerate() {
-            prop_assert_eq!(f_simd[pos], out_scalar[id]);
-        }
-        let _ = (QUADS_PER_BLOCK, SUBTILE_BLOCK_BYTES);
     }
 }
 

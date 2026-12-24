@@ -3,18 +3,15 @@
 //!
 //! `ULTRAFINE_FUZZ_CASES` sets the number of cases, `ULTRAFINE_FUZZ_SEED` the first seed.
 
+use crate::common::rows::{Query, Rows};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashSet};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use ultrafine_vec::simd::{
-    BatchQuery, EpilogueWidth, QUADS_PER_BLOCK, SimdTier, TILE_BLOCK_BYTES, TILE_DOCS,
-    dot_i16_i16_with_tier, dot_i16_le_bytes_with_tier, score_filtered_tracked_opts,
-    score_filtered_tracked_with_tier, score_tiles_batch_tracked_with_tier,
-    score_tiles_tracked_with_tier,
-};
+use ultrafine_vec::simd::rows::{BatchBufs, Docs, RowBatch};
+use ultrafine_vec::simd::{SimdTier, dot_i16_i16_with_tier, dot_i16_le_bytes_with_tier};
 use ultrafine_vec::{
     ExactVector, FieldIndexType, FilterExpr, FilterValue, HybridSearchOptions, ManualClock, Metric,
     MmrSearchOptions, Payload, RecordId, S_REF, SearchOptions, SparseSearchOptions, SparseVector,
@@ -658,67 +655,41 @@ fn raw_i16_index_matches_brute_force() {
     }
 }
 
-struct KernelQuery {
-    q_i8: Vec<i8>,
-    quads: Vec<i32>,
-    scales: Vec<i32>,
-    sums: Vec<i32>,
-    bias: Vec<i32>,
-    l2: u64,
-    res: u64,
+/// A query as `prepare_query` builds it: `|codes| <= 127`, scales in `1..=259`.
+fn kernel_query(r: &mut Rng, n_blocks: usize) -> Query {
+    let (kc, ks) = (r.below(5), r.below(5));
+    let blocks = (0..n_blocks)
+        .map(|_| {
+            let codes = std::array::from_fn(|_| extreme(r, kc, -127, 127) as i8);
+            (codes, extreme(r, ks, 1, 259) as i32)
+        })
+        .collect();
+    Query::new(blocks, r.next() >> 34, r.next() >> 34)
 }
 
-/// A query as `prepare_query` builds it: `|q_i8| <= 127`, scales in `1..=259`.
-fn kernel_query(r: &mut Rng, n_blocks: usize) -> KernelQuery {
-    let kind = r.below(5);
-    let q_i8: Vec<i8> = (0..n_blocks * 32)
-        .map(|_| extreme(r, kind, -127, 127) as i8)
-        .collect();
-    let kind = r.below(5);
-    let scales: Vec<i32> = (0..n_blocks)
-        .map(|_| extreme(r, kind, 1, 259) as i32)
-        .collect();
-    let block_sums: Vec<i32> = q_i8
-        .chunks(32)
-        .map(|b| b.iter().map(|&x| i32::from(x)).sum())
-        .collect();
-    let quads: Vec<i32> = q_i8
-        .chunks(4)
-        .map(|c| i32::from_ne_bytes([c[0] as u8, c[1] as u8, c[2] as u8, c[3] as u8]))
-        .collect();
-    assert_eq!(quads.len(), n_blocks * QUADS_PER_BLOCK);
-    KernelQuery {
-        sums: block_sums.iter().zip(&scales).map(|(s, c)| s * c).collect(),
-        bias: block_sums.iter().map(|s| 128 * s).collect(),
-        q_i8,
-        quads,
-        scales,
-        l2: r.next() >> 34,
-        res: r.next() >> 34,
-    }
-}
-
-/// Every tier this CPU has equals the scalar tier on extreme codes, zero points, steps and norms:
-/// tile scans with ragged tails, filtered gathers, batches, and the exact dots.
+/// Every tier this CPU has equals the reference on extreme codes, zero points, steps and norms:
+/// ranges, id lists, batches, and the exact dots.
 #[test]
-fn kernels_match_scalar_on_extreme_inputs() {
+fn kernels_match_the_reference_on_extreme_inputs() {
     let tiers = SimdTier::supported();
     eprintln!("fuzzed tiers: {tiers:?}");
-    let scalar = SimdTier::scalar();
+    let mut bufs = BatchBufs::new();
     for seed in seeds(600) {
         let r = &mut Rng(seed ^ 0x51D);
         let n_blocks = r.pick(&[1usize, 2, 3, 4, 7, 12, 65]);
-        let n_tiles = 1 + r.below(4);
-        let n = n_tiles * TILE_DOCS;
+        let n = 1 + r.below(64);
         let kinds: Vec<usize> = (0..5).map(|_| r.below(5)).collect();
-        let codes: Vec<i8> = (0..n_tiles * n_blocks * TILE_BLOCK_BYTES)
-            .map(|_| extreme(r, kinds[0], -128, 127) as i8)
-            .collect();
-        let zps: Vec<i16> = (0..n * n_blocks)
-            .map(|_| extreme(r, kinds[1], -32768, 32767) as i16)
-            .collect();
-        let steps: Vec<u16> = (0..n * n_blocks)
-            .map(|_| extreme(r, kinds[2], 1, 65535) as u16)
+        let blocks = (0..n)
+            .map(|_| {
+                let block = |_| {
+                    (
+                        std::array::from_fn(|_| extreme(r, kinds[0], 0, 255) as u8),
+                        extreme(r, kinds[1], -32768, 32767) as i16,
+                        extreme(r, kinds[2], 1, 65535) as u16,
+                    )
+                };
+                (0..n_blocks).map(block).collect()
+            })
             .collect();
         let norms = |r: &mut Rng, kind| -> Vec<u32> {
             (0..n)
@@ -726,112 +697,42 @@ fn kernels_match_scalar_on_extreme_inputs() {
                 .collect()
         };
         let (r_l2, d_hat) = (norms(r, kinds[3]), norms(r, kinds[4]));
-        let qs: Vec<KernelQuery> = (0..1 + r.below(8))
+        let rows = Rows::new(blocks, r_l2, d_hat);
+        let qs: Vec<Query> = (0..1 + r.below(8))
             .map(|_| kernel_query(r, n_blocks))
             .collect();
-        let start = r.below(n_tiles);
-        let nt = n_tiles - start;
-        let valid = (nt - 1) * TILE_DOCS + 1 + r.below(TILE_DOCS);
+        let start = r.below(n);
         let ids: Vec<usize> = (0..1 + r.below(40)).map(|_| r.below(n)).collect();
-        let base = r.below(ids.len());
-        let count = ids.len() - base;
-        let scan = |tier, q: &KernelQuery| {
-            let mut out = vec![(0i64, 0u64); valid];
-            score_tiles_tracked_with_tier(
-                tier, start, nt, valid, n_blocks, &codes, &zps, &steps, &r_l2, &d_hat, &q.q_i8,
-                &q.quads, &q.scales, &q.sums, &q.bias, q.l2, q.res, &mut out,
-            );
-            let mut picked = vec![(0i64, 0u64); count];
-            score_filtered_tracked_with_tier(
-                tier,
-                &ids,
-                base,
-                count,
-                n_blocks,
-                &codes,
-                &zps,
-                &steps,
-                &r_l2,
-                &d_hat,
-                &q.q_i8,
-                &q.quads,
-                &q.scales,
-                &q.sums,
-                &q.bias,
-                q.l2,
-                q.res,
-                &mut picked,
-            );
-            (out, picked)
-        };
-        let want: Vec<_> = qs.iter().map(|q| scan(scalar, q)).collect();
+        let count = 1 + r.below(ids.len());
+        let want: Vec<_> = qs.iter().map(|q| q.scores(&rows)).collect();
+        let picked = |w: &[(i64, u64)]| ids[..count].iter().map(|&d| w[d]).collect::<Vec<_>>();
         for &tier in &tiers {
             for (q, w) in qs.iter().zip(&want) {
-                assert!(scan(tier, q) == *w, "seed {seed} {tier:?} single");
-                // Filtered `i32` epilogue matches scalar modulo 2^32 even on overflowing inputs.
-                let mut picked32 = vec![(0i64, 0u64); count];
-                score_filtered_tracked_opts(
-                    tier,
-                    EpilogueWidth::I32,
-                    i64::MIN,
-                    &ids,
-                    base,
-                    count,
-                    n_blocks,
-                    &codes,
-                    &zps,
-                    &steps,
-                    &r_l2,
-                    &d_hat,
-                    &q.q_i8,
-                    &q.quads,
-                    &q.scales,
-                    &q.sums,
-                    &q.bias,
-                    q.l2,
-                    q.res,
-                    &mut picked32,
-                );
-                let same =
-                    |(a, b): (&(i64, u64), &(i64, u64))| a.0 as i32 == b.0 as i32 && a.1 == b.1;
-                assert!(
-                    picked32.iter().zip(&w.1).all(same),
-                    "seed {seed} {tier:?} i32 filtered"
-                );
+                let mut out = vec![(0i64, 0u64); n - start];
+                rows.view().score(tier, &q.row, start, &mut out);
+                assert!(out == w[start..], "seed {seed} {tier:?} range");
+                let mut out = vec![(0i64, 0u64); count];
+                rows.view()
+                    .score_ids(tier, &q.row, i64::MIN, &ids, &mut out);
+                assert!(out == picked(w), "seed {seed} {tier:?} ids");
             }
-            let views: Vec<BatchQuery<'_>> = qs
-                .iter()
-                .map(|q| BatchQuery {
-                    q_i8: &q.q_i8,
-                    q_quads: &q.quads,
-                    q_scales: &q.scales,
-                    qhat_sums: &q.sums,
-                    bias_128: &q.bias,
-                    q_l2: q.l2,
-                    q_res_l2: q.res,
-                })
-                .collect();
-            let batch = |width| {
-                let mut outs = vec![vec![(0i64, 0u64); valid]; qs.len()];
-                let mut refs: Vec<&mut [(i64, u64)]> =
-                    outs.iter_mut().map(Vec::as_mut_slice).collect();
-                score_tiles_batch_tracked_with_tier(
-                    tier, width, start, nt, valid, n_blocks, &codes, &zps, &steps, &r_l2, &d_hat,
-                    &views, &mut refs,
-                );
-                outs
-            };
-            for (o, w) in batch(EpilogueWidth::I64).iter().zip(&want) {
-                assert!(*o == w.0, "seed {seed} {tier:?} batch");
-            }
-            // The `i32` epilogue is the exact score modulo 2^32, whatever wraps on the way.
-            for (o, w) in batch(EpilogueWidth::I32).iter().zip(&want) {
-                let same =
-                    |(a, b): (&(i64, u64), &(i64, u64))| a.0 as i32 == b.0 as i32 && a.1 == b.1;
-                assert!(
-                    o.iter().zip(&w.0).all(same),
-                    "seed {seed} {tier:?} i32 batch"
-                );
+            // For docs of norm 0 the kernels may keep the score modulo 2^32, whatever wraps on
+            // the way; for the largest norm it is exact.
+            for max_norm in [0, u32::MAX] {
+                let batch = RowBatch::new(tier, qs.iter().map(|q| &q.row), max_norm);
+                let same = |(a, b): (&(i64, u64), &(i64, u64))| {
+                    a.1 == b.1 && (a.0 == b.0 || max_norm == 0 && a.0 as i32 == b.0 as i32)
+                };
+                let got = batch.score(&rows.view(), Docs::From(start), n - start, &mut bufs);
+                for (o, w) in got.iter().zip(&want) {
+                    let ok = o.iter().zip(&w[start..]).all(same);
+                    assert!(ok, "seed {seed} {tier:?} {max_norm} batch range");
+                }
+                let got = batch.score(&rows.view(), Docs::Ids(&ids), count, &mut bufs);
+                for (o, w) in got.iter().zip(&want) {
+                    let ok = o.iter().zip(&picked(w)).all(same);
+                    assert!(ok, "seed {seed} {tier:?} {max_norm} batch ids");
+                }
             }
         }
         let len = r.below(200);

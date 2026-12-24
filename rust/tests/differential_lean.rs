@@ -14,6 +14,7 @@ use ultrafine_vec::{VerifiedIndex, quantize_f32_to_i16};
 
 mod common;
 use common::ids::{IdName, rid, rids};
+use common::rows::{self, Query, Rows};
 use common::{cases, sparse_of};
 
 fn lean_bin_path() -> PathBuf {
@@ -1038,105 +1039,80 @@ fn differential_rust_vs_lean_cosine_skip_threshold() {
     }
 }
 
-/// One query and one tile range for the kernels, with rounded-up norms of the reconstructions.
+/// One query and a few docs for the kernels, with rounded-up norms of the reconstructions.
 struct KernelCase {
-    n_blocks: usize,
-    codes: Vec<i8>,
-    zps: Vec<i16>,
-    steps: Vec<u16>,
-    d_hat_l2: Vec<u32>,
-    q_i8: Vec<i8>,
-    q_scales: Vec<i32>,
-    q_l2: u64,
+    rows: Rows,
+    q: Query,
 }
 
-const KERNEL_DOCS: usize = 2 * ultrafine_vec::simd::TILE_DOCS;
+const KERNEL_DOCS: usize = 32;
+
+type DocBlock = ([u8; 32], i16, u16);
 
 impl KernelCase {
     /// Steps below `2^step_bits`, zero points below `2^zp_bits` and query scales up to `max_scale`.
-    fn new(
-        st: &mut u64,
-        n_blocks: usize,
-        step_bits: u32,
-        zp_bits: u32,
-        max_scale: u64,
-        q_i8: Vec<i8>,
-    ) -> Self {
-        use ultrafine_vec::simd::TILE_BLOCK_BYTES;
+    fn new(st: &mut u64, step_bits: u32, zp_bits: u32, max_scale: u64, q_i8: &[[i8; 32]]) -> Self {
         let mut below = |n: u64| {
             *st = st
                 .wrapping_mul(6364136223846793005)
                 .wrapping_add(1442695040888963407);
             (*st >> 33) % n
         };
-        let meta = KERNEL_DOCS * n_blocks;
-        let mut c = Self {
-            n_blocks,
-            codes: (0..2 * n_blocks * TILE_BLOCK_BYTES)
-                .map(|_| below(256) as u8 as i8)
-                .collect(),
-            zps: (0..meta)
-                .map(|_| (below(1 << zp_bits) as i32 - (1 << (zp_bits - 1))) as i16)
-                .collect(),
-            steps: (0..meta).map(|_| below(1 << step_bits) as u16).collect(),
-            d_hat_l2: Vec::new(),
-            q_i8,
-            q_scales: (0..n_blocks).map(|_| 1 + below(max_scale) as i32).collect(),
-            q_l2: 0,
-        };
-        c.set_norms();
-        c
+        let docs = (0..KERNEL_DOCS)
+            .map(|_| {
+                let block = |_: &_| {
+                    (
+                        std::array::from_fn(|_| below(256) as u8),
+                        (below(1 << zp_bits) as i32 - (1 << (zp_bits - 1))) as i16,
+                        below(1 << step_bits) as u16,
+                    )
+                };
+                q_i8.iter().map(block).collect()
+            })
+            .collect();
+        let query = q_i8
+            .iter()
+            .map(|&q| (q, 1 + below(max_scale) as i32))
+            .collect();
+        Self::with_norms(docs, query)
     }
 
     /// Every doc is a multiple `step * 255` of the ones vector and the query is `127 * scale` times
     /// it, so the score of the doc of largest norm is the product of the norms.
     fn aligned(st: &mut u64, scale: i32) -> Self {
-        let mut c = Self::new(st, 1, 6, 1, 1, vec![127; 32]);
-        c.codes.fill(127);
-        c.zps.fill(0);
-        c.steps[KERNEL_DOCS - 1] = 63;
-        c.q_scales.fill(scale);
-        c.set_norms();
-        c
+        let docs = (0..KERNEL_DOCS)
+            .map(|d| {
+                let last = d + 1 == KERNEL_DOCS;
+                vec![([255; 32], 0, if last { 63 } else { draw(st, 6) as u16 })]
+            })
+            .collect();
+        Self::with_norms(docs, vec![([127; 32], scale)])
     }
 
-    fn set_norms(&mut self) {
-        let c = self;
-        let n_blocks = c.n_blocks;
+    fn with_norms(docs: Vec<Vec<DocBlock>>, query: Vec<([i8; 32], i32)>) -> Self {
         let up = |sq: i128| (sq as f64).sqrt() as u64 + 2;
-        let q_sq = c.q_i8.chunks(32).zip(&c.q_scales).map(|(q, &s)| {
+        let q_sq = query.iter().map(|(q, s)| {
             q.iter()
-                .map(|&x| (i128::from(x) * i128::from(s)).pow(2))
+                .map(|&x| (i128::from(x) * i128::from(*s)).pow(2))
                 .sum::<i128>()
         });
-        c.q_l2 = up(q_sq.sum());
-        c.d_hat_l2 = (0..KERNEL_DOCS)
-            .map(|d| {
-                let sq = (0..n_blocks).map(|b| {
-                    let (codes, zp, step) = c.block(d, b);
+        let q_l2 = up(q_sq.sum());
+        let d_hat_l2 = docs
+            .iter()
+            .map(|doc| {
+                let sq = doc.iter().map(|(codes, zp, step)| {
                     codes
                         .iter()
-                        .map(|&x| (i128::from(zp) + i128::from(step) * i128::from(x + 128)).pow(2))
+                        .map(|&c| (i128::from(*zp) + i128::from(*step) * i128::from(c)).pow(2))
                         .sum::<i128>()
                 });
                 u32::try_from(up(sq.sum())).unwrap()
             })
             .collect();
-    }
-
-    /// Shifted codes, zero point and step of block `b` of doc `d`: a tile holds the 32 codes of
-    /// each block as 8 groups of 4, interleaved over the 4 docs of a sub-tile.
-    fn block(&self, d: usize, b: usize) -> (Vec<i32>, i16, u16) {
-        use ultrafine_vec::simd::{SUBTILE_BLOCK_BYTES, TILE_BLOCK_BYTES, TILE_DOCS};
-        let (tile, lane) = (d / TILE_DOCS, d % TILE_DOCS);
-        let base = (tile * self.n_blocks + b) * TILE_BLOCK_BYTES
-            + lane / 4 * SUBTILE_BLOCK_BYTES
-            + lane % 4 * 4;
-        let codes = (0..32)
-            .map(|j| i32::from(self.codes[base + j / 4 * 16 + j % 4]))
-            .collect();
-        let at = (tile * self.n_blocks + b) * TILE_DOCS + lane;
-        (codes, self.zps[at], self.steps[at])
+        Self {
+            rows: Rows::new(docs, vec![0; KERNEL_DOCS], d_hat_l2),
+            q: Query::new(query, q_l2, 0),
+        }
     }
 
     /// The `--mode wrap` row of doc `d` with kernel score `v`.
@@ -1144,27 +1120,26 @@ impl KernelCase {
         fn csv<T: ToString>(xs: &[T]) -> String {
             xs.iter().map(T::to_string).collect::<Vec<_>>().join(",")
         }
-        let blocks: Vec<String> = (0..self.n_blocks)
-            .map(|b| {
-                let (codes, zp, step) = self.block(d, b);
-                let q = csv(&self.q_i8[b * 32..(b + 1) * 32]);
-                format!("{}:{zp}:{step}:{q}:{}", self.q_scales[b], csv(&codes))
+        let blocks: Vec<String> = self.rows.blocks[d]
+            .iter()
+            .zip(&self.q.blocks)
+            .map(|((codes, zp, step), (q, scale))| {
+                let shifted = codes.map(|c| i32::from(c) - 128);
+                format!("{scale}:{zp}:{step}:{}:{}", csv(q), csv(&shifted))
             })
             .collect();
         format!("{d}\t{v}\t{}\n", blocks.join(";"))
     }
 }
 
-/// The batch and filtered kernels of every tier of this CPU, at both accumulator widths, against
-/// the exact sum of `asymBlockDotShifted` (`WrapOk`): exact at `I64`, and at `I32` exact or, for a
-/// score outside `i32`, congruent modulo `2^32`. Where `EpilogueWidth::for_query` selects `I32`,
+/// The kernels of every tier of this CPU against the exact sum of `asymBlockDotShifted`
+/// (`WrapOk`): exact for single queries and for batches at `I64`; for batches at `I32` exact or, for
+/// a score outside `i32`, congruent modulo `2^32`. Where `EpilogueWidth::for_query` selects `I32`,
 /// every score fits.
 #[test]
 fn differential_rust_vs_lean_wrapped_scores() {
-    use ultrafine_vec::simd::{
-        BatchQuery, EpilogueWidth, SimdTier, score_filtered_tracked_opts,
-        score_tiles_batch_tracked_with_tier,
-    };
+    use ultrafine_vec::simd::SimdTier;
+    use ultrafine_vec::simd::rows::{BatchBufs, Docs, EpilogueWidth, RowBatch};
     let mut st = 0x3214_2026_u64;
     // `(must be exact, exact score must fit)` per row.
     let mut want: Vec<(bool, bool)> = Vec::new();
@@ -1172,116 +1147,66 @@ fn differential_rust_vs_lean_wrapped_scores() {
     let mut selected = 0usize;
     let mut kernel_cases = Vec::new();
     for i in 0..12 {
-        let n_blocks = [1, 2, 5][i % 3];
         // A query along the ones direction gives large scores; a random one gives small scores.
-        let q_i8: Vec<i8> = (0..n_blocks * 32)
+        let q_i8: Vec<[i8; 32]> = (0..[1, 2, 5][i % 3])
             .map(|_| {
-                let x = draw(&mut st, 7) as i8;
-                if i % 4 == 0 || draw(&mut st, 1) == 0 {
-                    x
-                } else {
-                    -x
-                }
+                std::array::from_fn(|_| {
+                    let x = draw(&mut st, 7) as i8;
+                    if i % 4 == 0 || draw(&mut st, 1) == 0 {
+                        x
+                    } else {
+                        -x
+                    }
+                })
             })
             .collect();
         let small = i % 2 == 1;
         let (step_bits, zp_bits, max_scale) = if small { (5, 10, 4) } else { (16, 16, 259) };
         kernel_cases.push(KernelCase::new(
-            &mut st, n_blocks, step_bits, zp_bits, max_scale, q_i8,
+            &mut st, step_bits, zp_bits, max_scale, &q_i8,
         ));
     }
     // `32 * 127 * 255 * 63 * scale` crosses `2^31` between scales 32 and 33.
     for scale in [8, 31, 32, 33, 34, 40, 200] {
         kernel_cases.push(KernelCase::aligned(&mut st, scale));
     }
+    let ids: Vec<usize> = (0..KERNEL_DOCS).step_by(5).collect();
+    let mut bufs = BatchBufs::new();
     for c in &kernel_cases {
-        let n_blocks = c.n_blocks;
-        let quads: Vec<i32> = c
-            .q_i8
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|q| i32::from_ne_bytes(q.map(|x| x as u8)))
-            .collect();
-        let sums: Vec<i32> = c
-            .q_i8
-            .chunks(32)
-            .map(|q| q.iter().map(|&x| i32::from(x)).sum())
-            .collect();
-        let qhat_sums: Vec<i32> = sums.iter().zip(&c.q_scales).map(|(s, m)| s * m).collect();
-        let bias: Vec<i32> = sums.iter().map(|s| 128 * s).collect();
-        let max_dh = *c.d_hat_l2.iter().max().unwrap();
-        let fits = EpilogueWidth::for_query(c.q_l2, 0, max_dh) == EpilogueWidth::I32;
+        let (rows, q) = (c.rows.view(), &c.q.row);
+        let max_dh = *c.rows.d_hat_l2.iter().max().unwrap();
+        let fits = EpilogueWidth::for_query(q.q_l2, 0, max_dh) == EpilogueWidth::I32;
         selected += usize::from(fits);
-        let r_l2 = vec![0u32; KERNEL_DOCS];
-        let view = BatchQuery {
-            q_i8: &c.q_i8,
-            q_quads: &quads,
-            q_scales: &c.q_scales,
-            qhat_sums: &qhat_sums,
-            bias_128: &bias,
-            q_l2: c.q_l2,
-            q_res_l2: 0,
-        };
-        // Full tiles, and docs that the filtered kernel gathers one by one.
-        let dense: Vec<usize> = (0..KERNEL_DOCS).collect();
-        let sparse: Vec<usize> = (0..KERNEL_DOCS).step_by(5).collect();
         for tier in SimdTier::supported() {
-            for width in [EpilogueWidth::I64, EpilogueWidth::I32] {
-                let mut outs = [[(0i64, 0u64); KERNEL_DOCS]; 4];
-                let mut refs: Vec<&mut [(i64, u64)]> =
-                    outs.iter_mut().map(|o| o.as_mut_slice()).collect();
-                score_tiles_batch_tracked_with_tier(
-                    tier,
-                    width,
-                    0,
-                    2,
-                    KERNEL_DOCS,
-                    n_blocks,
-                    &c.codes,
-                    &c.zps,
-                    &c.steps,
-                    &r_l2,
-                    &c.d_hat_l2,
-                    &[view; 4],
-                    &mut refs,
-                );
-                assert!(outs.iter().all(|o| *o == outs[0]), "{tier:?} {width:?}");
-                let mut scored: Vec<(usize, i64)> =
-                    outs[0].iter().map(|o| o.0).enumerate().collect();
-                for ids in [&dense, &sparse] {
-                    let mut out = vec![(0i64, 0u64); ids.len()];
-                    score_filtered_tracked_opts(
-                        tier,
-                        width,
-                        i64::MIN,
-                        ids,
-                        0,
-                        ids.len(),
-                        n_blocks,
-                        &c.codes,
-                        &c.zps,
-                        &c.steps,
-                        &r_l2,
-                        &c.d_hat_l2,
-                        &c.q_i8,
-                        &quads,
-                        &c.q_scales,
-                        &qhat_sums,
-                        &bias,
-                        c.q_l2,
-                        0,
-                        &mut out,
+            let mut out = [(0i64, 0u64); KERNEL_DOCS];
+            rows.score(tier, q, 0, &mut out);
+            let mut some = vec![(0i64, 0u64); ids.len()];
+            rows.score_ids(tier, q, i64::MIN, &ids, &mut some);
+            let single = out.iter().enumerate().chain(ids.iter().copied().zip(&some));
+            let mut scored: Vec<(usize, i64, bool)> = single.map(|(d, o)| (d, o.0, true)).collect();
+            // A norm bound of 0 selects `I32`, the largest one `I64`.
+            for (max_norm, exact) in [(u32::MAX, true), (0, fits)] {
+                let batch = RowBatch::new(tier, [q; 4].into_iter(), max_norm);
+                for docs in [Docs::From(0), Docs::Ids(&ids)] {
+                    let (count, id): (_, &dyn Fn(usize) -> usize) = match docs {
+                        Docs::From(_) => (KERNEL_DOCS, &|j| j),
+                        Docs::Ids(_) => (ids.len(), &|j| ids[j]),
+                    };
+                    let outs = batch.score(&rows, docs, count, &mut bufs);
+                    assert!(
+                        outs.iter().all(|o| o[..count] == outs[0][..count]),
+                        "{tier:?}"
                     );
-                    scored.extend(ids.iter().zip(&out).map(|(&d, o)| (d, o.0)));
+                    let outs = outs[0][..count].iter().enumerate();
+                    scored.extend(outs.map(|(j, o)| (id(j), o.0, exact)));
                 }
-                // Tiers and widths mostly agree: Lean checks each distinct `(doc, score)` once.
-                scored.sort_unstable();
-                scored.dedup();
-                for (d, v) in scored {
-                    payload.push_str(&c.row(d, v));
-                    want.push((width == EpilogueWidth::I64 || fits, fits));
-                }
+            }
+            // The kernels mostly agree: Lean checks each distinct result once.
+            scored.sort_unstable();
+            scored.dedup();
+            for (d, v, exact) in scored {
+                payload.push_str(&c.row(d, v));
+                want.push((exact, fits));
             }
         }
     }
@@ -1289,7 +1214,7 @@ fn differential_rust_vs_lean_wrapped_scores() {
     assert!(selected > 3 && selected < kernel_cases.len(), "{selected}");
 
     // Control row: one off is not congruent.
-    let zero = KernelCase::new(&mut st, 1, 1, 1, 1, vec![0; 32]);
+    let zero = KernelCase::new(&mut st, 1, 1, 1, &[[0; 32]]);
     payload.push_str(&zero.row(0, 1));
     let verdicts = run_lean_lines("wrap", payload);
     let (last, body) = verdicts.split_last().unwrap();
@@ -1304,12 +1229,11 @@ fn differential_rust_vs_lean_wrapped_scores() {
         );
         wrapped += usize::from(f[1] == "WRAP");
     }
-    // Tiers with an `i32` accumulator: NEON with `dotprod`, and AVX-512 VNNI.
-    let has_i32 = SimdTier::supported().iter().any(|t| {
-        let t = format!("{t:?}");
-        t.contains("Dotprod") || t.contains("Avx512")
-    });
-    assert_eq!(wrapped > 0, has_i32, "{wrapped} wrapped scores");
+    assert_eq!(
+        wrapped > 0,
+        rows::has_i32_batch(),
+        "{wrapped} wrapped scores"
+    );
 }
 
 /// `ultrafine-guard --mode sparse-layers`: the top `k` with the `k`-th tie class of the union

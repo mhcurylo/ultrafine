@@ -645,17 +645,17 @@ fn main() {
 
             // 3. Rust test suite (with or without llvm-cov)
             if coverage {
-                // On x86, `rust/src/simd/avx512.rs` (the kernels) and `gather.rs` (their prefetch)
-                // execute only with AVX-512 (F/BW/VL/VNNI). On an x86 host that lacks it those lines
-                // are unreachable, so they are excluded there (loudly); elsewhere they count.
+                // On x86, `rust/src/simd/avx512.rs` and `rust/src/simd/rows/avx512.rs` execute only with
+                // AVX-512 (F/BW/VL/VNNI). On an x86 host that lacks it those lines are unreachable, so
+                // they are excluded there (loudly); elsewhere they count.
                 let ignore = if can_run_avx512_files() {
                     "xtask/|python/"
                 } else {
                     eprintln!(
-                        "xtask: NOTE host CPU lacks AVX-512 VNNI: rust/src/simd/{{avx512,gather}}.rs are \
+                        "xtask: NOTE host CPU lacks AVX-512 VNNI: rust/src/simd/{{,rows/}}avx512.rs are \
                          excluded from the coverage gate on this run (they cannot execute here)"
                     );
-                    "xtask/|python/|rust/src/simd/(avx512|gather)\\.rs"
+                    "xtask/|python/|rust/src/simd/(rows/)?avx512\\.rs"
                 };
                 // `--no-report` keeps earlier binaries and profiles, whose lines would be merged
                 // into this report.
@@ -828,8 +828,8 @@ fn main() {
     }
 }
 
-/// Whether this machine can execute all it compiles of `rust/src/simd/{avx512,gather}.rs`. Always
-/// true off x86: `avx512.rs` is not compiled there, and NEON runs `gather.rs`.
+/// Whether this machine can execute all it compiles of `rust/src/simd/{,rows/}avx512.rs`. Always
+/// true off x86, where they are not compiled.
 fn can_run_avx512_files() -> bool {
     #[cfg(target_arch = "x86_64")]
     {
