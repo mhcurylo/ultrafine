@@ -1199,3 +1199,20 @@ Closes D-167.
 **Why:** D-167's condition holds. c4, builds with functions aligned to 64 bytes, 12 alternating rounds, `Q=1` p50, 1T / all cores: Cosine 0.995x / 1.014x on SIFT 1M and 0.998x / 0.998x with scaled norms, so the losses in D-167 were noise or code placement. SIFT 1M L2 1.54x / 1.47x, Dot 1.46x / 1.38x (3 rounds).
 **Known costs:** L2 with norms scaled 0.5 to 1.5 inside every block, same builds: 0.98x / 0.95x; the losses in D-167 stand.
 **Refs:** `push_tiles` in `rust/src/engine/metric.rs`, `rust/examples/metric_ab.rs`; D-156, D-167.
+
+## D-170 KILLED: Row-major doc-contiguous `u8` INT8 layout in place of the `UFV3` tiles (2026-12-24)
+Closes D-157.
+**Decision:** Keep the 16-doc tiles in memory and in the file. The row layout stays on a branch that may be rebased one day.
+**Why:** It fails D-157's rule on c4: arXiv 1M `Q=8` 1T is 0.84x (limit 0.90x). Production code against the faster of `main` (`539b22f`) and `main` with its large arrays 64-byte aligned, p50, 5 alternating rounds, c4 / c4d at 1T and 4T, c4a at 1T and 8T:
+- Unfiltered `Q=8`, 768 and 1536 dims: c4 0.84x to 1.09x, c4d 0.93x to 1.16x, c4a 1.02x to 1.04x.
+- Unfiltered `Q=1`, 384 to 1536 dims: c4 0.97x to 1.02x, c4d 0.96x to 1.05x, c4a 0.89x to 1.03x.
+- Unfiltered `Q=2` and `Q=4`: down to 0.83x on c4, 0.91x on c4d, 0.86x on c4a.
+- Filtered, arXiv 1M: c4 1.9x to 5.1x, c4d 1.5x to 4.3x, c4a 1.4x to 6.0x.
+
+Hits, raw scores and certificates are identical.
+**Known costs:** The branch keeps the file format and converts on load, which takes 1.5x (c4), 1.9x (c4d) and 2.3x (c4a) as long.
+**Open:** The c4 loss depends on the host. A 3-round run on another c4 VM, where `main` was slower, gave 1.18x in the same cell; byte order, huge pages and prefetch settings did not explain it. The first run decides, as the rule was fixed before it.
+**Rejected:** Scoring two docs per pass for `Q=1` on ARM: 1.2x faster in cache on M5, but 0.73x to 0.89x on c4a at 1T.
+**Not measured:** A file in row order, which would remove the conversion.
+**Revive if:** 0.5.0 breaks the format anyway, or scattered filters matter more than unfiltered search; and unfiltered `Q=1` and `Q=4` on c4a are no longer slower. Then repeat D-157's rule on several c4 hosts.
+**Refs:** branch [`row-major`](https://github.com/mhcurylo/ultrafine/tree/row-major) at `328bb11`: `rust/src/engine/rows.rs`, `rust/src/simd/rows/`, and the A/B harness `rust/examples/rows_ab.rs` (`UF_ALIGN=1` aligns the arrays); it passes `cargo xtask verify` and conflicts with `main` at `5821460` in `rust/tests/differential_lean.rs`. D-131, D-142, D-154, D-157, D-162, D-168.
