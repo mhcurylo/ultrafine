@@ -42,12 +42,16 @@ Drop lines that do not apply (ACCEPTED / PROPOSED often need only Decision and R
 
 ## Rules
 
-- **Append-only.** Never edit or delete an entry. A status change (ACCEPTED → IMPLEMENTED,
+- **Append-only.** Never edit or delete an entry. The one exception is the newest entry, while it
+  is only on your worktree and you wrote it: correct a mistake there in place. A status change (ACCEPTED → IMPLEMENTED,
   PROPOSED → REJECTED / KILLED, a revived TABLED idea, a change of mind) is a new entry whose
   first line is `Supersedes D-NNN`, `Closes D-NNN` or `Amends D-NNN`. Ids grow by one and are
   never reused.
 - **Unknowns stay unknown.** Write `(not recorded)` instead of inventing a reason or an
   alternative. A reason the user gives in chat goes in, in their terms.
+- **A kill names its limits.** A KILLED or REJECTED entry on performance grounds has a
+  `**Not measured:**` line and says what limited the version that was tested (see the `kill-test`
+  skill).
 - **Refs point at what survives** (git hashes, branches, code, Lean modules), never at docs
   that are about to be deleted.
 - **A named branch is on `origin` and runs** (D-153). Before naming one: commit the prototype, check

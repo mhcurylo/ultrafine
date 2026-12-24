@@ -4,7 +4,8 @@
 # bench/cache/cloud/<COPY_REL> to bench/cache/cloud/<LABEL>/, delete the VM, check no disk is left.
 #   usage: drive.sh NAME MACHINE_TYPE IMAGE_FAMILY LABEL COPY_REL "CMD" [extra create flags...]
 #   env: ZONE (default europe-west4-a), MAX_HOURS (default 14), DISK_GB (default 300), DISK_IOPS (default 6000),
-#        DISK_THROUGHPUT (default 500 MB/s), BUNDLE_REF (default: main's tip; a commit on main that the
+#        DISK_THROUGHPUT (default 500 MB/s), PMU (default standard: core and L2 hardware counters for
+#        `perf`; empty for a machine type without them), BUNDLE_REF (default: main's tip; a commit on main that the
 #        VM checks out instead, so every machine of a fleet runs the same bench code)
 set -u
 NAME=$1 TYPE=$2 IMAGE=$3 LABEL=$4 COPY_REL=$5 CMD=$6; shift 6
@@ -13,6 +14,7 @@ MAX_HOURS=${MAX_HOURS:-14}
 DISK_GB=${DISK_GB:-300}
 DISK_IOPS=${DISK_IOPS:-6000}
 DISK_THROUGHPUT=${DISK_THROUGHPUT:-500}
+PMU=${PMU-standard}
 cd "$(dirname "$0")/../.."
 CHECKOUT=""
 if [[ -n ${BUNDLE_REF:-} ]]; then
@@ -43,7 +45,7 @@ gcloud compute instances create "$NAME" --zone="$ZONE" --machine-type="$TYPE" \
     --boot-disk-type=hyperdisk-balanced \
     --boot-disk-provisioned-iops="$DISK_IOPS" \
     --boot-disk-provisioned-throughput="$DISK_THROUGHPUT" \
-    --boot-disk-auto-delete \
+    --boot-disk-auto-delete ${PMU:+--performance-monitoring-unit=$PMU} \
     --max-run-duration="${MAX_HOURS}h" --instance-termination-action=STOP "$@" || exit 1
 CREATED=1
 copied=0

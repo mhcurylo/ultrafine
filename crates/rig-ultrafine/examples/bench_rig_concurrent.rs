@@ -41,7 +41,9 @@
 //! `bench/cloud/prepare.py`), `--queries N` (default 200), `--repeats N` (default 3, medians
 //! reported), `--seconds S` (per sweep / slot point, default 3), `--modes B,C`, `--conc 1,4,8,16`,
 //! `--out FILE` (JSON), `--direct` (diagnostic: run sweep / slot waves on the Tokio worker,
-//! without `spawn_blocking`, to isolate the hand-off cost). A bare first argument `PREFIX` reads `PREFIX_{docs,queries}.f32` into an
+//! without `spawn_blocking`, to isolate the hand-off cost), `--perf-ctl CTL,ACK` (`--sweep` under
+//! `perf -D -1 --control fifo:CTL,ACK`: count the sweep alone, not the store load and the reference
+//! answers). A bare first argument `PREFIX` reads `PREFIX_{docs,queries}.f32` into an
 //! in-memory store; with neither, a seeded 100k x 768 clustered corpus.
 //!
 //! ```text
@@ -318,6 +320,7 @@ struct Args {
     conc: Vec<usize>,
     out: Option<PathBuf>,
     direct: bool,
+    perf_ctl: Option<PerfCtl>,
     load: Option<Vec<f64>>,
     rate: Option<Vec<f64>>,
     auto_slots: Option<usize>,
@@ -693,6 +696,7 @@ fn parse_args() -> Args {
         conc: vec![1, 4, 8, 16],
         out: None,
         direct: false,
+        perf_ctl: None,
         load: None,
         rate: None,
         auto_slots: None,
@@ -711,6 +715,7 @@ fn parse_args() -> Args {
             "--conc" => a.conc = list(&val()),
             "--out" => a.out = Some(PathBuf::from(val())),
             "--direct" => a.direct = true,
+            "--perf-ctl" => a.perf_ctl = Some(PerfCtl::open(&val())),
             "--load" => a.load = Some(flist(&val())),
             "--rate" => a.rate = Some(flist(&val())),
             "--hold-frac" => HOLD_FRAC
@@ -766,6 +771,28 @@ fn wave(store: &VerifiedStore, qs: &[Vec<f64>], opts: &SearchOptions) -> Vec<Vec
             .into_iter()
             .map(|r| ids(r.hits))
             .collect()
+    }
+}
+
+/// The fifos of a `perf --control fifo:CTL,ACK`.
+struct PerfCtl {
+    ctl: std::fs::File,
+    ack: std::fs::File,
+}
+
+impl PerfCtl {
+    fn open(fifos: &str) -> Self {
+        let (ctl, ack) = fifos.split_once(',').expect("--perf-ctl CTL,ACK");
+        let ctl = std::fs::OpenOptions::new().write(true).open(ctl).unwrap();
+        let ack = std::fs::File::open(ack).unwrap();
+        Self { ctl, ack }
+    }
+
+    /// Send `enable` or `disable`; returns once perf has done it.
+    fn send(&mut self, cmd: &str) {
+        use std::io::{Read, Write};
+        writeln!(self.ctl, "{cmd}").unwrap();
+        assert!(self.ack.read(&mut [0; 16]).unwrap() > 0, "perf has exited");
     }
 }
 
@@ -865,7 +892,7 @@ fn summarize(runs: &[Value]) -> Value {
 }
 
 fn main() {
-    let args = parse_args();
+    let mut args = parse_args();
     let cores = args.cores;
     let budget = ThreadBudget::new(NonZeroUsize::new(cores)).unwrap();
     let (store, queries, label) = if let Some(dir) = &args.store {
@@ -974,6 +1001,9 @@ fn main() {
             println!("| Q | batch p50 ms | batch p99 ms | ms / query | QPS | Pass-1 GB/s | ExSet@10 |");
             println!("|---:|---:|---:|---:|---:|---:|---:|");
             let mut rows_out = Vec::new();
+            if let Some(p) = &mut args.perf_ctl {
+                p.send("enable");
+            }
             for &q in sizes {
                 let runs: Vec<Value> = {
                     let mut runs = Vec::new();
@@ -1005,6 +1035,9 @@ fn main() {
                     r["exset"].as_f64().unwrap() * 100.0
                 );
                 rows_out.push(r);
+            }
+            if let Some(p) = &mut args.perf_ctl {
+                p.send("disable");
             }
             report["sweep"] = json!(rows_out);
         }

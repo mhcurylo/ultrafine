@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 mod bug;
+mod perf;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -516,7 +517,7 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() {
         eprintln!(
-            "Usage: cargo xtask <test [nextest args] | verify [--coverage] [--full] [--local-st] | verify-lean | verify-migrate | wheel-e2e | bug <new|test>>"
+            "Usage: cargo xtask <test [nextest args] | verify [--coverage] [--full] [--local-st] | verify-lean | verify-migrate | wheel-e2e | bug <new|test> | perf <count|asm>>"
         );
         std::process::exit(2);
     }
@@ -524,6 +525,12 @@ fn main() {
     match args[0].as_str() {
         "bug" => {
             if let Err(e) = bug::run(&args[1..]) {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            }
+        }
+        "perf" => {
+            if let Err(e) = perf::run(&root, &args[1..]) {
                 eprintln!("error: {e}");
                 std::process::exit(1);
             }

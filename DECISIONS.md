@@ -1216,3 +1216,25 @@ Hits, raw scores and certificates are identical.
 **Not measured:** A file in row order, which would remove the conversion.
 **Revive if:** 0.5.0 breaks the format anyway, or scattered filters matter more than unfiltered search; and unfiltered `Q=1` and `Q=4` on c4a are no longer slower. Then repeat D-157's rule on several c4 hosts.
 **Refs:** branch [`row-major`](https://github.com/mhcurylo/ultrafine/tree/row-major) at `328bb11`: `rust/src/engine/rows.rs`, `rust/src/simd/rows/`, and the A/B harness `rust/examples/rows_ab.rs` (`UF_ALIGN=1` aligns the arrays); it passes `cargo xtask verify` and conflicts with `main` at `5821460` in `rust/tests/differential_lean.rs`. D-131, D-142, D-154, D-157, D-162, D-168.
+
+## D-171 PROPOSED: Review four performance kills for causes that were not the idea's (2026-12-24)
+Concerns D-020, D-158, D-165 and D-170.
+**Decision:** Recheck the four entries with the `kill-test` skill and `rust/examples/kill_test`, the cheapest first. One closing entry gives each a verdict: stands, overturned, or a new PROPOSED entry. Rules set before the original runs stay as they were.
+- **D-020, no run.** Its reason for closing the x86 batch kernels, "the shared epilogue dominates, so no hoist can win", did not hold: D-154 changed the epilogue and gained 15% to 79% on AVX-512 at `Q=8`. Record that, and check whether D-099 and D-154 also cover AVX2. Its other three items are not in question.
+- **D-165, no run.** Rechecked on c4d with hardware counters: about 1.09x in cache (4,096 × 768), 0.85x to 0.98x from memory with the same 2 KB prefetch. Expected verdict: stands. Why it stalls from memory is not known.
+- **D-170, c4 and c4d.** The cell that decided it, arXiv 1M `Q=8` at 1T, was 0.84x on one c4 host and 1.18x on another. Repeat it on three c4 hosts, with each host's memory bandwidth (`bench/cloud/mem_probe.sh`) and two builds. Its `Q=1` losses, down to 0.97x on c4 and 0.96x on c4d, also break D-157's 2% limit, so repeat those too: the kill stands if either loss does.
+- **D-158, last.** Measured only on one thread of an M5, and no prototype is named. Build one kernel without `vsub`, as its Revive line asks, and run it on c4 and c4a. Stop unless it beats `UFV3` by 20% there.
+**Why:** One of the four is known to be wrong in part, and two were decided by a single host or a single Mac. D-156 is the pattern: it ruled out cosine from a `Q=1` run on a Mac, and batches were not measured.
+**Rejected:** Rechecking every KILLED entry: most rest on geometry, load tests or API reasons that counters do not touch.
+**Refs:** `.claude/skills/kill-test/SKILL.md`, `rust/examples/kill_test`, `rust/examples/rows_ab.rs` on branch `row-major` at `328bb11`; D-092, D-099, D-154, D-156, D-157, D-169.
+
+## D-172 PROPOSED: Batch scans drop whole tiles, for every metric (2026-12-24)
+Amends D-156, which rejected cosine, and D-169, which covers only `Q=1` L2 and Dot.
+**Decision:** The batch kernel returns the 16 Stage-1 centres of a tile and their maximum per query. A tile whose maximum plus the largest error cannot reach the query's cutoff is dropped before its error terms are computed. Cosine tests the cutoff itself, L2 and Dot the block bounds of D-169. No format, result or certificate change.
+**Before a merge:** an arm kernel, the current path as the fallback on every other CPU and for `i64` groups, the Lean link for batches, differential tests with ties and deletions, then the kill test below. The prototype is AVX-512 VNNI only, and the test suite has not run on it.
+**Why:** On `main`, 12% of a batch of 8 at arXiv 1M and 1T is spent on scores after the kernel (6.5% at 4T). D-156 rejected cosine from a `Q=1` run on an M5; a batch shares the kernel's cost, so the same work weighs more. Prototype on c4d, AVX-512 VNNI, unfiltered `Q=8`, one binary, 3 rounds, against the faster of two builds of the release path, 1T / 4T. SIFT 1M: L2 2.92x / 1.42x, Dot 2.42x / 1.22x, cosine 1.64x / 1.10x. arXiv 1M: L2 1.42x / 1.04x, Dot 1.26x / 1.04x, cosine 1.12x / 1.02x. Hits, raw scores and certificates are identical.
+**Known costs:** At 8,192 docs × 768 on 4 threads there is no gain (cosine 1.01x, Dot 1.00x). Cosine needs the lanes of a kept tile picked without a branch; with one, that cell was 0.99x.
+**Not measured:** c4, arm, AVX2, `i64` kernel groups, filtered batches (unchanged), `Q` other than 8 with the final prototype.
+**Open:** Whether `cosine_lazy_skip_is_push` and `block_skip_implies_skip` cover the batch path as they stand.
+**Kill test:** `rust/examples/kill_test` in full on c4a, c4d and c4, plus `Q=2`, `4` and `32`, arXiv 100k and 1M and SIFT 1M, two builds each. Keep each metric on its own if `Q=8` at 1M and 1T gains `>= 10%` on two of the three machines, with no cell more than 2% slower.
+**Refs:** `push_tiles` in `rust/src/engine/metric.rs`, `rust/src/simd/batch/`, `rust/examples/kill_test`; D-154, D-156, D-162, D-169.

@@ -8,6 +8,7 @@
 #     arXiv 1M at 50/80/90%. The sender is pinned to a CPU outside the server's set.
 #   env: MAX (server cores), SENDER (sender CPU), SKIP_SETUP=1
 set -u
+source "$(dirname "$0")/perf_window.sh"
 cd "$(dirname "$0")/../.."
 OUT=bench/cache/cloud/diag
 mkdir -p "$OUT"
@@ -21,6 +22,7 @@ fi
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 PY=bench/.venv/bin/python
 BIN=target/release/examples/bench_rig_concurrent
+perf_ready || exit 1
 CORES=(); for t in 1 2 4 8; do (( t <= MAX )) && CORES+=("$t"); done
 { lscpu; lscpu -e=CPU,CORE; uname -a; git rev-parse HEAD; cat /sys/kernel/mm/transparent_hugepage/enabled; } > "$OUT/machine.txt"
 echo "MAX=$MAX SENDER=$SENDER"
@@ -29,10 +31,9 @@ if [[ $(uname -m) == x86_64 ]]; then
     stage "x86 bandwidth: DRAM probe"
     run bench/cloud/mem_probe.sh "$OUT" "$MAX"
     stage "x86 bandwidth: perf stat on the roof"
-    sudo sysctl -w kernel.perf_event_paranoid=-1
     for t in "${CORES[@]}"; do
-        run perf stat -e task-clock,cycles,instructions -o "$OUT/perf_roof_t$t.txt" -- $PY bench/cloud/roof.py --processes "$t" --repeats 1 arxiv768_1m \
-            --out "$OUT/roof_perf.jsonl"
+        run perf stat "${PERF_WINDOW[@]}" -e task-clock,cycles,instructions -o "$OUT/perf_roof_t$t.txt" -- \
+            $PY bench/cloud/roof.py --processes "$t" --repeats 1 --perf-ctl "$PERF_CTL" arxiv768_1m --out "$OUT/roof_perf.jsonl"
         cat "$OUT/perf_roof_t$t.txt"
     done
     stage "x86 bandwidth: roof with THP=always"

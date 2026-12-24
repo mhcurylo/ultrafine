@@ -58,7 +58,20 @@ Read `DECISIONS.md` before proposing architectural changes or reviving parked id
   - macOS `Mmap::map` returns `EINVAL` on 0-byte files—keep the `n_docs == 0` in-memory path.
   - Never truncate an active `mmap` backing file in place. Write to a temp sibling + `sync_all()` + `fs::rename`, and drop the old index before replacing on disk during `compact()`.
 
-## 5. Commands
+## 5. Performance work
+
+A timing says which build is faster; counters and assembly say why. Before you change a kernel or a scan loop:
+
+1. Search `DECISIONS.md` for the idea: many were built and killed.
+2. Name what limits the code: instructions (IPC near the core's width), memory (low IPC, worse as the corpus leaves the cache) or scheduling (`perf stat` task-clock below threads × wall time). Fewer instructions do not help the last two.
+3. `cargo xtask perf count` runs the kernel microbenchmarks in `rust/benches/microbench.rs`, not `bench/`. They fit in the cache, so they do not show memory limits. Instruction counts repeat to about 0.1%, cycles do not; both on the Mac are a smoke check.
+4. `cargo xtask perf asm` counts instructions, not cost. Use it to find spills, calls and bounds checks in a hot loop.
+5. For whole searches, profile on a VM. `bench/cloud/drive.sh` turns the hardware counters on; other VMs need `--performance-monitoring-unit=standard`. Source `bench/cloud/perf_window.sh`, so that `perf` counts the timed work and not the store load.
+6. Wall-clock A/B on x86 and arm64 VMs decides.
+
+Before you write a kill test, or close an idea because of one, read `.claude/skills/kill-test/SKILL.md`: a prototype can lose for reasons that are not the idea's.
+
+## 6. Commands
 
 Commands touching `~/.elan/bin`, repo venvs (`~/.local/share/uv`), or network fetches require unsandboxed filesystem/network access.
 
@@ -67,10 +80,13 @@ cargo xtask test [nextest args]          # Rust tests only, e.g. `cargo xtask te
 cargo xtask verify                       # fast gate: fmt, clippy, Lean, Rust, mypy, Python (~15s)
 cargo xtask verify --coverage            # full coverage gate (Lean + llvm-cov + pytest --cov-branch)
 cargo xtask verify --full --local-st     # pre-release gate (real_embed, wheel E2E, publish dry-run, local_st)
+cargo xtask perf count 'tracked' --base main   # instructions, cycles, IPC per microbenchmark, against a ref
+cargo run --release -p ultrafine-vec --example kill_test -- docs.f32 queries.f32 768 100000   # A/B of a switch, with counters
+cargo xtask perf asm avx512vnni --target x86_64-unknown-linux-gnu   # size, spills, calls, innermost loops
 .venv-test/bin/python bench/run_beir_parity.py --datasets scifact nfcorpus
 ```
 
-## 6. Writing (code comments, docstrings, user-facing docs)
+## 7. Writing (code comments, docstrings, user-facing docs)
 
 1. A comment states what the code cannot show: an invariant, a bound, a reason, a hazard.
 2. No history. No roadmap or decision tags, no "now", "new", "previously". History lives in git and `DECISIONS.md`.

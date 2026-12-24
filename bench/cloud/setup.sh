@@ -7,7 +7,7 @@
 #        DATASETS (default arxiv768_1m): the `fetch_datasets_v2.py --only` names to fetch; the 100k
 #        sets always come too.
 #        ULTRA_ONLY=1 skips the competitors that no ultrafine-only step loads: PDX and hnswlib with
-#        their compilers, perf, and the LanceDB and Qdrant clients of rig-bench.
+#        their compilers, and the LanceDB and Qdrant clients of rig-bench.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 mark() { echo "== $(date -u +%T) setup: $*"; }
@@ -19,9 +19,7 @@ fi
 mark "system packages"
 sudo apt-get update -q
 sudo apt-get install -y -q build-essential git sysbench numactl pkg-config python3.12-dev protobuf-compiler ${COMPETITOR_APT[@]+"${COMPETITOR_APT[@]}"}
-if [[ -z "${ULTRA_ONLY:-}" ]]; then
-    sudo apt-get install -y -q linux-tools-common "linux-tools-$(uname -r)" || echo "no perf for this kernel"
-fi
+sudo apt-get install -y -q linux-tools-common "linux-tools-$(uname -r)" || echo "no perf for this kernel"
 curl -LsSf https://astral.sh/uv/0.13.13/install.sh | sh
 curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"

@@ -24,10 +24,19 @@ import queue
 import sys
 import time
 from pathlib import Path
+from typing import TextIO
 
 import numpy as np
 
 CLOUD = Path(__file__).resolve().parents[1] / "cache" / "cloud"
+
+
+def perf_ctl(files: list[TextIO], cmd: str) -> None:
+    """Send `enable` or `disable` to a `perf --control fifo:CTL,ACK` and wait until it has done so."""
+    if files:
+        files[0].write(cmd + "\n")
+        files[0].flush()
+        os.read(files[1].fileno(), 16)
 
 
 def worker(cpu: int, name: str, seconds: float, barrier, results) -> None:  # type: ignore[no-untyped-def]
@@ -60,14 +69,17 @@ def main() -> None:
     ap.add_argument("--seconds", type=float, default=5.0)
     ap.add_argument("--repeats", type=int, default=3)
     ap.add_argument("--out", type=Path, default=None, help="append one JSON line per run")
+    ap.add_argument("--perf-ctl", default=None, help="CTL,ACK fifos of a `perf -D -1 --control`: count the scans only")
     args = ap.parse_args()
+    ctl, ack = args.perf_ctl.split(",") if args.perf_ctl else ("", "")
+    perf = [open(ctl, "w"), open(ack)] if args.perf_ctl else []
     if sys.platform == "linux" and args.processes > len(os.sched_getaffinity(0)):
         raise SystemExit(f"--processes {args.processes} > {len(os.sched_getaffinity(0))} CPUs")
 
     ctx = mp.get_context("spawn")
     totals = []
     for rep in range(args.repeats):
-        barrier = ctx.Barrier(args.processes)
+        barrier = ctx.Barrier(args.processes + 1)
         results = ctx.Queue()
         procs = [
             ctx.Process(target=worker, args=(cpu, args.name, args.seconds, barrier, results))
@@ -75,6 +87,14 @@ def main() -> None:
         ]
         for p in procs:
             p.start()
+        while barrier.n_waiting < args.processes:
+            if any(p.exitcode for p in procs):
+                for p in procs:
+                    p.terminate()
+                raise SystemExit("a worker failed before its first scan; see its traceback above")
+            time.sleep(0.01)
+        perf_ctl(perf, "enable")
+        barrier.wait()
         rows: list[dict[str, float]] = []
         while len(rows) < len(procs):
             try:
@@ -85,6 +105,7 @@ def main() -> None:
                     for p in procs:
                         p.terminate()
                     raise SystemExit(f"a worker failed (exit codes {dead}); see its traceback above")
+        perf_ctl(perf, "disable")
         for p in procs:
             p.join()
         total = sum(r["gb_s"] for r in rows)
