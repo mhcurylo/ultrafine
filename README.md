@@ -61,16 +61,16 @@ Across:
 
 ### Replay determinism vs. history invariance
 
-Self-agreement on arXiv 100k × 768, 1,000 distinct queries, k = 10 (ultrafine `0.4.0`, Apple M5, one run; cells show `self_set@10 / self_ord@10`; `same hash`: both stores have the same `state_hash`, which `P4` cannot compare because its two shards stay separate):
+Self-agreement on arXiv 100k × 768, 1,000 distinct queries, k = 10 (ultrafine `0.4.1`, Apple M5, one run; cells show `self_set@10 / self_ord@10`; `same hash`: both stores have the same `state_hash`, which `P4` cannot compare because its two shards stay separate):
 
 | engine | P0 replay | P1t threads | P1q batch | P2 permute | P3pre churn | P3post compact | P4 shard |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **ultrafine** | 1.0000 / 1.0000 / same hash | 1.0000 / 1.0000 / same hash | 1.0000 / 1.0000 / same hash | 1.0000 / 1.0000 / same hash | 1.0000 / 1.0000 / same hash | 1.0000 / 1.0000 / same hash | 1.0000 / 1.0000 |
 | FAISS Flat FP32 | 1.0000 / 1.0000 | 1.0000 / 1.0000 | 1.0000 / 0.9961 | 1.0000 / 0.9990 | 1.0000 / 0.9990 | N/A | 1.0000 / 0.9990 |
-| Qdrant Edge HNSW | 0.9999 / 0.9980 | 1.0000 / 1.0000 | 1.0000 / 1.0000 | 0.9946 / 0.9560 | 0.9976 / 0.9790 | 0.9960 / 0.9690 | 0.9959 / 0.9690 |
+| Qdrant Edge HNSW | 0.9996 / 0.9980 | 1.0000 / 1.0000 | 1.0000 / 1.0000 | 0.9943 / 0.9530 | 0.9978 / 0.9770 | 0.9966 / 0.9710 | 0.9963 / 0.9700 |
 | PDX `IndexPDXIVF` (`nprobe=ALL`) | 1.0000 / 1.0000 | N/A | N/A | 0.9967 / 0.9660 | 0.9999 / 0.9980 | 0.9999 / 0.9980 | 0.9971 / 0.9700 |
 
-Pinning a seed gives **replay determinism** (`P0 = 1.0`, as in PDX), not **history invariance** (`P2`–`P4`): permuting or sharding the same vectors shifts 3.0–3.4% of PDX rankings and 3.1–4.4% of Qdrant Edge HNSW rankings, while FAISS Flat FP32 shifts rank order on near-duplicates under row reordering (`P2`–`P4`) and `Q=1` vs. `Q=256` BLAS `sgemm` rounding (`P1q`, 3–8 ULP). Full methodology, `scifact` results, and query-level diagnostics: [`DETERMINISM.md`](https://github.com/mhcurylo/ultrafine/blob/main/DETERMINISM.md).
+Pinning a seed gives **replay determinism** (`P0 = 1.0`, as in PDX), not **history invariance** (`P2`–`P4`): permuting or sharding the same vectors shifts 3.0–3.4% of PDX rankings and 3.0–4.7% of Qdrant Edge HNSW rankings, while FAISS Flat FP32 shifts rank order on near-duplicates under row reordering (`P2`–`P4`) and `Q=1` vs. `Q=256` BLAS `sgemm` rounding (`P1q`, 3–8 ULP). Full methodology, `scifact` results, and query-level diagnostics: [`DETERMINISM.md`](https://github.com/mhcurylo/ultrafine/blob/main/DETERMINISM.md).
 
 CI compares searches with golden hashes on Linux `x86_64` and `aarch64`, and on macOS `arm64` before a release. macOS `x86_64` runs only the Python test suite, under Rosetta 2. The Rust engine is also tested against a Lean 4 reference checker.
 
