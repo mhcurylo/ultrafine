@@ -1,0 +1,20 @@
+[cores] Linux: 4 threads pinned to CPUs [0, 1, 2, 3]
+
+=== scifact: 5,183 docs x 384d + SPLADE (190 nnz/doc, 80 nnz/query), 300 queries ===
+  sparse | ultrafine search_sparse (exact int)        | 1T   | bld=  0.20s | p50=  0.044 p99=  0.077 ms | ExSet=100.00% | nDCG@10=0.7024
+  hybrid | ultrafine dense + sparse + rrf_fuse        | 1T   | bld=  0.20s | p50=  0.216 p99=  0.260 ms | ExSet= 99.67% | nDCG@10=0.7216
+  hybrid | ultrafine dense + sparse + rrf_fuse        | 4T   | bld=  0.20s | p50=  0.213 p99=  0.262 ms | ExSet= 99.67% | nDCG@10=0.7216
+  sparse | Qdrant Edge sparse (inverted index)        | 4T   | bld=  0.53s | p50=  0.064 p99=  0.107 ms | ExSet=100.00% | nDCG@10=0.7024
+  hybrid | Qdrant Edge RRF (dense exact FP32)         | 4T   | bld=  0.53s | p50=  0.236 p99=  0.276 ms | ExSet= 98.67% | nDCG@10=0.7220
+  hybrid | Qdrant Edge RRF (dense HNSW+INT8 3x)       | 4T   | bld=  0.53s | p50=  0.176 p99=  0.216 ms | ExSet= 98.33% | nDCG@10=0.7209
+
+=== fiqa: 57,638 docs x 384d + SPLADE (160 nnz/doc, 58 nnz/query), 648 queries ===
+  sparse | ultrafine search_sparse (exact int)        | 1T   | bld=  1.96s | p50=  0.250 p99=  0.414 ms | ExSet= 99.23% | nDCG@10=0.3478
+  hybrid | ultrafine dense + sparse + rrf_fuse        | 1T   | bld=  1.96s | p50=  1.142 p99=  1.411 ms | ExSet= 98.92% | nDCG@10=0.4060
+  hybrid | ultrafine dense + sparse + rrf_fuse        | 4T   | bld=  1.96s | p50=  0.793 p99=  1.065 ms | ExSet= 98.92% | nDCG@10=0.4060
+  sparse | Qdrant Edge sparse (inverted index)        | 4T   | bld=  4.84s | p50=  0.399 p99=  0.626 ms | ExSet=100.00% | nDCG@10=0.3478
+  hybrid | Qdrant Edge RRF (dense exact FP32)         | 4T   | bld=  4.84s | p50=  2.865 p99=  3.444 ms | ExSet= 97.22% | nDCG@10=0.4074
+  hybrid | Qdrant Edge RRF (dense HNSW+INT8 3x)       | 4T   | bld=  4.84s | p50=  0.621 p99=  0.867 ms | ExSet= 85.34% | nDCG@10=0.4017
+
+[saved] /home/mika/ultrafine/bench/cache/v4_sparse_hybrid.json
+[cores] budget 4: peak 4.00 cores at t=9s (1-s windows, whole process tree) -> ok; max threads: main 16

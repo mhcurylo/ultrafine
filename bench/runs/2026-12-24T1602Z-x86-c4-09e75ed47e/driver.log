@@ -1,0 +1,41 @@
+== Thu 24 Dec 2026 15:45:05 GMT determinism-041-intel-4: create
+Created [https://www.googleapis.com/compute/v1/projects/project-ac1d399a-faee-4869-a70/zones/europe-west4-a/instances/determinism-041-intel-4].
+WARNING: Some requests generated warnings:
+ - Disk size: '300 GB' is larger than image size: '10 GB'. You might need to resize the root repartition manually if the operating system does not support automatic resizing. See https://cloud.google.com/compute/docs/disks/add-persistent-disk#resize_pd for details.
+
+NAME                     ZONE            MACHINE_TYPE   PREEMPTIBLE  INTERNAL_IP  EXTERNAL_IP   STATUS
+determinism-041-intel-4  europe-west4-a  c4-standard-8               10.164.0.48  34.34.37.123  RUNNING
+09e75ed bench: rig-bench pins the published 0.4.1 crates; run_fleet.sh takes a VM name prefix
+started
+== Thu 24 Dec 2026 15:51:35 GMT determinism-041-intel-4 poll 1: == 15:50:33 setup: datasets done
+== Thu 24 Dec 2026 15:56:39 GMT determinism-041-intel-4 poll 2: == 15:50:33 setup: datasets done
+== Thu 24 Dec 2026 16:01:44 GMT determinism-041-intel-4 poll 3: == 16:01:11 setup: Postgres
+== Thu 24 Dec 2026 16:06:48 GMT determinism-041-intel-4 poll 4: == 16:02:32 t=4 standalone_pareto
+== Thu 24 Dec 2026 16:11:53 GMT determinism-041-intel-4 poll 5: == 16:02:32 t=4 standalone_pareto
+== Thu 24 Dec 2026 16:16:58 GMT determinism-041-intel-4 poll 6: == 16:02:32 t=4 standalone_pareto
+== Thu 24 Dec 2026 16:22:02 GMT determinism-041-intel-4 poll 7: == 16:02:32 t=4 standalone_pareto
+== Thu 24 Dec 2026 16:27:07 GMT determinism-041-intel-4 poll 8: == 16:26:29 t=4 batch_competitors
+== Thu 24 Dec 2026 16:32:11 GMT determinism-041-intel-4 poll 9: == 16:26:29 t=4 batch_competitors
+== Thu 24 Dec 2026 16:37:15 GMT determinism-041-intel-4 poll 10: == 16:26:29 t=4 batch_competitors
+== Thu 24 Dec 2026 16:42:19 GMT determinism-041-intel-4 poll 11: == 16:26:29 t=4 batch_competitors
+== Thu 24 Dec 2026 16:47:24 GMT determinism-041-intel-4 poll 12: == 16:45:23 t=4 tenants
+== Thu 24 Dec 2026 16:52:28 GMT determinism-041-intel-4 poll 13: == 16:45:23 t=4 tenants
+== Thu 24 Dec 2026 16:57:33 GMT determinism-041-intel-4 poll 14: == 16:45:23 t=4 tenants
+== Thu 24 Dec 2026 17:02:37 GMT determinism-041-intel-4 poll 15: == 16:45:23 t=4 tenants
+== Thu 24 Dec 2026 17:07:42 GMT determinism-041-intel-4 poll 16: == 16:45:23 t=4 tenants
+== Thu 24 Dec 2026 17:12:46 GMT determinism-041-intel-4 poll 17: == 16:45:23 t=4 tenants
+== Thu 24 Dec 2026 17:17:50 GMT determinism-041-intel-4 poll 18: == 16:45:23 t=4 tenants
+== Thu 24 Dec 2026 17:22:54 GMT determinism-041-intel-4 poll 19: == 16:45:23 t=4 tenants
+== Thu 24 Dec 2026 17:27:58 GMT determinism-041-intel-4 poll 20: == 17:25:25 t=4 store_systems
+== Thu 24 Dec 2026 17:33:02 GMT determinism-041-intel-4 poll 21: == 17:25:25 t=4 store_systems
+== Thu 24 Dec 2026 17:38:06 GMT determinism-041-intel-4 poll 22: == 17:25:25 t=4 store_systems
+== Thu 24 Dec 2026 17:43:10 GMT determinism-041-intel-4 poll 23: == 17:25:25 t=4 store_systems
+== Thu 24 Dec 2026 17:48:14 GMT determinism-041-intel-4 poll 24: == 17:47:09 t=4 rig_competitors
+== Thu 24 Dec 2026 17:53:18 GMT determinism-041-intel-4 poll 25: == 17:48:21 t=1 standalone_pareto
+== Thu 24 Dec 2026 17:58:23 GMT determinism-041-intel-4 poll 26: == 17:55:36 t=1 batch_competitors
+== Thu 24 Dec 2026 18:00:05 GMT determinism-041-intel-4: copy
+copied
+== Thu 24 Dec 2026 18:00:10 GMT determinism-041-intel-4: delete
+Deleted [https://www.googleapis.com/compute/v1/projects/project-ac1d399a-faee-4869-a70/zones/europe-west4-a/instances/determinism-041-intel-4].
+NAME                 LOCATION        LOCATION_SCOPE  SIZE_GB  TYPE                STATUS
+batch-tile-skip-amd  europe-west4-a  zone            100      hyperdisk-balanced  READY

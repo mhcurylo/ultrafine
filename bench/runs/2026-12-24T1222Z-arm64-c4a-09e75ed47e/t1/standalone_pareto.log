@@ -1,0 +1,43 @@
+[cores] Linux: 1 threads pinned to CPUs [0]
+
+== arxiv_100k_768d: n=100,000 d=768 cosine q=100 k=10 (Linux: 1 threads pinned to CPUs [0])
+          none | ultrafine VerifiedIndex (ord, mmap)        |  1T Q=1   | p50    3.885 p99    4.104 ms |   3.886 ms/q      257 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     38.1 | prep 0.1% cores 1.00 peak 1.03 1t_q1
+          none | ultrafine VerifiedStore (cosine, mmap)     |  1T Q=1   | p50    3.853 p99    4.004 ms |   3.858 ms/q      259 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     38.1 | prep 0.1% cores 1.01 peak 1.03 1t_q1
+          none | FAISS IndexFlatIP (FP32)                   |  1T Q=1   | p50   14.074 p99   14.573 ms |  14.099 ms/q       71 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads 100000.0 | prep 0.0% cores 1.00 peak 1.03 1t_q1
+          none | FAISS SQ8 + 3x rescore (top-30)            |  1T Q=1   | p50   17.097 p99   17.375 ms |  17.102 ms/q       58 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 0.0% cores 1.00 peak 1.03 1t_q1
+          none | Qdrant Edge HNSW+INT8 (rescore=3x)         |  1T Q=1   | p50    0.339 p99    0.460 ms |   0.344 ms/q     2905 QPS | ExSet  97.00% (ref  97.00%) Rec  99.70% | reads     30.0 | prep 8.5% cores 0.99 peak 0.99 1t_q1
+          none | zvec HNSW+INT8 (ef=128, refine=3x)         |  1T Q=1   | p50    0.369 p99    0.506 ms |   0.374 ms/q     2675 QPS | ExSet  95.00% (ref  95.00%) Rec  99.30% | reads     30.0 | prep 1.7% cores 1.01 peak 0.99 1t_q1
+          none | PDX IVF F32 all probes                     |  1T Q=1   | p50    2.225 p99    5.618 ms |   2.369 ms/q      422 QPS | ExSet  97.00% (ref  97.00%) Rec  99.60% | reads      0.0 | prep 0.1% cores 1.00 peak 0.99 1t_q1
+          none | PDX IVF SQ8 all probes                     |  1T Q=1   | p50    0.812 p99    1.855 ms |   0.858 ms/q     1166 QPS | ExSet  79.00% (ref  79.00%) Rec  97.80% | reads      0.0 | prep 0.2% cores 1.01 peak 0.99 1t_q1
+
+== dbpedia_100k_1536d: n=100,000 d=1536 cosine q=100 k=10 (Linux: 1 threads pinned to CPUs [0])
+          none | ultrafine VerifiedIndex (ord, mmap)        |  1T Q=1   | p50    7.538 p99    7.917 ms |   7.549 ms/q      132 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     18.0 | prep 0.0% cores 1.01 peak 0.99 1t_q1
+          none | ultrafine VerifiedStore (cosine, mmap)     |  1T Q=1   | p50    7.583 p99    7.841 ms |   7.600 ms/q      132 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     18.0 | prep 0.1% cores 1.00 peak 0.99 1t_q1
+          none | FAISS IndexFlatIP (FP32)                   |  1T Q=1   | p50   28.816 p99   29.326 ms |  28.834 ms/q       35 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads 100000.0 | prep 0.0% cores 1.00 peak 1.03 1t_q1
+          none | FAISS SQ8 + 3x rescore (top-30)            |  1T Q=1   | p50   32.861 p99   33.332 ms |  32.856 ms/q       30 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 0.0% cores 1.00 peak 1.03 1t_q1
+          none | Qdrant Edge HNSW+INT8 (rescore=3x)         |  1T Q=1   | p50    1.067 p99    1.446 ms |   1.059 ms/q      945 QPS | ExSet  96.00% (ref  96.00%) Rec  99.40% | reads     30.0 | prep 5.2% cores 0.99 peak 0.99 1t_q1
+          none | zvec HNSW+INT8 (ef=128, refine=3x)         |  1T Q=1   | p50    0.663 p99    0.834 ms |   0.640 ms/q     1562 QPS | ExSet  97.00% (ref  97.00%) Rec  99.60% | reads     30.0 | prep 1.2% cores 1.02 peak 0.99 1t_q1
+          none | PDX IVF F32 all probes                     |  1T Q=1   | p50    3.676 p99    7.753 ms |   3.903 ms/q      256 QPS | ExSet  97.00% (ref  97.00%) Rec  99.70% | reads      0.0 | prep 0.1% cores 1.01 peak 1.03 1t_q1
+          none | PDX IVF SQ8 all probes                     |  1T Q=1   | p50    1.347 p99    2.602 ms |   1.390 ms/q      720 QPS | ExSet  88.00% (ref  88.00%) Rec  98.80% | reads      0.0 | prep 0.1% cores 0.99 peak 0.99 1t_q1
+
+== sift_1m_128d_l2: n=1,000,000 d=128 l2 q=500 k=10 (Linux: 1 threads pinned to CPUs [0])
+          none | ultrafine VerifiedStore (l2, mmap)         |  1T Q=1   | p50    5.963 p99    6.218 ms |   5.971 ms/q      167 QPS | ExSet  99.80% (ref 100.00%) Rec  99.98% | reads     37.4 | prep 0.1% cores 1.00 peak 1.03 1t_q1
+          none | FAISS IndexFlatL2 (FP32)                   |  1T Q=1   | p50   23.254 p99   23.908 ms |  23.279 ms/q       43 QPS | ExSet 100.00% (ref  99.80%) Rec 100.00% | reads 1000000.0 | prep 0.0% cores 1.00 peak 1.03 1t_q1
+          none | FAISS SQ8 + 3x rescore (top-30)            |  1T Q=1   | p50   21.064 p99   21.119 ms |  21.065 ms/q       47 QPS | ExSet 100.00% (ref  99.20%) Rec  99.94% | reads     30.0 | prep 0.0% cores 1.00 peak 1.03 1t_q1
+          none | Qdrant Edge HNSW+INT8 (rescore=3x)         |  1T Q=1   | p50    0.228 p99    0.287 ms |   0.224 ms/q     4458 QPS | ExSet  92.40% (ref  91.80%) Rec  98.98% | reads     30.0 | prep 4.2% cores 1.01 peak 0.99 1t_q1
+          none | zvec HNSW+INT8 (ef=128, refine=3x)         |  1T Q=1   | p50    0.293 p99    0.377 ms |   0.285 ms/q     3503 QPS | ExSet  93.40% (ref  92.80%) Rec  99.20% | reads     30.0 | prep 2.0% cores 0.99 peak 0.99 1t_q1
+          none | PDX IVF F32 all probes                     |  1T Q=1   | p50    8.154 p99   11.446 ms |   8.375 ms/q      119 QPS | ExSet  98.80% (ref  97.60%) Rec  99.76% | reads      0.0 | prep 0.0% cores 1.00 peak 1.03 1t_q1
+          none | PDX IVF SQ8 all probes                     |  1T Q=1   | p50    3.456 p99    4.570 ms |   3.540 ms/q      283 QPS | ExSet  69.60% (ref  69.60%) Rec  96.86% | reads      0.0 | prep 0.1% cores 1.00 peak 1.03 1t_q1
+
+== arxiv_1m_768d: n=1,000,000 d=768 cosine q=200 k=10 (Linux: 1 threads pinned to CPUs [0])
+          none | ultrafine VerifiedIndex (ord, mmap)        |  1T Q=1   | p50   36.298 p99   37.118 ms |  36.309 ms/q       28 QPS | ExSet  99.50% (ref 100.00%) Rec  99.95% | reads     41.8 | prep 0.0% cores 1.00 peak 1.03 1t_q1
+          none | FAISS IndexFlatIP (FP32)                   |  1T Q=1   | p50  140.829 p99  143.430 ms | 140.819 ms/q        7 QPS | ExSet 100.00% (ref  99.50%) Rec 100.00% | reads 1000000.0 | prep 0.0% cores 1.00 peak 1.03 1t_q1
+          none | FAISS SQ8 + 3x rescore (top-30)            |  1T Q=1   | p50  157.169 p99  157.378 ms | 157.166 ms/q        6 QPS | ExSet 100.00% (ref  99.00%) Rec  99.95% | reads     30.0 | prep 0.0% cores 1.00 peak 1.07 1t_q1
+          none | Qdrant Edge HNSW+INT8 (rescore=3x)         |  1T Q=1   | p50    1.094 p99    1.323 ms |   1.073 ms/q      932 QPS | ExSet  97.00% (ref  96.00%) Rec  99.30% | reads     30.0 | prep 3.2% cores 0.99 peak 0.99 1t_q1
+          none | zvec HNSW+INT8 (ef=128, refine=3x)         |  1T Q=1   | p50    0.503 p99    0.759 ms |   0.507 ms/q     1972 QPS | ExSet  93.50% (ref  93.00%) Rec  98.90% | reads     30.0 | prep 1.4% cores 0.99 peak 0.99 1t_q1
+          none | PDX IVF F32 all probes                     |  1T Q=1   | p50   14.786 p99   30.319 ms |  15.718 ms/q       64 QPS | ExSet  94.00% (ref  93.50%) Rec  99.35% | reads      0.0 | prep 0.0% cores 1.00 peak 1.03 1t_q1
+          none | PDX IVF SQ8 all probes                     |  1T Q=1   | p50    6.461 p99   11.177 ms |   6.692 ms/q      149 QPS | ExSet  74.00% (ref  74.50%) Rec  97.25% | reads      0.0 | prep 0.1% cores 1.00 peak 1.03 1t_q1
+  [qdrant ready] {'status': 'green', 'optimizer_status': 'ok', 'points_count': 1000000, 'indexed_vectors_count': 1000000, 'min_indexed': 996667, 'segments_count': 4}
+          none | Qdrant 1.20 HNSW+INT8 (rescore=3x)         | srv Q=1   | p50    4.615 p99    5.347 ms |   4.543 ms/q      220 QPS | ExSet  98.00% (ref  97.50%) Rec  99.65% | reads     30.0 | prep 1.3% cores 1.00 peak 1.07 1t_q1
+[saved] /home/mika/ultrafine/bench/cache/v2_standalone_pareto.json
+[cores] budget 1: peak 1.01 cores at t=360s (1-s windows, whole process tree) -> ok; max threads: main 35, qdrant 17

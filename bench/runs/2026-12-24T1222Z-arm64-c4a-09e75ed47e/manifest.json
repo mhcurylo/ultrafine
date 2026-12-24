@@ -1,0 +1,368 @@
+{
+ "bench/suites/pareto.py": {
+  "sources": [
+   "bench/harness/__init__.py",
+   "bench/harness/adapters/__init__.py",
+   "bench/harness/adapters/faiss_.py",
+   "bench/harness/adapters/pdx_.py",
+   "bench/harness/adapters/qdrant_.py",
+   "bench/harness/adapters/uf.py",
+   "bench/harness/adapters/zvec_.py",
+   "bench/harness/cache.py",
+   "bench/harness/capabilities.py",
+   "bench/harness/cores.py",
+   "bench/harness/data.py",
+   "bench/harness/metrics.py",
+   "bench/harness/provenance.py",
+   "bench/harness/runner.py",
+   "bench/harness/types.py",
+   "bench/suites/__init__.py",
+   "bench/suites/batch.py",
+   "bench/suites/pareto.py"
+  ],
+  "ultrafine": {
+   "commit": "09e75ed47e48465de5e3d08b53f12be05dbd78eebb6015e02d10b627a34e68cb",
+   "version": "0.4.1",
+   "dirty": false
+  },
+  "competitors": [
+   {
+    "name": "faiss-cpu",
+    "version": "1.16.1"
+   },
+   {
+    "name": "pdxearch",
+    "version": "0.5"
+   },
+   {
+    "name": "qdrant-edge-py",
+    "version": "0.9.0"
+   },
+   {
+    "name": "threadpoolctl",
+    "version": "3.8.0"
+   },
+   {
+    "name": "zvec",
+    "version": "0.9.0"
+   },
+   {
+    "name": "qdrant-client",
+    "version": "1.20.0"
+   }
+  ],
+  "steps": [
+   "standalone_pareto"
+  ]
+ },
+ "bench/suites/batch.py": {
+  "sources": [
+   "bench/harness/__init__.py",
+   "bench/harness/adapters/__init__.py",
+   "bench/harness/adapters/faiss_.py",
+   "bench/harness/adapters/qdrant_.py",
+   "bench/harness/adapters/uf.py",
+   "bench/harness/adapters/zvec_.py",
+   "bench/harness/cache.py",
+   "bench/harness/capabilities.py",
+   "bench/harness/cores.py",
+   "bench/harness/data.py",
+   "bench/harness/metrics.py",
+   "bench/harness/provenance.py",
+   "bench/harness/runner.py",
+   "bench/harness/types.py",
+   "bench/suites/batch.py"
+  ],
+  "ultrafine": {
+   "commit": "09e75ed47e48465de5e3d08b53f12be05dbd78eebb6015e02d10b627a34e68cb",
+   "version": "0.4.1",
+   "dirty": false
+  },
+  "competitors": [
+   {
+    "name": "faiss-cpu",
+    "version": "1.16.1"
+   },
+   {
+    "name": "qdrant-edge-py",
+    "version": "0.9.0"
+   },
+   {
+    "name": "threadpoolctl",
+    "version": "3.8.0"
+   },
+   {
+    "name": "zvec",
+    "version": "0.9.0"
+   },
+   {
+    "name": "qdrant-client",
+    "version": "1.20.0"
+   }
+  ],
+  "steps": [
+   "batch_competitors"
+  ]
+ },
+ "bench/suites/systems.py": {
+  "sources": [
+   "bench/harness/__init__.py",
+   "bench/harness/adapters/__init__.py",
+   "bench/harness/adapters/faiss_.py",
+   "bench/harness/adapters/pg.py",
+   "bench/harness/adapters/qdrant_.py",
+   "bench/harness/adapters/uf.py",
+   "bench/harness/adapters/zvec_.py",
+   "bench/harness/cache.py",
+   "bench/harness/capabilities.py",
+   "bench/harness/cores.py",
+   "bench/harness/data.py",
+   "bench/harness/metrics.py",
+   "bench/harness/pagecache.py",
+   "bench/harness/provenance.py",
+   "bench/harness/runner.py",
+   "bench/harness/types.py",
+   "bench/suites/systems.py"
+  ],
+  "ultrafine": {
+   "commit": "09e75ed47e48465de5e3d08b53f12be05dbd78eebb6015e02d10b627a34e68cb",
+   "version": "0.4.1",
+   "dirty": false
+  },
+  "competitors": [
+   {
+    "name": "faiss-cpu",
+    "version": "1.16.1"
+   },
+   {
+    "name": "pgvector",
+    "version": "0.5.1"
+   },
+   {
+    "name": "psycopg",
+    "version": "3.3.10"
+   },
+   {
+    "name": "qdrant-edge-py",
+    "version": "0.9.0"
+   },
+   {
+    "name": "threadpoolctl",
+    "version": "3.8.0"
+   },
+   {
+    "name": "zvec",
+    "version": "0.9.0"
+   },
+   {
+    "name": "qdrant-client",
+    "version": "1.20.0"
+   },
+   {
+    "name": "postgres (server)",
+    "version": "18.7"
+   }
+  ],
+  "steps": [
+   "filter_cliff",
+   "store_systems"
+  ]
+ },
+ "bench/suites/tenants.py": {
+  "sources": [
+   "bench/harness/__init__.py",
+   "bench/harness/adapters/__init__.py",
+   "bench/harness/adapters/faiss_.py",
+   "bench/harness/adapters/qdrant_.py",
+   "bench/harness/adapters/uf.py",
+   "bench/harness/cache.py",
+   "bench/harness/capabilities.py",
+   "bench/harness/cores.py",
+   "bench/harness/data.py",
+   "bench/harness/metrics.py",
+   "bench/harness/provenance.py",
+   "bench/harness/runner.py",
+   "bench/harness/types.py",
+   "bench/suites/tenants.py"
+  ],
+  "ultrafine": {
+   "commit": "09e75ed47e48465de5e3d08b53f12be05dbd78eebb6015e02d10b627a34e68cb",
+   "version": "0.4.1",
+   "dirty": false
+  },
+  "competitors": [
+   {
+    "name": "faiss-cpu",
+    "version": "1.16.1"
+   },
+   {
+    "name": "qdrant-edge-py",
+    "version": "0.9.0"
+   },
+   {
+    "name": "threadpoolctl",
+    "version": "3.8.0"
+   },
+   {
+    "name": "qdrant-client",
+    "version": "1.20.0"
+   }
+  ],
+  "steps": [
+   "tenants"
+  ]
+ },
+ "bench/durability_probe.py": {
+  "sources": [
+   "bench/durability_probe.py",
+   "bench/harness/__init__.py",
+   "bench/harness/adapters/__init__.py",
+   "bench/harness/adapters/qdrant_.py",
+   "bench/harness/cache.py",
+   "bench/harness/capabilities.py",
+   "bench/harness/cores.py",
+   "bench/harness/provenance.py",
+   "bench/harness/types.py"
+  ],
+  "ultrafine": {
+   "commit": "09e75ed47e48465de5e3d08b53f12be05dbd78eebb6015e02d10b627a34e68cb",
+   "version": "0.4.1",
+   "dirty": false
+  },
+  "competitors": [
+   {
+    "name": "chromadb",
+    "version": "1.5.9"
+   },
+   {
+    "name": "faiss-cpu",
+    "version": "1.16.1"
+   },
+   {
+    "name": "lancedb",
+    "version": "0.42.1"
+   },
+   {
+    "name": "qdrant-edge-py",
+    "version": "0.9.0"
+   },
+   {
+    "name": "threadpoolctl",
+    "version": "3.8.0"
+   },
+   {
+    "name": "qdrant-client",
+    "version": "1.20.0"
+   }
+  ],
+  "steps": [
+   "durability"
+  ]
+ },
+ "bench/bench_integrations_mem0.py": {
+  "sources": [
+   "bench/bench_integrations_mem0.py",
+   "bench/harness/__init__.py",
+   "bench/harness/adapters/__init__.py",
+   "bench/harness/adapters/qdrant_.py",
+   "bench/harness/cache.py",
+   "bench/harness/capabilities.py",
+   "bench/harness/cores.py",
+   "bench/harness/metrics.py",
+   "bench/harness/provenance.py",
+   "bench/harness/types.py"
+  ],
+  "ultrafine": {
+   "commit": "09e75ed47e48465de5e3d08b53f12be05dbd78eebb6015e02d10b627a34e68cb",
+   "version": "0.4.1",
+   "dirty": false
+  },
+  "competitors": [
+   {
+    "name": "faiss-cpu",
+    "version": "1.16.1"
+   },
+   {
+    "name": "mem0ai",
+    "version": "2.2.1"
+   },
+   {
+    "name": "qdrant-edge-py",
+    "version": "0.9.0"
+   },
+   {
+    "name": "threadpoolctl",
+    "version": "3.8.0"
+   },
+   {
+    "name": "qdrant-client",
+    "version": "1.20.0"
+   },
+   {
+    "name": "qdrant (server)",
+    "version": "1.20.3"
+   }
+  ],
+  "steps": [
+   "mem0"
+  ]
+ },
+ "bench/bench_sparse_hybrid.py": {
+  "sources": [
+   "bench/bench_sparse_hybrid.py",
+   "bench/harness/__init__.py",
+   "bench/harness/adapters/__init__.py",
+   "bench/harness/adapters/qdrant_.py",
+   "bench/harness/cache.py",
+   "bench/harness/capabilities.py",
+   "bench/harness/cores.py",
+   "bench/harness/provenance.py",
+   "bench/harness/types.py"
+  ],
+  "ultrafine": {
+   "commit": "09e75ed47e48465de5e3d08b53f12be05dbd78eebb6015e02d10b627a34e68cb",
+   "version": "0.4.1",
+   "dirty": false
+  },
+  "competitors": [
+   {
+    "name": "faiss-cpu",
+    "version": "1.16.1"
+   },
+   {
+    "name": "qdrant-edge-py",
+    "version": "0.9.0"
+   },
+   {
+    "name": "threadpoolctl",
+    "version": "3.8.0"
+   },
+   {
+    "name": "qdrant-client",
+    "version": "1.20.0"
+   }
+  ],
+  "steps": [
+   "sparse_hybrid"
+  ]
+ },
+ "bench/rig-bench/src/main.rs": {
+  "sources": [
+   "bench/rig-bench/src/main.rs"
+  ],
+  "ultrafine": {
+   "commit": "09e75ed47e48465de5e3d08b53f12be05dbd78eebb6015e02d10b627a34e68cb",
+   "version": "0.4.1",
+   "dirty": false
+  },
+  "competitors": [
+   {
+    "name": "qdrant-client",
+    "version": "1.20.0"
+   }
+  ],
+  "steps": [
+   "rig_competitors"
+  ]
+ }
+}

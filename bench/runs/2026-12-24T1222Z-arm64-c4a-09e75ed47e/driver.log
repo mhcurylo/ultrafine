@@ -1,0 +1,35 @@
+== Thu 24 Dec 2026 12:11:18 GMT determinism-041-arm-8: create
+Created [https://www.googleapis.com/compute/v1/projects/project-ac1d399a-faee-4869-a70/zones/europe-west1-b/instances/determinism-041-arm-8].
+WARNING: Some requests generated warnings:
+ - Disk size: '300 GB' is larger than image size: '10 GB'. You might need to resize the root repartition manually if the operating system does not support automatic resizing. See https://cloud.google.com/compute/docs/disks/add-persistent-disk#resize_pd for details.
+
+NAME                   ZONE            MACHINE_TYPE    PREEMPTIBLE  INTERNAL_IP  EXTERNAL_IP  STATUS
+determinism-041-arm-8  europe-west1-b  c4a-standard-8               10.132.0.6   34.79.24.74  RUNNING
+09e75ed bench: rig-bench pins the published 0.4.1 crates; run_fleet.sh takes a VM name prefix
+started
+== Thu 24 Dec 2026 12:17:41 GMT determinism-041-arm-8 poll 1: == 12:16:29 setup: datasets done
+== Thu 24 Dec 2026 12:22:44 GMT determinism-041-arm-8 poll 2: == 12:22:36 t=8 standalone_pareto
+== Thu 24 Dec 2026 12:27:49 GMT determinism-041-arm-8 poll 3: == 12:22:36 t=8 standalone_pareto
+== Thu 24 Dec 2026 12:32:53 GMT determinism-041-arm-8 poll 4: == 12:22:36 t=8 standalone_pareto
+== Thu 24 Dec 2026 12:37:58 GMT determinism-041-arm-8 poll 5: == 12:22:36 t=8 standalone_pareto
+== Thu 24 Dec 2026 12:43:02 GMT determinism-041-arm-8 poll 6: == 12:39:58 t=8 batch_competitors
+== Thu 24 Dec 2026 12:48:07 GMT determinism-041-arm-8 poll 7: == 12:39:58 t=8 batch_competitors
+== Thu 24 Dec 2026 12:53:11 GMT determinism-041-arm-8 poll 8: == 12:51:52 t=8 tenants
+== Thu 24 Dec 2026 12:58:15 GMT determinism-041-arm-8 poll 9: == 12:51:52 t=8 tenants
+== Thu 24 Dec 2026 13:03:19 GMT determinism-041-arm-8 poll 10: == 12:51:52 t=8 tenants
+== Thu 24 Dec 2026 13:08:23 GMT determinism-041-arm-8 poll 11: == 12:51:52 t=8 tenants
+== Thu 24 Dec 2026 13:13:27 GMT determinism-041-arm-8 poll 12: == 12:51:52 t=8 tenants
+== Thu 24 Dec 2026 13:18:31 GMT determinism-041-arm-8 poll 13: == 12:51:52 t=8 tenants
+== Thu 24 Dec 2026 13:23:35 GMT determinism-041-arm-8 poll 14: == 12:51:52 t=8 tenants
+== Thu 24 Dec 2026 13:28:39 GMT determinism-041-arm-8 poll 15: == 13:25:01 t=8 store_systems
+== Thu 24 Dec 2026 13:33:43 GMT determinism-041-arm-8 poll 16: == 13:25:01 t=8 store_systems
+== Thu 24 Dec 2026 13:38:46 GMT determinism-041-arm-8 poll 17: == 13:38:46 t=8 durability
+== Thu 24 Dec 2026 13:43:51 GMT determinism-041-arm-8 poll 18: == 13:43:35 t=4 batch_competitors
+== Thu 24 Dec 2026 13:48:54 GMT determinism-041-arm-8 poll 19: == 13:48:21 t=1 standalone_pareto
+== Thu 24 Dec 2026 13:53:59 GMT determinism-041-arm-8 poll 20: == 13:48:21 t=1 standalone_pareto
+== Thu 24 Dec 2026 13:57:41 GMT determinism-041-arm-8: copy
+copied
+== Thu 24 Dec 2026 13:57:44 GMT determinism-041-arm-8: delete
+Deleted [https://www.googleapis.com/compute/v1/projects/project-ac1d399a-faee-4869-a70/zones/europe-west1-b/instances/determinism-041-arm-8].
+NAME                 LOCATION        LOCATION_SCOPE  SIZE_GB  TYPE                STATUS
+batch-tile-skip-arm  europe-west4-a  zone            100      hyperdisk-balanced  READY

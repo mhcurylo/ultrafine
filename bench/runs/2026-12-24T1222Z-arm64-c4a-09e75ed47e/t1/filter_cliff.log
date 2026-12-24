@@ -1,0 +1,29 @@
+[cores] Linux: 1 threads pinned to CPUs [0]
+
+== filter cliff: 100,000 x 768d, q=100, k=10
+          0.1% | ultrafine VerifiedStore (1T)               |  1T Q=1   | p50    0.059 p99    0.083 ms |   0.060 ms/q    16584 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     21.6 | prep 11.3% cores 0.98 peak 0.99 1t_q1
+          1.0% | ultrafine VerifiedStore (1T)               |  1T Q=1   | p50    0.148 p99    0.182 ms |   0.150 ms/q     6654 QPS | ExSet  98.00% (ref 100.00%) Rec  99.80% | reads     36.1 | prep 5.5% cores 1.00 peak 0.99 1t_q1
+         10.0% | ultrafine VerifiedStore (1T)               |  1T Q=1   | p50    0.478 p99    0.537 ms |   0.479 ms/q     2090 QPS | ExSet  99.00% (ref 100.00%) Rec  99.90% | reads     37.7 | prep 2.3% cores 1.00 peak 1.03 1t_q1
+        100.0% | ultrafine VerifiedStore (1T)               |  1T Q=1   | p50    3.713 p99    3.885 ms |   3.711 ms/q      269 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     38.1 | prep 0.1% cores 1.00 peak 1.03 1t_q1
+          0.1% | FAISS IndexFlatIP + IDSelector             |  1T Q=1   | p50    0.019 p99    0.027 ms |   0.019 ms/q    51952 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads    100.0 | prep 20.3% cores 1.02 peak 1.03 1t_q1
+          1.0% | FAISS IndexFlatIP + IDSelector             |  1T Q=1   | p50    0.120 p99    0.137 ms |   0.122 ms/q     8170 QPS | ExSet 100.00% (ref  98.00%) Rec 100.00% | reads   1000.0 | prep 4.0% cores 1.00 peak 0.99 1t_q1
+         10.0% | FAISS IndexFlatIP + IDSelector             |  1T Q=1   | p50    1.288 p99    1.391 ms |   1.291 ms/q      775 QPS | ExSet 100.00% (ref  99.00%) Rec 100.00% | reads  10000.0 | prep 0.7% cores 1.00 peak 1.03 1t_q1
+        100.0% | FAISS IndexFlatIP + IDSelector             |  1T Q=1   | p50   14.009 p99   14.283 ms |  14.022 ms/q       71 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads 100000.0 | prep 0.0% cores 1.00 peak 1.03 1t_q1
+          0.1% | Qdrant Edge HNSW+INT8 (3x)                 |  1T Q=1   | p50    0.048 p99    0.063 ms |   0.049 ms/q    20504 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     30.0 | prep 100.3% cores 1.00 peak 0.99 1t_q1
+          1.0% | Qdrant Edge HNSW+INT8 (3x)                 |  1T Q=1   | p50    0.140 p99    0.171 ms |   0.144 ms/q     6923 QPS | ExSet 100.00% (ref  98.00%) Rec 100.00% | reads     30.0 | prep 38.4% cores 1.00 peak 1.03 1t_q1
+         10.0% | Qdrant Edge HNSW+INT8 (3x)                 |  1T Q=1   | p50    0.670 p99    0.815 ms |   0.672 ms/q     1488 QPS | ExSet 100.00% (ref  99.00%) Rec 100.00% | reads     30.0 | prep 10.6% cores 1.00 peak 0.99 1t_q1
+        100.0% | Qdrant Edge HNSW+INT8 (3x)                 |  1T Q=1   | p50    0.763 p99    0.879 ms |   0.753 ms/q     1327 QPS | ExSet  99.00% (ref  99.00%) Rec  99.90% | reads     30.0 | prep 4.4% cores 1.03 peak 0.99 1t_q1
+          0.1% | Qdrant Edge exact (FP32)                   |  1T Q=1   | p50    0.046 p99    0.060 ms |   0.046 ms/q    21516 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads    100.0 | prep 104.9% cores 1.00 peak 0.99 1t_q1
+          1.0% | Qdrant Edge exact (FP32)                   |  1T Q=1   | p50    0.188 p99    0.223 ms |   0.194 ms/q     5166 QPS | ExSet 100.00% (ref  98.00%) Rec 100.00% | reads   1000.0 | prep 29.2% cores 1.00 peak 0.99 1t_q1
+         10.0% | Qdrant Edge exact (FP32)                   |  1T Q=1   | p50    2.491 p99    2.797 ms |   2.461 ms/q      406 QPS | ExSet 100.00% (ref  99.00%) Rec 100.00% | reads  10000.0 | prep 3.9% cores 1.00 peak 0.99 1t_q1
+        100.0% | Qdrant Edge exact (FP32)                   |  1T Q=1   | p50   13.533 p99   13.861 ms |  13.531 ms/q       74 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads 100000.0 | prep 0.4% cores 1.00 peak 1.03 1t_q1
+          0.1% | pgvector exact (FP32)                      | srv Q=1   | p50    0.246 p99    0.278 ms |   0.249 ms/q     4010 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads    100.0 | prep 1.0% cores 0.99 peak 0.99 1t_q1
+          1.0% | pgvector exact (FP32)                      | srv Q=1   | p50    0.871 p99    0.933 ms |   0.873 ms/q     1145 QPS | ExSet 100.00% (ref  98.00%) Rec 100.00% | reads   1000.0 | prep 0.4% cores 1.01 peak 1.03 1t_q1
+         10.0% | pgvector exact (FP32)                      | srv Q=1   | p50    8.472 p99    8.861 ms |   8.476 ms/q      118 QPS | ExSet 100.00% (ref  99.00%) Rec 100.00% | reads  10000.0 | prep 0.1% cores 1.00 peak 1.03 1t_q1
+        100.0% | pgvector exact (FP32)                      | srv Q=1   | p50   56.966 p99   57.632 ms |  56.938 ms/q       18 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads 100000.0 | prep 0.0% cores 1.00 peak 1.03 1t_q1
+          0.1% | pgvector HNSW (efS=128, iterative)         | srv Q=1   | p50    0.254 p99    0.288 ms |   0.258 ms/q     3883 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads      0.0 | prep 1.0% cores 1.01 peak 1.07 1t_q1
+          1.0% | pgvector HNSW (efS=128, iterative)         | srv Q=1   | p50    0.811 p99    0.855 ms |   0.812 ms/q     1231 QPS | ExSet 100.00% (ref  98.00%) Rec 100.00% | reads      0.0 | prep 0.4% cores 1.00 peak 1.03 1t_q1
+         10.0% | pgvector HNSW (efS=128, iterative)         | srv Q=1   | p50    4.854 p99    9.759 ms |   5.180 ms/q      193 QPS | ExSet  94.00% (ref  93.00%) Rec  99.20% | reads      0.0 | prep 0.1% cores 1.00 peak 1.03 1t_q1
+        100.0% | pgvector HNSW (efS=128, iterative)         | srv Q=1   | p50    4.278 p99    6.261 ms |   4.369 ms/q      229 QPS | ExSet  99.00% (ref  99.00%) Rec  99.90% | reads      0.0 | prep 0.1% cores 0.99 peak 1.03 1t_q1
+[saved] /home/mika/ultrafine/bench/cache/v2_standalone_systems.json
+[cores] budget 1: peak 1.05 cores at t=43s (1-s windows, whole process tree) -> ok; max threads: main 3, postgres 1

@@ -1,0 +1,8 @@
+[cores] Linux: 1 threads pinned to CPUs [0]
+== arxiv768_1m: n=1000000 d=768 queries=1024 (256 distinct, graded) k=10 (Linux: 1 threads pinned to CPUs [0])
+          none | ultrafine VerifiedStore (mmap)             |  1T Q=1   | p50   35.322 p99   36.095 ms |  35.341 ms/q       28 QPS | ExSet  99.61% (ref 100.00%) Rec  99.96% | reads     41.6 | prep 0.0% cores 1.00 peak 1.03 1t_q1
+            1% | ultrafine VerifiedStore (mmap)             |  1T Q=1   | p50    3.454 p99    3.626 ms |   3.450 ms/q      290 QPS | ExSet  99.22% (ref 100.00%) Rec  99.92% | reads     40.3 | prep 0.6% cores 1.01 peak 1.03 1t_q1
+          none | FAISS Flat (exact FP32)                    |  1T Q=1   | p50  139.738 p99  141.779 ms | 139.757 ms/q        7 QPS | ExSet 100.00% (ref  99.61%) Rec 100.00% | reads 1000000.0 | prep 0.0% cores 1.00 peak 1.03 1t_q1
+            1% | FAISS Flat (exact FP32)                    |  1T Q=1   | p50    3.982 p99    4.165 ms |   3.983 ms/q      251 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads  10000.0 | prep 0.7% cores 0.99 peak 0.99 1t_q1
+[saved] /home/mika/ultrafine/bench/cache/batch_competitors.json
+[cores] budget 1: peak 1.01 cores at t=70s (1-s windows, whole process tree) -> ok; max threads: main 2

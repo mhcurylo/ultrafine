@@ -21,7 +21,7 @@ Speed relative to `0.4.0` on Google Cloud (1.40x: 40% more queries per second). 
 | One query, L2, SIFT 1M, 1 thread | 1.38x | 1.47x | 1.62x |
 | One query, Dot, SIFT 1M, 1 thread | 1.22x | 1.36x | 1.47x |
 
-Rows have 768 dimensions (arXiv) except SIFT, which has 128. Each row was measured when its change was made. The finished release against `0.4.0` on one arm machine, all 82 searches: [`bench/report-0.4.1.md`](bench/report-0.4.1.md).
+Rows have 768 dimensions (arXiv) except SIFT, which has 128. Each row was measured when its change was made. The finished release against `0.4.0`, 82 searches on one arm and one AMD machine: [`bench/report-0.4.1.md`](bench/report-0.4.1.md).
 
 ### Faster
 - **Batches:** `search_batch` without a filter has 15% to 79% higher throughput in batches of 8, at 100k and 1M rows. Apple chips with `i8mm` gain from 4 queries up.
@@ -38,7 +38,7 @@ Rows have 768 dimensions (arXiv) except SIFT, which has 128. Each row was measur
 - **One query with a 1% or 5% filter at 1M rows, all 4 AMD cores busy:** 5% to 8% slower. On one thread the 1% filter is 1.44x faster.
 - **Batches of 2:** up to 6% slower at 1M rows on 4 AMD cores, and about 12% slower on Intel with a 10% filter at 100k rows.
 - **L2 where norms vary widely between neighbouring rows:** 10% slower on AMD with one thread and 6% slower on Intel on all cores, with norms scaled by 0.5 to 1.5.
-- **Sparse search without a filter:** 4% to 5% slower on arm with one thread (0.360 to 0.379 ms over 57,638 records). Hybrid search over the same records is 2% slower on 8 threads and unchanged on one.
+- **Sparse search without a filter:** 4% to 5% slower on arm with one thread (0.360 to 0.379 ms over 57,638 records). Hybrid search over the same records is 2% slower on 8 threads and unchanged on one. On AMD with one thread, 0.4.1 is 12% slower than the published `0.4.0` wheel, but 15% faster than `0.4.0` built on the same machine.
 - **Very short tenant searches in a clustered store, 8 callers at once on arm:** 1 to 2 µs slower (24 to 26 µs).
 - **Writes to a keyword index in memory:** about once per 125k changes, one write rebuilds the index arrays, which takes about 17 ms at 1M distinct strings.
 

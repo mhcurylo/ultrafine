@@ -1,0 +1,21 @@
+[cores] Linux: 4 threads pinned to CPUs [0, 1, 2, 3]
+
+== arxiv_100k_768d: n=100,000 d=768 cosine q=100 k=10 (Linux: 4 threads pinned to CPUs [0, 1, 2, 3])
+          none | ultrafine VerifiedIndex (ord, mmap)        |  4T Q=1   | p50    0.910 p99    1.025 ms |   0.915 ms/q     1092 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     38.1 | prep 0.2% cores 3.61 peak 3.61 nt_q1
+          none | ultrafine VerifiedStore (cosine, mmap)     |  4T Q=1   | p50    0.954 p99    1.092 ms |   0.960 ms/q     1042 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     38.1 | prep 0.3% cores 3.55 peak 3.53 nt_q1
+          none | FAISS IndexFlatIP (FP32)                   |  4T Q=1   | p50    7.028 p99    7.088 ms |   7.028 ms/q      142 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads 100000.0 | prep 0.0% cores 4.01 peak 4.01 nt_q1
+
+== dbpedia_100k_1536d: n=100,000 d=1536 cosine q=100 k=10 (Linux: 4 threads pinned to CPUs [0, 1, 2, 3])
+          none | ultrafine VerifiedIndex (ord, mmap)        |  4T Q=1   | p50    1.978 p99    2.081 ms |   1.976 ms/q      506 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     18.0 | prep 0.1% cores 3.82 peak 3.81 nt_q1
+          none | ultrafine VerifiedStore (cosine, mmap)     |  4T Q=1   | p50    2.050 p99    2.187 ms |   2.056 ms/q      486 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads     18.0 | prep 0.1% cores 3.77 peak 3.77 nt_q1
+          none | FAISS IndexFlatIP (FP32)                   |  4T Q=1   | p50   13.352 p99   13.470 ms |  13.355 ms/q       75 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads 100000.0 | prep 0.0% cores 4.00 peak 4.05 nt_q1
+
+== sift_1m_128d_l2: n=1,000,000 d=128 l2 q=500 k=10 (Linux: 4 threads pinned to CPUs [0, 1, 2, 3])
+          none | ultrafine VerifiedStore (l2, mmap)         |  4T Q=1   | p50    1.685 p99    1.817 ms |   1.688 ms/q      592 QPS | ExSet  99.80% (ref 100.00%) Rec  99.98% | reads     37.4 | prep 0.2% cores 3.81 peak 3.81 nt_q1
+          none | FAISS IndexFlatL2 (FP32)                   |  4T Q=1   | p50   18.855 p99   19.399 ms |  18.871 ms/q       53 QPS | ExSet 100.00% (ref  99.80%) Rec 100.00% | reads 1000000.0 | prep 0.0% cores 3.96 peak 4.01 nt_q1
+
+== arxiv_1m_768d: n=1,000,000 d=768 cosine q=200 k=10 (Linux: 4 threads pinned to CPUs [0, 1, 2, 3])
+          none | ultrafine VerifiedIndex (ord, mmap)        |  4T Q=1   | p50    9.149 p99    9.442 ms |   9.157 ms/q      109 QPS | ExSet  99.50% (ref 100.00%) Rec  99.95% | reads     41.8 | prep 0.0% cores 3.92 peak 3.97 nt_q1
+          none | FAISS IndexFlatIP (FP32)                   |  4T Q=1   | p50   66.866 p99   67.271 ms |  66.877 ms/q       15 QPS | ExSet 100.00% (ref  99.00%) Rec  99.95% | reads 1000000.0 | prep 0.0% cores 3.99 peak 4.01 nt_q1
+[saved] /home/mika/ultrafine/bench/cache/v2_standalone_pareto.json
+[cores] budget 4: peak 4.00 cores at t=14s (1-s windows, whole process tree) -> ok; max threads: main 11

@@ -1,0 +1,2325 @@
+== 14:00:33 setup: system packages
+Get:1 http://security.ubuntu.com/ubuntu noble-security InRelease [126 kB]
+Get:2 http://security.ubuntu.com/ubuntu noble-security/main amd64 Packages [1318 kB]
+Get:3 https://ppa.launchpadcontent.net/cloud-images/google-cloud/ubuntu noble InRelease [17.8 kB]
+Hit:4 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble InRelease
+Get:5 http://security.ubuntu.com/ubuntu noble-security/main Translation-en [261 kB]
+Get:6 http://security.ubuntu.com/ubuntu noble-security/main amd64 Components [55.0 kB]
+Get:7 http://security.ubuntu.com/ubuntu noble-security/universe amd64 Packages [1292 kB]
+Get:8 http://security.ubuntu.com/ubuntu noble-security/universe Translation-en [275 kB]
+Get:9 http://security.ubuntu.com/ubuntu noble-security/universe amd64 Components [76.8 kB]
+Get:10 http://security.ubuntu.com/ubuntu noble-security/universe amd64 c-n-f Metadata [24.2 kB]
+Get:11 http://security.ubuntu.com/ubuntu noble-security/restricted amd64 Packages [1983 kB]
+Get:12 https://ppa.launchpadcontent.net/cloud-images/google-cloud/ubuntu noble/main amd64 Packages [1348 B]
+Get:13 http://security.ubuntu.com/ubuntu noble-security/restricted Translation-en [453 kB]
+Get:14 http://security.ubuntu.com/ubuntu noble-security/multiverse amd64 Packages [54.3 kB]
+Get:15 http://security.ubuntu.com/ubuntu noble-security/multiverse Translation-en [13.5 kB]
+Get:16 http://security.ubuntu.com/ubuntu noble-security/multiverse amd64 Components [208 B]
+Get:17 http://security.ubuntu.com/ubuntu noble-security/multiverse amd64 c-n-f Metadata [468 B]
+Get:18 https://ppa.launchpadcontent.net/cloud-images/google-cloud/ubuntu noble/main Translation-en [524 B]
+Get:19 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates InRelease [126 kB]
+Get:20 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-backports InRelease [126 kB]
+Get:21 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/universe amd64 Packages [15.0 MB]
+Get:22 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/universe Translation-en [5982 kB]
+Get:23 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/universe amd64 Components [3871 kB]
+Get:24 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/universe amd64 c-n-f Metadata [301 kB]
+Get:25 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/multiverse amd64 Packages [269 kB]
+Get:26 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/multiverse Translation-en [118 kB]
+Get:27 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/multiverse amd64 Components [35.0 kB]
+Get:28 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/multiverse amd64 c-n-f Metadata [8328 B]
+Get:29 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 Packages [1597 kB]
+Get:30 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main Translation-en [336 kB]
+Get:31 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 Components [189 kB]
+Get:32 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/universe amd64 Packages [1760 kB]
+Get:33 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/universe Translation-en [365 kB]
+Get:34 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/universe amd64 Components [389 kB]
+Get:35 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/universe amd64 c-n-f Metadata [34.9 kB]
+Get:36 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/multiverse amd64 Packages [50.7 kB]
+Get:37 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/multiverse Translation-en [15.2 kB]
+Get:38 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/multiverse amd64 Components [940 B]
+Get:39 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/multiverse amd64 c-n-f Metadata [656 B]
+Get:40 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-backports/main amd64 Packages [64.9 kB]
+Get:41 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-backports/main Translation-en [9172 B]
+Get:42 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-backports/main amd64 Components [5752 B]
+Get:43 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-backports/main amd64 c-n-f Metadata [368 B]
+Get:44 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-backports/universe amd64 Packages [34.8 kB]
+Get:45 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-backports/universe Translation-en [18.6 kB]
+Get:46 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-backports/universe amd64 Components [12.6 kB]
+Get:47 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-backports/universe amd64 c-n-f Metadata [1588 B]
+Get:48 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-backports/restricted amd64 Components [212 B]
+Get:49 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-backports/restricted amd64 c-n-f Metadata [116 B]
+Get:50 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-backports/multiverse amd64 Packages [748 B]
+Get:51 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-backports/multiverse Translation-en [340 B]
+Get:52 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-backports/multiverse amd64 Components [212 B]
+Get:53 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-backports/multiverse amd64 c-n-f Metadata [116 B]
+Fetched 36.7 MB in 4s (9712 kB/s)
+Reading package lists...
+Reading package lists...
+Building dependency tree...
+Reading state information...
+git is already the newest version (1:2.43.0-1ubuntu7.5).
+git set to manually installed.
+numactl is already the newest version (2.0.18-1ubuntu0.24.04.1).
+numactl set to manually installed.
+The following additional packages will be installed:
+  binutils binutils-common binutils-x86-64-linux-gnu bzip2 cmake-data cpp
+  cpp-13 cpp-13-x86-64-linux-gnu cpp-x86-64-linux-gnu dpkg-dev fakeroot
+  fontconfig-config fonts-dejavu-core fonts-dejavu-mono g++ g++-13
+  g++-13-x86-64-linux-gnu g++-x86-64-linux-gnu gcc gcc-13 gcc-13-base
+  gcc-13-x86-64-linux-gnu gcc-x86-64-linux-gnu icu-devtools lib32gcc-s1
+  lib32stdc++6 libalgorithm-diff-perl libalgorithm-diff-xs-perl
+  libalgorithm-merge-perl libaom3 libarchive13t64 libasan8 libatomic1
+  libbinutils libc-bin libc-dev-bin libc-devtools libc6 libc6-dev libc6-i386
+  libcc1-0 libclang-common-18-dev libclang-rt-18-dev libcrypt-dev
+  libctf-nobfd0 libctf0 libdeflate0 libdpkg-perl libexpat1-dev libfakeroot
+  libffi-dev libfile-fcntllock-perl libfontconfig1 libgc1 libgcc-13-dev libgd3
+  libgomp1 libgprofng0 libheif-plugin-aomdec libheif-plugin-aomenc libheif1
+  libhwasan0 libicu-dev libisl23 libitm1 libjbig0 libjpeg-turbo8 libjpeg8
+  libjsoncpp25 liblerc4 liblsan0 libluajit2-5.1-2 libluajit2-5.1-common
+  libmpc3 libmysqlclient21 libncurses-dev libobjc-13-dev libobjc4
+  libomp-18-dev libomp5-18 libpfm4 libpkgconf3 libpq5 libprotobuf-dev
+  libprotobuf-lite32t64 libprotobuf32t64 libprotoc32t64 libpython3.12-dev
+  libquadmath0 librhash0 libsframe1 libsharpyuv0 libstdc++-13-dev libtiff6
+  libtsan2 libubsan1 libwebp7 libxml2-dev libxpm4 libz3-4 libz3-dev
+  linux-libc-dev llvm-18 llvm-18-dev llvm-18-linker-tools llvm-18-runtime
+  llvm-18-tools locales lto-disabled-list make manpages-dev mysql-common
+  pkgconf pkgconf-bin rpcsvc-proto zlib1g-dev
+Suggested packages:
+  binutils-doc gprofng-gui bzip2-doc clang-18-doc wasi-libc cmake-doc
+  cmake-format elpa-cmake-mode cpp-doc gcc-13-locales cpp-13-doc
+  debian-keyring g++-multilib g++-13-multilib gcc-13-doc gcc-multilib autoconf
+  automake libtool flex bison gdb gcc-doc gcc-13-multilib gdb-x86-64-linux-gnu
+  lrzip glibc-doc libnss-nis libnss-nisplus bzr libgd-tools
+  libheif-plugin-libde265 libheif-plugin-x265 libheif-plugin-ffmpegdec
+  libheif-plugin-jpegdec libheif-plugin-jpegenc libheif-plugin-j2kdec
+  libheif-plugin-j2kenc libheif-plugin-rav1e libheif-plugin-svtenc icu-doc
+  ncurses-doc libomp-18-doc libstdc++-13-doc llvm-18-doc make-doc
+  protobuf-mode-el
+The following NEW packages will be installed:
+  binutils binutils-common binutils-x86-64-linux-gnu build-essential bzip2
+  clang-18 cmake cmake-data cpp cpp-13 cpp-13-x86-64-linux-gnu
+  cpp-x86-64-linux-gnu dpkg-dev fakeroot fontconfig-config fonts-dejavu-core
+  fonts-dejavu-mono g++ g++-13 g++-13-x86-64-linux-gnu g++-x86-64-linux-gnu
+  gcc gcc-13 gcc-13-base gcc-13-x86-64-linux-gnu gcc-x86-64-linux-gnu
+  icu-devtools lib32gcc-s1 lib32stdc++6 libalgorithm-diff-perl
+  libalgorithm-diff-xs-perl libalgorithm-merge-perl libaom3 libarchive13t64
+  libasan8 libatomic1 libbinutils libc-dev-bin libc-devtools libc6-dev
+  libc6-i386 libcc1-0 libclang-common-18-dev libclang-rt-18-dev libcrypt-dev
+  libctf-nobfd0 libctf0 libdeflate0 libdpkg-perl libexpat1-dev libfakeroot
+  libffi-dev libfile-fcntllock-perl libfontconfig1 libgc1 libgcc-13-dev libgd3
+  libgomp1 libgprofng0 libheif-plugin-aomdec libheif-plugin-aomenc libheif1
+  libhwasan0 libicu-dev libisl23 libitm1 libjbig0 libjpeg-turbo8 libjpeg8
+  libjsoncpp25 liblerc4 liblsan0 libluajit2-5.1-2 libluajit2-5.1-common
+  libmpc3 libmysqlclient21 libncurses-dev libobjc-13-dev libobjc4
+  libomp-18-dev libomp-dev libomp5-18 libpfm4 libpkgconf3 libpq5
+  libprotobuf-dev libprotobuf-lite32t64 libprotobuf32t64 libprotoc32t64
+  libpython3.12-dev libquadmath0 librhash0 libsframe1 libsharpyuv0
+  libstdc++-13-dev libtiff6 libtsan2 libubsan1 libwebp7 libxml2-dev libxpm4
+  libz3-4 libz3-dev linux-libc-dev llvm-18 llvm-18-dev llvm-18-linker-tools
+  llvm-18-runtime llvm-18-tools lto-disabled-list make manpages-dev
+  mysql-common ninja-build pkg-config pkgconf pkgconf-bin protobuf-compiler
+  python3.12-dev rpcsvc-proto sysbench zlib1g-dev
+The following packages will be upgraded:
+  libc-bin libc6 locales
+3 upgraded, 122 newly installed, 0 to remove and 1 not upgraded.
+Need to get 215 MB of archives.
+After this operation, 1027 MB of additional disk space will be used.
+Get:1 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libc6 amd64 2.39-0ubuntu8.14 [3268 kB]
+Get:2 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libc-bin amd64 2.39-0ubuntu8.14 [682 kB]
+Get:3 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 locales all 2.39-0ubuntu8.14 [4237 kB]
+Get:4 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 binutils-common amd64 2.42-4ubuntu2.12 [241 kB]
+Get:5 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libsframe1 amd64 2.42-4ubuntu2.12 [16.6 kB]
+Get:6 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libbinutils amd64 2.42-4ubuntu2.12 [578 kB]
+Get:7 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libctf-nobfd0 amd64 2.42-4ubuntu2.12 [98.9 kB]
+Get:8 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libctf0 amd64 2.42-4ubuntu2.12 [94.5 kB]
+Get:9 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libgprofng0 amd64 2.42-4ubuntu2.12 [849 kB]
+Get:10 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 binutils-x86-64-linux-gnu amd64 2.42-4ubuntu2.12 [2463 kB]
+Get:11 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 binutils amd64 2.42-4ubuntu2.12 [18.1 kB]
+Get:12 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libc-dev-bin amd64 2.39-0ubuntu8.14 [20.4 kB]
+Get:13 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 linux-libc-dev amd64 6.8.0-163.163 [1717 kB]
+Get:14 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 libcrypt-dev amd64 1:4.4.36-4build1 [112 kB]
+Get:15 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 rpcsvc-proto amd64 1.4.2-0ubuntu7 [67.4 kB]
+Get:16 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libc6-dev amd64 2.39-0ubuntu8.14 [2124 kB]
+Get:17 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 gcc-13-base amd64 13.3.0-6ubuntu2~24.04.2 [51.8 kB]
+Get:18 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libisl23 amd64 0.26-3build1.1 [680 kB]
+Get:19 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libmpc3 amd64 1.3.1-1build1.1 [54.6 kB]
+Get:20 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 cpp-13-x86-64-linux-gnu amd64 13.3.0-6ubuntu2~24.04.2 [10.7 MB]
+Get:21 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 cpp-13 amd64 13.3.0-6ubuntu2~24.04.2 [1042 B]
+Get:22 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 cpp-x86-64-linux-gnu amd64 4:13.2.0-7ubuntu1 [5326 B]
+Get:23 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 cpp amd64 4:13.2.0-7ubuntu1 [22.4 kB]
+Get:24 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libcc1-0 amd64 14.2.0-4ubuntu2~24.04.2 [48.1 kB]
+Get:25 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libgomp1 amd64 14.2.0-4ubuntu2~24.04.2 [148 kB]
+Get:26 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libitm1 amd64 14.2.0-4ubuntu2~24.04.2 [29.7 kB]
+Get:27 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libatomic1 amd64 14.2.0-4ubuntu2~24.04.2 [10.5 kB]
+Get:28 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libasan8 amd64 14.2.0-4ubuntu2~24.04.2 [3027 kB]
+Get:29 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 liblsan0 amd64 14.2.0-4ubuntu2~24.04.2 [1322 kB]
+Get:30 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libtsan2 amd64 14.2.0-4ubuntu2~24.04.2 [2772 kB]
+Get:31 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libubsan1 amd64 14.2.0-4ubuntu2~24.04.2 [1184 kB]
+Get:32 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libhwasan0 amd64 14.2.0-4ubuntu2~24.04.2 [1641 kB]
+Get:33 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libquadmath0 amd64 14.2.0-4ubuntu2~24.04.2 [153 kB]
+Get:34 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libgcc-13-dev amd64 13.3.0-6ubuntu2~24.04.2 [2681 kB]
+Get:35 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 gcc-13-x86-64-linux-gnu amd64 13.3.0-6ubuntu2~24.04.2 [21.1 MB]
+Get:36 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 gcc-13 amd64 13.3.0-6ubuntu2~24.04.2 [494 kB]
+Get:37 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 gcc-x86-64-linux-gnu amd64 4:13.2.0-7ubuntu1 [1212 B]
+Get:38 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 gcc amd64 4:13.2.0-7ubuntu1 [5018 B]
+Get:39 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libstdc++-13-dev amd64 13.3.0-6ubuntu2~24.04.2 [2420 kB]
+Get:40 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 g++-13-x86-64-linux-gnu amd64 13.3.0-6ubuntu2~24.04.2 [12.2 MB]
+Get:41 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 g++-13 amd64 13.3.0-6ubuntu2~24.04.2 [16.1 kB]
+Get:42 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 g++-x86-64-linux-gnu amd64 4:13.2.0-7ubuntu1 [964 B]
+Get:43 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 g++ amd64 4:13.2.0-7ubuntu1 [1100 B]
+Get:44 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 make amd64 4.3-4.1build2 [180 kB]
+Get:45 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libdpkg-perl all 1.22.6ubuntu6.7 [268 kB]
+Get:46 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 bzip2 amd64 1.0.8-5.1ubuntu0.1 [34.6 kB]
+Get:47 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 lto-disabled-list all 47 [12.4 kB]
+Get:48 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 dpkg-dev all 1.22.6ubuntu6.7 [1074 kB]
+Get:49 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 build-essential amd64 12.10ubuntu1 [4928 B]
+Get:50 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 libgc1 amd64 1:8.2.6-1build1 [90.3 kB]
+Get:51 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/universe amd64 libobjc4 amd64 14.2.0-4ubuntu2~24.04.2 [47.0 kB]
+Get:52 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/universe amd64 libobjc-13-dev amd64 13.3.0-6ubuntu2~24.04.2 [194 kB]
+Get:53 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/universe amd64 libclang-common-18-dev amd64 1:18.1.3-1ubuntu1 [736 kB]
+Get:54 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/universe amd64 llvm-18-linker-tools amd64 1:18.1.3-1ubuntu1 [1314 kB]
+Get:55 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/universe amd64 clang-18 amd64 1:18.1.3-1ubuntu1 [80.0 kB]
+Get:56 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libarchive13t64 amd64 3.7.2-2ubuntu0.10 [384 kB]
+Get:57 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 libjsoncpp25 amd64 1.9.5-6build1 [82.8 kB]
+Get:58 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 librhash0 amd64 1.4.3-3build1 [129 kB]
+Get:59 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 cmake-data all 3.28.3-1build7 [2155 kB]
+Get:60 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 cmake amd64 3.28.3-1build7 [11.2 MB]
+Get:61 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 libfakeroot amd64 1.33-1 [32.4 kB]
+Get:62 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 fakeroot amd64 1.33-1 [67.2 kB]
+Get:63 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 fonts-dejavu-mono all 2.37-8 [502 kB]
+Get:64 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 fonts-dejavu-core all 2.37-8 [835 kB]
+Get:65 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 fontconfig-config amd64 2.15.0-1.1ubuntu2 [37.3 kB]
+Get:66 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 icu-devtools amd64 74.2-1ubuntu3.3 [212 kB]
+Get:67 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libc6-i386 amd64 2.39-0ubuntu8.14 [2787 kB]
+Get:68 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 lib32gcc-s1 amd64 14.2.0-4ubuntu2~24.04.2 [92.3 kB]
+Get:69 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 libalgorithm-diff-perl all 1.201-1 [41.8 kB]
+Get:70 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 libalgorithm-diff-xs-perl amd64 0.04-8build3 [11.2 kB]
+Get:71 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 libalgorithm-merge-perl all 0.08-5 [11.4 kB]
+Get:72 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libaom3 amd64 3.8.2-2ubuntu0.2 [1942 kB]
+Get:73 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 libfontconfig1 amd64 2.15.0-1.1ubuntu2 [139 kB]
+Get:74 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 libsharpyuv0 amd64 1.3.2-0.4build3 [15.8 kB]
+Get:75 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libheif-plugin-aomdec amd64 1.17.6-1ubuntu4.12 [12.5 kB]
+Get:76 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libheif1 amd64 1.17.6-1ubuntu4.12 [280 kB]
+Get:77 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 libjpeg-turbo8 amd64 2.1.5-2ubuntu2 [150 kB]
+Get:78 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 libjpeg8 amd64 8c-2ubuntu11 [2148 B]
+Get:79 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libdeflate0 amd64 1.19-1build1.1 [43.9 kB]
+Get:80 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 libjbig0 amd64 2.1-6.1ubuntu2 [29.7 kB]
+Get:81 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 liblerc4 amd64 4.0.0+ds-4ubuntu2 [179 kB]
+Get:82 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 libwebp7 amd64 1.3.2-0.4build3 [230 kB]
+Get:83 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libtiff6 amd64 4.5.1+git230720-4ubuntu2.7 [201 kB]
+Get:84 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libxpm4 amd64 1:3.5.17-1ubuntu0.24.04.2 [36.7 kB]
+Get:85 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libgd3 amd64 2.3.3-9ubuntu5.1 [128 kB]
+Get:86 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libc-devtools amd64 2.39-0ubuntu8.14 [29.4 kB]
+Get:87 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 lib32stdc++6 amd64 14.2.0-4ubuntu2~24.04.2 [814 kB]
+Get:88 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/universe amd64 libclang-rt-18-dev amd64 1:18.1.3-1ubuntu1 [3772 kB]
+Get:89 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libexpat1-dev amd64 2.6.1-2ubuntu0.9 [153 kB]
+Get:90 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 libfile-fcntllock-perl amd64 0.22-4ubuntu5 [30.7 kB]
+Get:91 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libheif-plugin-aomenc amd64 1.17.6-1ubuntu4.12 [14.7 kB]
+Get:92 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libicu-dev amd64 74.2-1ubuntu3.3 [11.9 MB]
+Get:93 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/universe amd64 libluajit2-5.1-common all 2.1-20230410-1build1 [48.6 kB]
+Get:94 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/universe amd64 libluajit2-5.1-2 amd64 2.1-20230410-1build1 [277 kB]
+Get:95 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 mysql-common all 5.8+1.1.0build1 [6746 B]
+Get:96 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libmysqlclient21 amd64 8.0.46-0ubuntu0.24.04.6 [1256 kB]
+Get:97 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libncurses-dev amd64 6.4+20240113-1ubuntu2.2 [384 kB]
+Get:98 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/universe amd64 libomp5-18 amd64 1:18.1.3-1ubuntu1 [608 kB]
+Get:99 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/universe amd64 libomp-18-dev amd64 1:18.1.3-1ubuntu1 [968 kB]
+Get:100 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 libpkgconf3 amd64 1.8.1-2build1 [30.7 kB]
+Get:101 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libpq5 amd64 16.16-0ubuntu0.24.04.1 [155 kB]
+Get:102 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libprotobuf-lite32t64 amd64 3.21.12-8.2ubuntu0.4 [239 kB]
+Get:103 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libprotobuf32t64 amd64 3.21.12-8.2ubuntu0.4 [923 kB]
+Get:104 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libprotoc32t64 amd64 3.21.12-8.2ubuntu0.4 [683 kB]
+Get:105 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 zlib1g-dev amd64 1:1.3.dfsg-3.1ubuntu2.3 [894 kB]
+Get:106 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libpython3.12-dev amd64 3.12.3-1ubuntu0.19 [5677 kB]
+Get:107 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libxml2-dev amd64 2.9.14+dfsg-1.3ubuntu3.10 [781 kB]
+Get:108 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/universe amd64 llvm-18-runtime amd64 1:18.1.3-1ubuntu1 [538 kB]
+Get:109 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/universe amd64 libpfm4 amd64 4.13.0+git32-g0d4ed0e-1ubuntu0.1 [408 kB]
+Get:110 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/universe amd64 llvm-18 amd64 1:18.1.3-1ubuntu1 [25.3 MB]
+Get:111 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 libffi-dev amd64 3.4.6-1build1 [62.8 kB]
+Get:112 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/universe amd64 llvm-18-tools amd64 1:18.1.3-1ubuntu1 [534 kB]
+Get:113 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/universe amd64 libz3-4 amd64 4.8.12-3.1build1 [5836 kB]
+Get:114 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/universe amd64 libz3-dev amd64 4.8.12-3.1build1 [72.2 kB]
+Get:115 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/universe amd64 llvm-18-dev amd64 1:18.1.3-1ubuntu1 [45.1 MB]
+Get:116 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 manpages-dev all 6.7-2 [2013 kB]
+Get:117 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/universe amd64 ninja-build amd64 1.11.1-2 [129 kB]
+Get:118 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 pkgconf-bin amd64 1.8.1-2build1 [20.7 kB]
+Get:119 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 pkgconf amd64 1.8.1-2build1 [16.8 kB]
+Get:120 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 pkg-config amd64 1.8.1-2build1 [7264 B]
+Get:121 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 python3.12-dev amd64 3.12.3-1ubuntu0.19 [498 kB]
+Get:122 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/universe amd64 libomp-dev amd64 1:18.0-59~exp2 [5366 B]
+Get:123 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 libprotobuf-dev amd64 3.21.12-8.2ubuntu0.4 [1413 kB]
+Get:124 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/universe amd64 protobuf-compiler amd64 3.21.12-8.2ubuntu0.4 [29.0 kB]
+Get:125 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/universe amd64 sysbench amd64 1.0.20+ds-6build2 [114 kB]
+debconf: unable to initialize frontend: Dialog
+debconf: (Dialog frontend will not work on a dumb terminal, an emacs shell buffer, or without a controlling terminal.)
+debconf: falling back to frontend: Readline
+debconf: unable to initialize frontend: Readline
+debconf: (This frontend requires a controlling tty.)
+debconf: falling back to frontend: Teletype
+dpkg-preconfigure: unable to re-open stdin: 
+Fetched 215 MB in 1s (204 MB/s)
+(Reading database ... (Reading database ... 5%(Reading database ... 10%(Reading database ... 15%(Reading database ... 20%(Reading database ... 25%(Reading database ... 30%(Reading database ... 35%(Reading database ... 40%(Reading database ... 45%(Reading database ... 50%(Reading database ... 55%(Reading database ... 60%(Reading database ... 65%(Reading database ... 70%(Reading database ... 75%(Reading database ... 80%(Reading database ... 85%(Reading database ... 90%(Reading database ... 95%(Reading database ... 100%(Reading database ... 80370 files and directories currently installed.)
+Preparing to unpack .../libc6_2.39-0ubuntu8.14_amd64.deb ...
+debconf: unable to initialize frontend: Dialog
+debconf: (Dialog frontend will not work on a dumb terminal, an emacs shell buffer, or without a controlling terminal.)
+debconf: falling back to frontend: Readline
+debconf: unable to initialize frontend: Readline
+debconf: (This frontend requires a controlling tty.)
+debconf: falling back to frontend: Teletype
+Unpacking libc6:amd64 (2.39-0ubuntu8.14) over (2.39-0ubuntu8.13) ...
+Setting up libc6:amd64 (2.39-0ubuntu8.14) ...
+debconf: unable to initialize frontend: Dialog
+debconf: (Dialog frontend will not work on a dumb terminal, an emacs shell buffer, or without a controlling terminal.)
+debconf: falling back to frontend: Readline
+debconf: unable to initialize frontend: Readline
+debconf: (This frontend requires a controlling tty.)
+debconf: falling back to frontend: Teletype
+(Reading database ... (Reading database ... 5%(Reading database ... 10%(Reading database ... 15%(Reading database ... 20%(Reading database ... 25%(Reading database ... 30%(Reading database ... 35%(Reading database ... 40%(Reading database ... 45%(Reading database ... 50%(Reading database ... 55%(Reading database ... 60%(Reading database ... 65%(Reading database ... 70%(Reading database ... 75%(Reading database ... 80%(Reading database ... 85%(Reading database ... 90%(Reading database ... 95%(Reading database ... 100%(Reading database ... 80370 files and directories currently installed.)
+Preparing to unpack .../libc-bin_2.39-0ubuntu8.14_amd64.deb ...
+Unpacking libc-bin (2.39-0ubuntu8.14) over (2.39-0ubuntu8.13) ...
+Setting up libc-bin (2.39-0ubuntu8.14) ...
+(Reading database ... (Reading database ... 5%(Reading database ... 10%(Reading database ... 15%(Reading database ... 20%(Reading database ... 25%(Reading database ... 30%(Reading database ... 35%(Reading database ... 40%(Reading database ... 45%(Reading database ... 50%(Reading database ... 55%(Reading database ... 60%(Reading database ... 65%(Reading database ... 70%(Reading database ... 75%(Reading database ... 80%(Reading database ... 85%(Reading database ... 90%(Reading database ... 95%(Reading database ... 100%(Reading database ... 80370 files and directories currently installed.)
+Preparing to unpack .../000-locales_2.39-0ubuntu8.14_all.deb ...
+Unpacking locales (2.39-0ubuntu8.14) over (2.39-0ubuntu8.13) ...
+Selecting previously unselected package binutils-common:amd64.
+Preparing to unpack .../001-binutils-common_2.42-4ubuntu2.12_amd64.deb ...
+Unpacking binutils-common:amd64 (2.42-4ubuntu2.12) ...
+Selecting previously unselected package libsframe1:amd64.
+Preparing to unpack .../002-libsframe1_2.42-4ubuntu2.12_amd64.deb ...
+Unpacking libsframe1:amd64 (2.42-4ubuntu2.12) ...
+Selecting previously unselected package libbinutils:amd64.
+Preparing to unpack .../003-libbinutils_2.42-4ubuntu2.12_amd64.deb ...
+Unpacking libbinutils:amd64 (2.42-4ubuntu2.12) ...
+Selecting previously unselected package libctf-nobfd0:amd64.
+Preparing to unpack .../004-libctf-nobfd0_2.42-4ubuntu2.12_amd64.deb ...
+Unpacking libctf-nobfd0:amd64 (2.42-4ubuntu2.12) ...
+Selecting previously unselected package libctf0:amd64.
+Preparing to unpack .../005-libctf0_2.42-4ubuntu2.12_amd64.deb ...
+Unpacking libctf0:amd64 (2.42-4ubuntu2.12) ...
+Selecting previously unselected package libgprofng0:amd64.
+Preparing to unpack .../006-libgprofng0_2.42-4ubuntu2.12_amd64.deb ...
+Unpacking libgprofng0:amd64 (2.42-4ubuntu2.12) ...
+Selecting previously unselected package binutils-x86-64-linux-gnu.
+Preparing to unpack .../007-binutils-x86-64-linux-gnu_2.42-4ubuntu2.12_amd64.deb ...
+Unpacking binutils-x86-64-linux-gnu (2.42-4ubuntu2.12) ...
+Selecting previously unselected package binutils.
+Preparing to unpack .../008-binutils_2.42-4ubuntu2.12_amd64.deb ...
+Unpacking binutils (2.42-4ubuntu2.12) ...
+Selecting previously unselected package libc-dev-bin.
+Preparing to unpack .../009-libc-dev-bin_2.39-0ubuntu8.14_amd64.deb ...
+Unpacking libc-dev-bin (2.39-0ubuntu8.14) ...
+Selecting previously unselected package linux-libc-dev:amd64.
+Preparing to unpack .../010-linux-libc-dev_6.8.0-163.163_amd64.deb ...
+Unpacking linux-libc-dev:amd64 (6.8.0-163.163) ...
+Selecting previously unselected package libcrypt-dev:amd64.
+Preparing to unpack .../011-libcrypt-dev_1%3a4.4.36-4build1_amd64.deb ...
+Unpacking libcrypt-dev:amd64 (1:4.4.36-4build1) ...
+Selecting previously unselected package rpcsvc-proto.
+Preparing to unpack .../012-rpcsvc-proto_1.4.2-0ubuntu7_amd64.deb ...
+Unpacking rpcsvc-proto (1.4.2-0ubuntu7) ...
+Selecting previously unselected package libc6-dev:amd64.
+Preparing to unpack .../013-libc6-dev_2.39-0ubuntu8.14_amd64.deb ...
+Unpacking libc6-dev:amd64 (2.39-0ubuntu8.14) ...
+Selecting previously unselected package gcc-13-base:amd64.
+Preparing to unpack .../014-gcc-13-base_13.3.0-6ubuntu2~24.04.2_amd64.deb ...
+Unpacking gcc-13-base:amd64 (13.3.0-6ubuntu2~24.04.2) ...
+Selecting previously unselected package libisl23:amd64.
+Preparing to unpack .../015-libisl23_0.26-3build1.1_amd64.deb ...
+Unpacking libisl23:amd64 (0.26-3build1.1) ...
+Selecting previously unselected package libmpc3:amd64.
+Preparing to unpack .../016-libmpc3_1.3.1-1build1.1_amd64.deb ...
+Unpacking libmpc3:amd64 (1.3.1-1build1.1) ...
+Selecting previously unselected package cpp-13-x86-64-linux-gnu.
+Preparing to unpack .../017-cpp-13-x86-64-linux-gnu_13.3.0-6ubuntu2~24.04.2_amd64.deb ...
+Unpacking cpp-13-x86-64-linux-gnu (13.3.0-6ubuntu2~24.04.2) ...
+Selecting previously unselected package cpp-13.
+Preparing to unpack .../018-cpp-13_13.3.0-6ubuntu2~24.04.2_amd64.deb ...
+Unpacking cpp-13 (13.3.0-6ubuntu2~24.04.2) ...
+Selecting previously unselected package cpp-x86-64-linux-gnu.
+Preparing to unpack .../019-cpp-x86-64-linux-gnu_4%3a13.2.0-7ubuntu1_amd64.deb ...
+Unpacking cpp-x86-64-linux-gnu (4:13.2.0-7ubuntu1) ...
+Selecting previously unselected package cpp.
+Preparing to unpack .../020-cpp_4%3a13.2.0-7ubuntu1_amd64.deb ...
+Unpacking cpp (4:13.2.0-7ubuntu1) ...
+Selecting previously unselected package libcc1-0:amd64.
+Preparing to unpack .../021-libcc1-0_14.2.0-4ubuntu2~24.04.2_amd64.deb ...
+Unpacking libcc1-0:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Selecting previously unselected package libgomp1:amd64.
+Preparing to unpack .../022-libgomp1_14.2.0-4ubuntu2~24.04.2_amd64.deb ...
+Unpacking libgomp1:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Selecting previously unselected package libitm1:amd64.
+Preparing to unpack .../023-libitm1_14.2.0-4ubuntu2~24.04.2_amd64.deb ...
+Unpacking libitm1:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Selecting previously unselected package libatomic1:amd64.
+Preparing to unpack .../024-libatomic1_14.2.0-4ubuntu2~24.04.2_amd64.deb ...
+Unpacking libatomic1:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Selecting previously unselected package libasan8:amd64.
+Preparing to unpack .../025-libasan8_14.2.0-4ubuntu2~24.04.2_amd64.deb ...
+Unpacking libasan8:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Selecting previously unselected package liblsan0:amd64.
+Preparing to unpack .../026-liblsan0_14.2.0-4ubuntu2~24.04.2_amd64.deb ...
+Unpacking liblsan0:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Selecting previously unselected package libtsan2:amd64.
+Preparing to unpack .../027-libtsan2_14.2.0-4ubuntu2~24.04.2_amd64.deb ...
+Unpacking libtsan2:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Selecting previously unselected package libubsan1:amd64.
+Preparing to unpack .../028-libubsan1_14.2.0-4ubuntu2~24.04.2_amd64.deb ...
+Unpacking libubsan1:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Selecting previously unselected package libhwasan0:amd64.
+Preparing to unpack .../029-libhwasan0_14.2.0-4ubuntu2~24.04.2_amd64.deb ...
+Unpacking libhwasan0:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Selecting previously unselected package libquadmath0:amd64.
+Preparing to unpack .../030-libquadmath0_14.2.0-4ubuntu2~24.04.2_amd64.deb ...
+Unpacking libquadmath0:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Selecting previously unselected package libgcc-13-dev:amd64.
+Preparing to unpack .../031-libgcc-13-dev_13.3.0-6ubuntu2~24.04.2_amd64.deb ...
+Unpacking libgcc-13-dev:amd64 (13.3.0-6ubuntu2~24.04.2) ...
+Selecting previously unselected package gcc-13-x86-64-linux-gnu.
+Preparing to unpack .../032-gcc-13-x86-64-linux-gnu_13.3.0-6ubuntu2~24.04.2_amd64.deb ...
+Unpacking gcc-13-x86-64-linux-gnu (13.3.0-6ubuntu2~24.04.2) ...
+Selecting previously unselected package gcc-13.
+Preparing to unpack .../033-gcc-13_13.3.0-6ubuntu2~24.04.2_amd64.deb ...
+Unpacking gcc-13 (13.3.0-6ubuntu2~24.04.2) ...
+Selecting previously unselected package gcc-x86-64-linux-gnu.
+Preparing to unpack .../034-gcc-x86-64-linux-gnu_4%3a13.2.0-7ubuntu1_amd64.deb ...
+Unpacking gcc-x86-64-linux-gnu (4:13.2.0-7ubuntu1) ...
+Selecting previously unselected package gcc.
+Preparing to unpack .../035-gcc_4%3a13.2.0-7ubuntu1_amd64.deb ...
+Unpacking gcc (4:13.2.0-7ubuntu1) ...
+Selecting previously unselected package libstdc++-13-dev:amd64.
+Preparing to unpack .../036-libstdc++-13-dev_13.3.0-6ubuntu2~24.04.2_amd64.deb ...
+Unpacking libstdc++-13-dev:amd64 (13.3.0-6ubuntu2~24.04.2) ...
+Selecting previously unselected package g++-13-x86-64-linux-gnu.
+Preparing to unpack .../037-g++-13-x86-64-linux-gnu_13.3.0-6ubuntu2~24.04.2_amd64.deb ...
+Unpacking g++-13-x86-64-linux-gnu (13.3.0-6ubuntu2~24.04.2) ...
+Selecting previously unselected package g++-13.
+Preparing to unpack .../038-g++-13_13.3.0-6ubuntu2~24.04.2_amd64.deb ...
+Unpacking g++-13 (13.3.0-6ubuntu2~24.04.2) ...
+Selecting previously unselected package g++-x86-64-linux-gnu.
+Preparing to unpack .../039-g++-x86-64-linux-gnu_4%3a13.2.0-7ubuntu1_amd64.deb ...
+Unpacking g++-x86-64-linux-gnu (4:13.2.0-7ubuntu1) ...
+Selecting previously unselected package g++.
+Preparing to unpack .../040-g++_4%3a13.2.0-7ubuntu1_amd64.deb ...
+Unpacking g++ (4:13.2.0-7ubuntu1) ...
+Selecting previously unselected package make.
+Preparing to unpack .../041-make_4.3-4.1build2_amd64.deb ...
+Unpacking make (4.3-4.1build2) ...
+Selecting previously unselected package libdpkg-perl.
+Preparing to unpack .../042-libdpkg-perl_1.22.6ubuntu6.7_all.deb ...
+Unpacking libdpkg-perl (1.22.6ubuntu6.7) ...
+Selecting previously unselected package bzip2.
+Preparing to unpack .../043-bzip2_1.0.8-5.1ubuntu0.1_amd64.deb ...
+Unpacking bzip2 (1.0.8-5.1ubuntu0.1) ...
+Selecting previously unselected package lto-disabled-list.
+Preparing to unpack .../044-lto-disabled-list_47_all.deb ...
+Unpacking lto-disabled-list (47) ...
+Selecting previously unselected package dpkg-dev.
+Preparing to unpack .../045-dpkg-dev_1.22.6ubuntu6.7_all.deb ...
+Unpacking dpkg-dev (1.22.6ubuntu6.7) ...
+Selecting previously unselected package build-essential.
+Preparing to unpack .../046-build-essential_12.10ubuntu1_amd64.deb ...
+Unpacking build-essential (12.10ubuntu1) ...
+Selecting previously unselected package libgc1:amd64.
+Preparing to unpack .../047-libgc1_1%3a8.2.6-1build1_amd64.deb ...
+Unpacking libgc1:amd64 (1:8.2.6-1build1) ...
+Selecting previously unselected package libobjc4:amd64.
+Preparing to unpack .../048-libobjc4_14.2.0-4ubuntu2~24.04.2_amd64.deb ...
+Unpacking libobjc4:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Selecting previously unselected package libobjc-13-dev:amd64.
+Preparing to unpack .../049-libobjc-13-dev_13.3.0-6ubuntu2~24.04.2_amd64.deb ...
+Unpacking libobjc-13-dev:amd64 (13.3.0-6ubuntu2~24.04.2) ...
+Selecting previously unselected package libclang-common-18-dev:amd64.
+Preparing to unpack .../050-libclang-common-18-dev_1%3a18.1.3-1ubuntu1_amd64.deb ...
+Unpacking libclang-common-18-dev:amd64 (1:18.1.3-1ubuntu1) ...
+Selecting previously unselected package llvm-18-linker-tools.
+Preparing to unpack .../051-llvm-18-linker-tools_1%3a18.1.3-1ubuntu1_amd64.deb ...
+Unpacking llvm-18-linker-tools (1:18.1.3-1ubuntu1) ...
+Selecting previously unselected package clang-18.
+Preparing to unpack .../052-clang-18_1%3a18.1.3-1ubuntu1_amd64.deb ...
+Unpacking clang-18 (1:18.1.3-1ubuntu1) ...
+Selecting previously unselected package libarchive13t64:amd64.
+Preparing to unpack .../053-libarchive13t64_3.7.2-2ubuntu0.10_amd64.deb ...
+Unpacking libarchive13t64:amd64 (3.7.2-2ubuntu0.10) ...
+Selecting previously unselected package libjsoncpp25:amd64.
+Preparing to unpack .../054-libjsoncpp25_1.9.5-6build1_amd64.deb ...
+Unpacking libjsoncpp25:amd64 (1.9.5-6build1) ...
+Selecting previously unselected package librhash0:amd64.
+Preparing to unpack .../055-librhash0_1.4.3-3build1_amd64.deb ...
+Unpacking librhash0:amd64 (1.4.3-3build1) ...
+Selecting previously unselected package cmake-data.
+Preparing to unpack .../056-cmake-data_3.28.3-1build7_all.deb ...
+Unpacking cmake-data (3.28.3-1build7) ...
+Selecting previously unselected package cmake.
+Preparing to unpack .../057-cmake_3.28.3-1build7_amd64.deb ...
+Unpacking cmake (3.28.3-1build7) ...
+Selecting previously unselected package libfakeroot:amd64.
+Preparing to unpack .../058-libfakeroot_1.33-1_amd64.deb ...
+Unpacking libfakeroot:amd64 (1.33-1) ...
+Selecting previously unselected package fakeroot.
+Preparing to unpack .../059-fakeroot_1.33-1_amd64.deb ...
+Unpacking fakeroot (1.33-1) ...
+Selecting previously unselected package fonts-dejavu-mono.
+Preparing to unpack .../060-fonts-dejavu-mono_2.37-8_all.deb ...
+Unpacking fonts-dejavu-mono (2.37-8) ...
+Selecting previously unselected package fonts-dejavu-core.
+Preparing to unpack .../061-fonts-dejavu-core_2.37-8_all.deb ...
+Unpacking fonts-dejavu-core (2.37-8) ...
+Selecting previously unselected package fontconfig-config.
+Preparing to unpack .../062-fontconfig-config_2.15.0-1.1ubuntu2_amd64.deb ...
+Unpacking fontconfig-config (2.15.0-1.1ubuntu2) ...
+Selecting previously unselected package icu-devtools.
+Preparing to unpack .../063-icu-devtools_74.2-1ubuntu3.3_amd64.deb ...
+Unpacking icu-devtools (74.2-1ubuntu3.3) ...
+Selecting previously unselected package libc6-i386.
+Preparing to unpack .../064-libc6-i386_2.39-0ubuntu8.14_amd64.deb ...
+Unpacking libc6-i386 (2.39-0ubuntu8.14) ...
+Selecting previously unselected package lib32gcc-s1.
+Preparing to unpack .../065-lib32gcc-s1_14.2.0-4ubuntu2~24.04.2_amd64.deb ...
+Unpacking lib32gcc-s1 (14.2.0-4ubuntu2~24.04.2) ...
+Selecting previously unselected package libalgorithm-diff-perl.
+Preparing to unpack .../066-libalgorithm-diff-perl_1.201-1_all.deb ...
+Unpacking libalgorithm-diff-perl (1.201-1) ...
+Selecting previously unselected package libalgorithm-diff-xs-perl:amd64.
+Preparing to unpack .../067-libalgorithm-diff-xs-perl_0.04-8build3_amd64.deb ...
+Unpacking libalgorithm-diff-xs-perl:amd64 (0.04-8build3) ...
+Selecting previously unselected package libalgorithm-merge-perl.
+Preparing to unpack .../068-libalgorithm-merge-perl_0.08-5_all.deb ...
+Unpacking libalgorithm-merge-perl (0.08-5) ...
+Selecting previously unselected package libaom3:amd64.
+Preparing to unpack .../069-libaom3_3.8.2-2ubuntu0.2_amd64.deb ...
+Unpacking libaom3:amd64 (3.8.2-2ubuntu0.2) ...
+Selecting previously unselected package libfontconfig1:amd64.
+Preparing to unpack .../070-libfontconfig1_2.15.0-1.1ubuntu2_amd64.deb ...
+Unpacking libfontconfig1:amd64 (2.15.0-1.1ubuntu2) ...
+Selecting previously unselected package libsharpyuv0:amd64.
+Preparing to unpack .../071-libsharpyuv0_1.3.2-0.4build3_amd64.deb ...
+Unpacking libsharpyuv0:amd64 (1.3.2-0.4build3) ...
+Selecting previously unselected package libheif-plugin-aomdec:amd64.
+Preparing to unpack .../072-libheif-plugin-aomdec_1.17.6-1ubuntu4.12_amd64.deb ...
+Unpacking libheif-plugin-aomdec:amd64 (1.17.6-1ubuntu4.12) ...
+Selecting previously unselected package libheif1:amd64.
+Preparing to unpack .../073-libheif1_1.17.6-1ubuntu4.12_amd64.deb ...
+Unpacking libheif1:amd64 (1.17.6-1ubuntu4.12) ...
+Selecting previously unselected package libjpeg-turbo8:amd64.
+Preparing to unpack .../074-libjpeg-turbo8_2.1.5-2ubuntu2_amd64.deb ...
+Unpacking libjpeg-turbo8:amd64 (2.1.5-2ubuntu2) ...
+Selecting previously unselected package libjpeg8:amd64.
+Preparing to unpack .../075-libjpeg8_8c-2ubuntu11_amd64.deb ...
+Unpacking libjpeg8:amd64 (8c-2ubuntu11) ...
+Selecting previously unselected package libdeflate0:amd64.
+Preparing to unpack .../076-libdeflate0_1.19-1build1.1_amd64.deb ...
+Unpacking libdeflate0:amd64 (1.19-1build1.1) ...
+Selecting previously unselected package libjbig0:amd64.
+Preparing to unpack .../077-libjbig0_2.1-6.1ubuntu2_amd64.deb ...
+Unpacking libjbig0:amd64 (2.1-6.1ubuntu2) ...
+Selecting previously unselected package liblerc4:amd64.
+Preparing to unpack .../078-liblerc4_4.0.0+ds-4ubuntu2_amd64.deb ...
+Unpacking liblerc4:amd64 (4.0.0+ds-4ubuntu2) ...
+Selecting previously unselected package libwebp7:amd64.
+Preparing to unpack .../079-libwebp7_1.3.2-0.4build3_amd64.deb ...
+Unpacking libwebp7:amd64 (1.3.2-0.4build3) ...
+Selecting previously unselected package libtiff6:amd64.
+Preparing to unpack .../080-libtiff6_4.5.1+git230720-4ubuntu2.7_amd64.deb ...
+Unpacking libtiff6:amd64 (4.5.1+git230720-4ubuntu2.7) ...
+Selecting previously unselected package libxpm4:amd64.
+Preparing to unpack .../081-libxpm4_1%3a3.5.17-1ubuntu0.24.04.2_amd64.deb ...
+Unpacking libxpm4:amd64 (1:3.5.17-1ubuntu0.24.04.2) ...
+Selecting previously unselected package libgd3:amd64.
+Preparing to unpack .../082-libgd3_2.3.3-9ubuntu5.1_amd64.deb ...
+Unpacking libgd3:amd64 (2.3.3-9ubuntu5.1) ...
+Selecting previously unselected package libc-devtools.
+Preparing to unpack .../083-libc-devtools_2.39-0ubuntu8.14_amd64.deb ...
+Unpacking libc-devtools (2.39-0ubuntu8.14) ...
+Selecting previously unselected package lib32stdc++6.
+Preparing to unpack .../084-lib32stdc++6_14.2.0-4ubuntu2~24.04.2_amd64.deb ...
+Unpacking lib32stdc++6 (14.2.0-4ubuntu2~24.04.2) ...
+Selecting previously unselected package libclang-rt-18-dev:amd64.
+Preparing to unpack .../085-libclang-rt-18-dev_1%3a18.1.3-1ubuntu1_amd64.deb ...
+Unpacking libclang-rt-18-dev:amd64 (1:18.1.3-1ubuntu1) ...
+Selecting previously unselected package libexpat1-dev:amd64.
+Preparing to unpack .../086-libexpat1-dev_2.6.1-2ubuntu0.9_amd64.deb ...
+Unpacking libexpat1-dev:amd64 (2.6.1-2ubuntu0.9) ...
+Selecting previously unselected package libfile-fcntllock-perl.
+Preparing to unpack .../087-libfile-fcntllock-perl_0.22-4ubuntu5_amd64.deb ...
+Unpacking libfile-fcntllock-perl (0.22-4ubuntu5) ...
+Selecting previously unselected package libheif-plugin-aomenc:amd64.
+Preparing to unpack .../088-libheif-plugin-aomenc_1.17.6-1ubuntu4.12_amd64.deb ...
+Unpacking libheif-plugin-aomenc:amd64 (1.17.6-1ubuntu4.12) ...
+Selecting previously unselected package libicu-dev:amd64.
+Preparing to unpack .../089-libicu-dev_74.2-1ubuntu3.3_amd64.deb ...
+Unpacking libicu-dev:amd64 (74.2-1ubuntu3.3) ...
+Selecting previously unselected package libluajit2-5.1-common.
+Preparing to unpack .../090-libluajit2-5.1-common_2.1-20230410-1build1_all.deb ...
+Unpacking libluajit2-5.1-common (2.1-20230410-1build1) ...
+Selecting previously unselected package libluajit2-5.1-2:amd64.
+Preparing to unpack .../091-libluajit2-5.1-2_2.1-20230410-1build1_amd64.deb ...
+Unpacking libluajit2-5.1-2:amd64 (2.1-20230410-1build1) ...
+Selecting previously unselected package mysql-common.
+Preparing to unpack .../092-mysql-common_5.8+1.1.0build1_all.deb ...
+Unpacking mysql-common (5.8+1.1.0build1) ...
+Selecting previously unselected package libmysqlclient21:amd64.
+Preparing to unpack .../093-libmysqlclient21_8.0.46-0ubuntu0.24.04.6_amd64.deb ...
+Unpacking libmysqlclient21:amd64 (8.0.46-0ubuntu0.24.04.6) ...
+Selecting previously unselected package libncurses-dev:amd64.
+Preparing to unpack .../094-libncurses-dev_6.4+20240113-1ubuntu2.2_amd64.deb ...
+Unpacking libncurses-dev:amd64 (6.4+20240113-1ubuntu2.2) ...
+Selecting previously unselected package libomp5-18:amd64.
+Preparing to unpack .../095-libomp5-18_1%3a18.1.3-1ubuntu1_amd64.deb ...
+Unpacking libomp5-18:amd64 (1:18.1.3-1ubuntu1) ...
+Selecting previously unselected package libomp-18-dev.
+Preparing to unpack .../096-libomp-18-dev_1%3a18.1.3-1ubuntu1_amd64.deb ...
+Unpacking libomp-18-dev (1:18.1.3-1ubuntu1) ...
+Selecting previously unselected package libpkgconf3:amd64.
+Preparing to unpack .../097-libpkgconf3_1.8.1-2build1_amd64.deb ...
+Unpacking libpkgconf3:amd64 (1.8.1-2build1) ...
+Selecting previously unselected package libpq5:amd64.
+Preparing to unpack .../098-libpq5_16.16-0ubuntu0.24.04.1_amd64.deb ...
+Unpacking libpq5:amd64 (16.16-0ubuntu0.24.04.1) ...
+Selecting previously unselected package libprotobuf-lite32t64:amd64.
+Preparing to unpack .../099-libprotobuf-lite32t64_3.21.12-8.2ubuntu0.4_amd64.deb ...
+Unpacking libprotobuf-lite32t64:amd64 (3.21.12-8.2ubuntu0.4) ...
+Selecting previously unselected package libprotobuf32t64:amd64.
+Preparing to unpack .../100-libprotobuf32t64_3.21.12-8.2ubuntu0.4_amd64.deb ...
+Unpacking libprotobuf32t64:amd64 (3.21.12-8.2ubuntu0.4) ...
+Selecting previously unselected package libprotoc32t64:amd64.
+Preparing to unpack .../101-libprotoc32t64_3.21.12-8.2ubuntu0.4_amd64.deb ...
+Unpacking libprotoc32t64:amd64 (3.21.12-8.2ubuntu0.4) ...
+Selecting previously unselected package zlib1g-dev:amd64.
+Preparing to unpack .../102-zlib1g-dev_1%3a1.3.dfsg-3.1ubuntu2.3_amd64.deb ...
+Unpacking zlib1g-dev:amd64 (1:1.3.dfsg-3.1ubuntu2.3) ...
+Selecting previously unselected package libpython3.12-dev:amd64.
+Preparing to unpack .../103-libpython3.12-dev_3.12.3-1ubuntu0.19_amd64.deb ...
+Unpacking libpython3.12-dev:amd64 (3.12.3-1ubuntu0.19) ...
+Selecting previously unselected package libxml2-dev:amd64.
+Preparing to unpack .../104-libxml2-dev_2.9.14+dfsg-1.3ubuntu3.10_amd64.deb ...
+Unpacking libxml2-dev:amd64 (2.9.14+dfsg-1.3ubuntu3.10) ...
+Selecting previously unselected package llvm-18-runtime.
+Preparing to unpack .../105-llvm-18-runtime_1%3a18.1.3-1ubuntu1_amd64.deb ...
+Unpacking llvm-18-runtime (1:18.1.3-1ubuntu1) ...
+Selecting previously unselected package libpfm4:amd64.
+Preparing to unpack .../106-libpfm4_4.13.0+git32-g0d4ed0e-1ubuntu0.1_amd64.deb ...
+Unpacking libpfm4:amd64 (4.13.0+git32-g0d4ed0e-1ubuntu0.1) ...
+Selecting previously unselected package llvm-18.
+Preparing to unpack .../107-llvm-18_1%3a18.1.3-1ubuntu1_amd64.deb ...
+Unpacking llvm-18 (1:18.1.3-1ubuntu1) ...
+Selecting previously unselected package libffi-dev:amd64.
+Preparing to unpack .../108-libffi-dev_3.4.6-1build1_amd64.deb ...
+Unpacking libffi-dev:amd64 (3.4.6-1build1) ...
+Selecting previously unselected package llvm-18-tools.
+Preparing to unpack .../109-llvm-18-tools_1%3a18.1.3-1ubuntu1_amd64.deb ...
+Unpacking llvm-18-tools (1:18.1.3-1ubuntu1) ...
+Selecting previously unselected package libz3-4:amd64.
+Preparing to unpack .../110-libz3-4_4.8.12-3.1build1_amd64.deb ...
+Unpacking libz3-4:amd64 (4.8.12-3.1build1) ...
+Selecting previously unselected package libz3-dev:amd64.
+Preparing to unpack .../111-libz3-dev_4.8.12-3.1build1_amd64.deb ...
+Unpacking libz3-dev:amd64 (4.8.12-3.1build1) ...
+Selecting previously unselected package llvm-18-dev.
+Preparing to unpack .../112-llvm-18-dev_1%3a18.1.3-1ubuntu1_amd64.deb ...
+Unpacking llvm-18-dev (1:18.1.3-1ubuntu1) ...
+Selecting previously unselected package manpages-dev.
+Preparing to unpack .../113-manpages-dev_6.7-2_all.deb ...
+Unpacking manpages-dev (6.7-2) ...
+Selecting previously unselected package ninja-build.
+Preparing to unpack .../114-ninja-build_1.11.1-2_amd64.deb ...
+Unpacking ninja-build (1.11.1-2) ...
+Selecting previously unselected package pkgconf-bin.
+Preparing to unpack .../115-pkgconf-bin_1.8.1-2build1_amd64.deb ...
+Unpacking pkgconf-bin (1.8.1-2build1) ...
+Selecting previously unselected package pkgconf:amd64.
+Preparing to unpack .../116-pkgconf_1.8.1-2build1_amd64.deb ...
+Unpacking pkgconf:amd64 (1.8.1-2build1) ...
+Selecting previously unselected package pkg-config:amd64.
+Preparing to unpack .../117-pkg-config_1.8.1-2build1_amd64.deb ...
+Unpacking pkg-config:amd64 (1.8.1-2build1) ...
+Selecting previously unselected package python3.12-dev.
+Preparing to unpack .../118-python3.12-dev_3.12.3-1ubuntu0.19_amd64.deb ...
+Unpacking python3.12-dev (3.12.3-1ubuntu0.19) ...
+Selecting previously unselected package libomp-dev:amd64.
+Preparing to unpack .../119-libomp-dev_1%3a18.0-59~exp2_amd64.deb ...
+Unpacking libomp-dev:amd64 (1:18.0-59~exp2) ...
+Selecting previously unselected package libprotobuf-dev:amd64.
+Preparing to unpack .../120-libprotobuf-dev_3.21.12-8.2ubuntu0.4_amd64.deb ...
+Unpacking libprotobuf-dev:amd64 (3.21.12-8.2ubuntu0.4) ...
+Selecting previously unselected package protobuf-compiler.
+Preparing to unpack .../121-protobuf-compiler_3.21.12-8.2ubuntu0.4_amd64.deb ...
+Unpacking protobuf-compiler (3.21.12-8.2ubuntu0.4) ...
+Selecting previously unselected package sysbench.
+Preparing to unpack .../122-sysbench_1.0.20+ds-6build2_amd64.deb ...
+Unpacking sysbench (1.0.20+ds-6build2) ...
+Setting up libprotobuf-lite32t64:amd64 (3.21.12-8.2ubuntu0.4) ...
+Setting up libsharpyuv0:amd64 (1.3.2-0.4build3) ...
+Setting up libaom3:amd64 (3.8.2-2ubuntu0.2) ...
+Setting up manpages-dev (6.7-2) ...
+Setting up mysql-common (5.8+1.1.0build1) ...
+update-alternatives: using /etc/mysql/my.cnf.fallback to provide /etc/mysql/my.cnf (my.cnf) in auto mode
+Setting up libprotobuf32t64:amd64 (3.21.12-8.2ubuntu0.4) ...
+Setting up libmysqlclient21:amd64 (8.0.46-0ubuntu0.24.04.6) ...
+Setting up lto-disabled-list (47) ...
+Setting up liblerc4:amd64 (4.0.0+ds-4ubuntu2) ...
+Setting up libxpm4:amd64 (1:3.5.17-1ubuntu0.24.04.2) ...
+Setting up libfile-fcntllock-perl (0.22-4ubuntu5) ...
+Setting up libalgorithm-diff-perl (1.201-1) ...
+Setting up binutils-common:amd64 (2.42-4ubuntu2.12) ...
+Setting up libomp5-18:amd64 (1:18.1.3-1ubuntu1) ...
+Setting up libpq5:amd64 (16.16-0ubuntu0.24.04.1) ...
+Setting up libdeflate0:amd64 (1.19-1build1.1) ...
+Setting up linux-libc-dev:amd64 (6.8.0-163.163) ...
+Setting up libctf-nobfd0:amd64 (2.42-4ubuntu2.12) ...
+Setting up libluajit2-5.1-common (2.1-20230410-1build1) ...
+Setting up llvm-18-tools (1:18.1.3-1ubuntu1) ...
+Setting up libgomp1:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Setting up bzip2 (1.0.8-5.1ubuntu0.1) ...
+Setting up libffi-dev:amd64 (3.4.6-1build1) ...
+Setting up locales (2.39-0ubuntu8.14) ...
+debconf: unable to initialize frontend: Dialog
+debconf: (Dialog frontend will not work on a dumb terminal, an emacs shell buffer, or without a controlling terminal.)
+debconf: falling back to frontend: Readline
+debconf: unable to initialize frontend: Readline
+debconf: (This frontend requires a controlling tty.)
+debconf: falling back to frontend: Teletype
+Generating locales (this might take a while)...
+  en_US.UTF-8... done
+Generation complete.
+Setting up libjbig0:amd64 (2.1-6.1ubuntu2) ...
+Setting up libsframe1:amd64 (2.42-4ubuntu2.12) ...
+Setting up libfakeroot:amd64 (1.33-1) ...
+Setting up ninja-build (1.11.1-2) ...
+Setting up fakeroot (1.33-1) ...
+update-alternatives: using /usr/bin/fakeroot-sysv to provide /usr/bin/fakeroot (fakeroot) in auto mode
+Setting up libz3-4:amd64 (4.8.12-3.1build1) ...
+Setting up libpkgconf3:amd64 (1.8.1-2build1) ...
+Setting up libpfm4:amd64 (4.13.0+git32-g0d4ed0e-1ubuntu0.1) ...
+Setting up rpcsvc-proto (1.4.2-0ubuntu7) ...
+Setting up gcc-13-base:amd64 (13.3.0-6ubuntu2~24.04.2) ...
+Setting up make (4.3-4.1build2) ...
+Setting up libquadmath0:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Setting up fonts-dejavu-mono (2.37-8) ...
+Setting up libmpc3:amd64 (1.3.1-1build1.1) ...
+Setting up libatomic1:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Setting up libjsoncpp25:amd64 (1.9.5-6build1) ...
+Setting up icu-devtools (74.2-1ubuntu3.3) ...
+Setting up fonts-dejavu-core (2.37-8) ...
+Setting up pkgconf-bin (1.8.1-2build1) ...
+Setting up libclang-common-18-dev:amd64 (1:18.1.3-1ubuntu1) ...
+Setting up libjpeg-turbo8:amd64 (2.1.5-2ubuntu2) ...
+Setting up libgc1:amd64 (1:8.2.6-1build1) ...
+Setting up libdpkg-perl (1.22.6ubuntu6.7) ...
+Setting up llvm-18-linker-tools (1:18.1.3-1ubuntu1) ...
+Setting up libwebp7:amd64 (1.3.2-0.4build3) ...
+Setting up libubsan1:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Setting up libhwasan0:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Setting up librhash0:amd64 (1.4.3-3build1) ...
+Setting up libcrypt-dev:amd64 (1:4.4.36-4build1) ...
+Setting up libasan8:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Setting up libc6-i386 (2.39-0ubuntu8.14) ...
+Setting up cmake-data (3.28.3-1build7) ...
+Setting up libtsan2:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Setting up libprotoc32t64:amd64 (3.21.12-8.2ubuntu0.4) ...
+Setting up libbinutils:amd64 (2.42-4ubuntu2.12) ...
+Setting up libisl23:amd64 (0.26-3build1.1) ...
+Setting up libc-dev-bin (2.39-0ubuntu8.14) ...
+Setting up llvm-18-runtime (1:18.1.3-1ubuntu1) ...
+Setting up libluajit2-5.1-2:amd64 (2.1-20230410-1build1) ...
+Setting up libarchive13t64:amd64 (3.7.2-2ubuntu0.10) ...
+Setting up libalgorithm-diff-xs-perl:amd64 (0.04-8build3) ...
+Setting up libcc1-0:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Setting up liblsan0:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Setting up libitm1:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Setting up libalgorithm-merge-perl (0.08-5) ...
+Setting up libctf0:amd64 (2.42-4ubuntu2.12) ...
+Setting up libjpeg8:amd64 (8c-2ubuntu11) ...
+Setting up libomp-18-dev (1:18.1.3-1ubuntu1) ...
+Setting up libz3-dev:amd64 (4.8.12-3.1build1) ...
+Setting up sysbench (1.0.20+ds-6build2) ...
+Setting up protobuf-compiler (3.21.12-8.2ubuntu0.4) ...
+Setting up cpp-13-x86-64-linux-gnu (13.3.0-6ubuntu2~24.04.2) ...
+Setting up fontconfig-config (2.15.0-1.1ubuntu2) ...
+Setting up libobjc4:amd64 (14.2.0-4ubuntu2~24.04.2) ...
+Setting up pkgconf:amd64 (1.8.1-2build1) ...
+Setting up libgprofng0:amd64 (2.42-4ubuntu2.12) ...
+Setting up lib32gcc-s1 (14.2.0-4ubuntu2~24.04.2) ...
+Setting up lib32stdc++6 (14.2.0-4ubuntu2~24.04.2) ...
+Setting up pkg-config:amd64 (1.8.1-2build1) ...
+Setting up libgcc-13-dev:amd64 (13.3.0-6ubuntu2~24.04.2) ...
+Setting up llvm-18 (1:18.1.3-1ubuntu1) ...
+Setting up libtiff6:amd64 (4.5.1+git230720-4ubuntu2.7) ...
+Setting up cmake (3.28.3-1build7) ...
+Setting up libc6-dev:amd64 (2.39-0ubuntu8.14) ...
+Setting up libicu-dev:amd64 (74.2-1ubuntu3.3) ...
+Setting up libclang-rt-18-dev:amd64 (1:18.1.3-1ubuntu1) ...
+Setting up libobjc-13-dev:amd64 (13.3.0-6ubuntu2~24.04.2) ...
+Setting up libstdc++-13-dev:amd64 (13.3.0-6ubuntu2~24.04.2) ...
+Setting up libomp-dev:amd64 (1:18.0-59~exp2) ...
+Setting up binutils-x86-64-linux-gnu (2.42-4ubuntu2.12) ...
+Setting up cpp-x86-64-linux-gnu (4:13.2.0-7ubuntu1) ...
+Setting up libncurses-dev:amd64 (6.4+20240113-1ubuntu2.2) ...
+Setting up cpp-13 (13.3.0-6ubuntu2~24.04.2) ...
+Setting up gcc-13-x86-64-linux-gnu (13.3.0-6ubuntu2~24.04.2) ...
+Setting up binutils (2.42-4ubuntu2.12) ...
+Setting up dpkg-dev (1.22.6ubuntu6.7) ...
+Setting up libxml2-dev:amd64 (2.9.14+dfsg-1.3ubuntu3.10) ...
+Setting up libexpat1-dev:amd64 (2.6.1-2ubuntu0.9) ...
+Setting up gcc-13 (13.3.0-6ubuntu2~24.04.2) ...
+Setting up zlib1g-dev:amd64 (1:1.3.dfsg-3.1ubuntu2.3) ...
+Setting up cpp (4:13.2.0-7ubuntu1) ...
+Setting up llvm-18-dev (1:18.1.3-1ubuntu1) ...
+Setting up g++-13-x86-64-linux-gnu (13.3.0-6ubuntu2~24.04.2) ...
+Setting up gcc-x86-64-linux-gnu (4:13.2.0-7ubuntu1) ...
+Setting up clang-18 (1:18.1.3-1ubuntu1) ...
+Setting up libpython3.12-dev:amd64 (3.12.3-1ubuntu0.19) ...
+Setting up gcc (4:13.2.0-7ubuntu1) ...
+Setting up libprotobuf-dev:amd64 (3.21.12-8.2ubuntu0.4) ...
+Setting up python3.12-dev (3.12.3-1ubuntu0.19) ...
+Setting up g++-x86-64-linux-gnu (4:13.2.0-7ubuntu1) ...
+Setting up g++-13 (13.3.0-6ubuntu2~24.04.2) ...
+Setting up g++ (4:13.2.0-7ubuntu1) ...
+update-alternatives: using /usr/bin/g++ to provide /usr/bin/c++ (c++) in auto mode
+Setting up build-essential (12.10ubuntu1) ...
+Setting up libheif-plugin-aomdec:amd64 (1.17.6-1ubuntu4.12) ...
+Setting up libheif1:amd64 (1.17.6-1ubuntu4.12) ...
+Setting up libheif-plugin-aomenc:amd64 (1.17.6-1ubuntu4.12) ...
+Processing triggers for libc-bin (2.39-0ubuntu8.14) ...
+Processing triggers for systemd (255.4-1ubuntu8.19) ...
+Processing triggers for man-db (2.12.0-4build2) ...
+Processing triggers for sgml-base (1.31) ...
+Setting up libfontconfig1:amd64 (2.15.0-1.1ubuntu2) ...
+Processing triggers for install-info (7.1-3build2) ...
+Setting up libgd3:amd64 (2.3.3-9ubuntu5.1) ...
+Setting up libc-devtools (2.39-0ubuntu8.14) ...
+Processing triggers for libc-bin (2.39-0ubuntu8.14) ...
+debconf: unable to initialize frontend: Dialog
+debconf: (Dialog frontend will not work on a dumb terminal, an emacs shell buffer, or without a controlling terminal.)
+debconf: falling back to frontend: Readline
+debconf: unable to initialize frontend: Readline
+debconf: (This frontend requires a controlling tty.)
+debconf: falling back to frontend: Teletype
+
+Running kernel seems to be up-to-date.
+
+Restarting services...
+ systemctl restart chrony.service cron.service google-guest-agent-manager.service google-guest-agent.service google-osconfig-agent.service multipathd.service packagekit.service polkit.service rsyslog.service snapd.service ssh.service systemd-journald.service systemd-networkd.service systemd-resolved.service systemd-udevd.service
+
+Service restarts being deferred:
+ /etc/needrestart/restart.d/dbus.service
+ systemctl restart getty@tty1.service
+ systemctl restart networkd-dispatcher.service
+ systemctl restart serial-getty@ttyS0.service
+ systemctl restart systemd-logind.service
+ systemctl restart unattended-upgrades.service
+
+No containers need to be restarted.
+
+User sessions running outdated binaries:
+ mika @ session #3: bash[1704]
+ mika @ session #4: sshd[1986,2032]
+ mika @ user manager service: systemd[1474]
+
+No VM guests are running outdated hypervisor (qemu) binaries on this host.
+Reading package lists...
+Building dependency tree...
+Reading state information...
+linux-tools-common is already the newest version (6.8.0-163.163).
+linux-tools-common set to manually installed.
+linux-tools-7.0.0-1022-gcp is already the newest version (7.0.0-1022.24~24.04.1).
+linux-tools-7.0.0-1022-gcp set to manually installed.
+0 upgraded, 0 newly installed, 0 to remove and 1 not upgraded.
+downloading uv 0.13.13 x86_64-unknown-linux-gnu
+installing to /home/mika/.local/bin
+  uv
+  uvx
+everything's installed!
+
+To add $HOME/.local/bin to your PATH, either restart your shell or run:
+
+    source $HOME/.local/bin/env (sh, bash, zsh)
+    source $HOME/.local/bin/env.fish (fish)
+info: downloading installer
+info: profile set to minimal
+info: default host tuple is x86_64-unknown-linux-gnu
+info: syncing channel updates for stable-x86_64-unknown-linux-gnu
+info: latest update on 2026-11-27 for version 1.100.1 (20ddd0171 2026-11-25)
+info: downloading 3 components
+info: default toolchain set to stable-x86_64-unknown-linux-gnu
+
+  stable-x86_64-unknown-linux-gnu installed - rustc 1.100.1 (20ddd0171 2026-11-25)
+
+
+Rust is installed now. Great!
+
+To get started you may need to restart your current shell.
+This would reload your PATH environment variable to include
+Cargo's bin directory ($HOME/.cargo/bin).
+
+To configure your current shell, you need to source the
+corresponding env file under $HOME/.cargo.
+
+Consider running the right command for your shell (note the leading DOT):
+. "$HOME/.cargo/env" # For sh/ash/dash/pdksh/bash
+cargo:rerun-if-env-changed=CC_x86_64-unknown-linux-gnu
+CC_x86_64-unknown-linux-gnu = None
+cargo:rerun-if-env-changed=CC_x86_64_unknown_linux_gnu
+CC_x86_64_unknown_linux_gnu = None
+cargo:rerun-if-env-changed=HOST_CC
+HOST_CC = None
+cargo:rerun-if-env-changed=CC
+CC = None
+cargo:rerun-if-env-changed=CC_ENABLE_DEBUG_OUTPUT
+cargo:rerun-if-env-changed=CPATH
+cargo:rerun-if-env-changed=C_INCLUDE_PATH
+cargo:rerun-if-env-changed=CPLUS_INCLUDE_PATH
+cargo:rerun-if-env-changed=OBJC_INCLUDE_PATH
+cargo:rerun-if-env-changed=OBJCPLUS_INCLUDE_PATH
+cargo:rerun-if-env-changed=COMPILER_PATH
+cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH
+cargo:rerun-if-env-changed=GCC_EXEC_PREFIX
+cargo:rerun-if-env-changed=CRATE_CC_NO_DEFAULTS
+CRATE_CC_NO_DEFAULTS = None
+cargo:rerun-if-env-changed=CPPFLAGS
+CPPFLAGS = None
+cargo:rerun-if-env-changed=HOST_CPPFLAGS
+HOST_CPPFLAGS = None
+cargo:rerun-if-env-changed=CPPFLAGS_x86_64_unknown_linux_gnu
+CPPFLAGS_x86_64_unknown_linux_gnu = None
+cargo:rerun-if-env-changed=CPPFLAGS_x86_64-unknown-linux-gnu
+CPPFLAGS_x86_64-unknown-linux-gnu = None
+cargo:rerun-if-env-changed=CFLAGS
+CFLAGS = None
+cargo:rerun-if-env-changed=HOST_CFLAGS
+HOST_CFLAGS = None
+cargo:rerun-if-env-changed=CFLAGS_x86_64_unknown_linux_gnu
+CFLAGS_x86_64_unknown_linux_gnu = None
+cargo:rerun-if-env-changed=CFLAGS_x86_64-unknown-linux-gnu
+CFLAGS_x86_64-unknown-linux-gnu = None
+== 14:01:08 setup: Python packages
+Using CPython 3.12.3 interpreter at: /usr/bin/python3.12
+Creating virtual environment at: .venv
+   Updating https://github.com/cwida/PDX (1b41ee4dbd99b135f80aae988d8c8de91eb6314b)
+Downloading pydantic-core (2.2MiB)
+Downloading networkx (2.0MiB)
+Downloading kiwisolver (1.4MiB)
+Downloading pygments (1.2MiB)
+Downloading tiktoken (1.1MiB)
+Downloading fonttools (6.4MiB)
+Downloading aiohttp (1.8MiB)
+Downloading langsmith (1.1MiB)
+Downloading maturin (10.3MiB)
+Downloading hf-xet (4.2MiB)
+Downloading lancedb (85.7MiB)
+Downloading zvec (18.3MiB)
+Downloading zstandard (5.3MiB)
+Downloading numpy (15.0MiB)
+Downloading tokenizers (3.2MiB)
+Downloading kubernetes (7.2MiB)
+Downloading nltk (1.6MiB)
+Downloading pillow (6.8MiB)
+Downloading uvloop (4.3MiB)
+Downloading onnxruntime (26.5MiB)
+Downloading grpcio (7.0MiB)
+Downloading h5py (5.2MiB)
+Downloading qdrant-edge-py (13.2MiB)
+Downloading matplotlib (9.4MiB)
+Downloading llama-index-core (11.4MiB)
+Downloading sqlalchemy (4.5MiB)
+Downloading langchain-community (2.3MiB)
+Downloading usearch (2.2MiB)
+Downloading openai (2.6MiB)
+Downloading numkong (10.1MiB)
+Downloading faiss-cpu (19.2MiB)
+Downloading pyarrow (52.5MiB)
+Downloading chromadb (22.2MiB)
+Downloading psycopg-binary (3.7MiB)
+ Downloaded langsmith
+ Downloaded tiktoken
+ Downloaded pygments
+ Downloaded kiwisolver
+ Downloaded nltk
+   Building hnswlib==0.8.0
+ Downloaded aiohttp
+ Downloaded networkx
+ Downloaded pydantic-core
+ Downloaded usearch
+ Downloaded langchain-community
+ Downloaded openai
+ Downloaded tokenizers
+ Downloaded psycopg-binary
+ Downloaded hf-xet
+ Downloaded uvloop
+ Downloaded sqlalchemy
+ Downloaded h5py
+ Downloaded zstandard
+ Downloaded fonttools
+ Downloaded pillow
+ Downloaded grpcio
+ Downloaded kubernetes
+ Downloaded matplotlib
+ Downloaded numkong
+ Downloaded maturin
+ Downloaded llama-index-core
+ Downloaded qdrant-edge-py
+ Downloaded numpy
+ Downloaded zvec
+ Downloaded faiss-cpu
+ Downloaded chromadb
+ Downloaded onnxruntime
+ Downloaded pyarrow
+ Downloaded lancedb
+    Updated https://github.com/cwida/PDX (1b41ee4dbd99b135f80aae988d8c8de91eb6314b)
+   Building pdxearch @ git+https://github.com/cwida/PDX@1b41ee4dbd99b135f80aae988d8c8de91eb6314b
+      Built hnswlib==0.8.0
+      Built pdxearch @ git+https://github.com/cwida/PDX@1b41ee4dbd99b135f80aae988d8c8de91eb6314b
+Prepared 185 packages in 1m 25s
+Installed 185 packages in 42ms
+ + aiohappyeyeballs==2.7.1
+ + aiohttp==3.14.5
+ + aiohttp-retry==2.9.1
+ + aiosignal==1.4.0
+ + aiosqlite==0.22.1
+ + annotated-doc==0.0.7
+ + annotated-types==0.8.0
+ + anyio==4.16.0
+ + attrs==26.1.0
+ + banks==2.5.1
+ + bcrypt==5.1.0
+ + build==1.6.1
+ + certifi==2026.11.20
+ + charset-normalizer==3.5.3
+ + chromadb==1.5.9
+ + click==8.5.1
+ + cloudpickle==3.1.3
+ + colorama==0.4.6
+ + contourpy==1.4.0
+ + cycler==0.12.1
+ + dataclasses-json==0.6.7
+ + defusedxml==0.7.1
+ + deprecated==3.0.1
+ + deprecation==2.1.0
+ + dirtyjson==1.0.8
+ + distro==1.9.0
+ + durationpy==0.12
+ + faiss-cpu==1.16.1
+ + filelock==4.5.3
+ + filetype==1.2.0
+ + flatbuffers==26.12.11
+ + fonttools==4.69.1
+ + frozenlist==1.8.0
+ + fsspec==2026.9.0
+ + googleapis-common-protos==1.76.0
+ + greenlet==3.5.6
+ + griffe==2.4.1
+ + griffecli==2.4.1
+ + griffelib==2.4.1
+ + grpcio==1.86.0
+ + h11==0.16.0
+ + h2==4.4.1
+ + h5py==3.16.0
+ + hf-xet==1.8.2
+ + hnswlib==0.8.0
+ + hpack==4.2.0
+ + httpcore==1.0.9
+ + httpcore2==2.18.1
+ + httptools==0.9.0
+ + httpx==0.29.0
+ + httpx-sse==0.4.3
+ + httpx2==2.18.1
+ + huggingface-hub==2.7.0
+ + hyperframe==6.1.0
+ + idna==3.22
+ + importlib-resources==7.1.0
+ + iniconfig==2.3.1
+ + jinja2==3.1.6
+ + jiter==0.19.0
+ + joblib==1.6.0
+ + jsonpatch==1.48
+ + jsonpointer==3.12
+ + jsonschema==4.26.0
+ + jsonschema-specifications==2025.9.1
+ + kiwisolver==1.5.1
+ + kubernetes==37.0.3
+ + lance-namespace==0.13.0
+ + lance-namespace-urllib3-client==0.13.0
+ + lancedb==0.42.1
+ + langchain-chroma==1.2.0
+ + langchain-classic==1.1.0
+ + langchain-community==0.4.2
+ + langchain-core==1.9.3
+ + langchain-protocol==0.0.22
+ + langchain-qdrant==1.1.0
+ + langchain-tests==1.2.0
+ + langchain-text-splitters==1.2.0
+ + langsmith==0.16.12
+ + llama-index-core==0.14.26
+ + llama-index-instrumentation==0.6.0
+ + llama-index-vector-stores-chroma==0.7.0
+ + llama-index-vector-stores-faiss==0.8.0
+ + llama-index-vector-stores-qdrant==0.11.0
+ + llama-index-workflows==2.26.1
+ + markdown-it-py==4.3.0
+ + markupsafe==3.0.4
+ + marshmallow==3.26.2
+ + matplotlib==3.11.2
+ + maturin==1.16.0
+ + mdurl==0.1.2
+ + mem0ai==2.2.1
+ + meteorjson==3.13.0
+ + mmh3==5.3.2
+ + multidict==7.2.1
+ + mypy-extensions==1.2.0
+ + nest-asyncio==1.6.0
+ + networkx==3.7
+ + nltk==3.10.4
+ + numkong==7.8.7
+ + numpy==2.5.5
+ + oauthlib==4.0.1
+ + onnxruntime==1.32.0
+ + openai==3.68.0
+ + opentelemetry-api==1.46.1
+ + opentelemetry-exporter-otlp-common==0.67b1
+ + opentelemetry-exporter-otlp-proto-common==1.46.1
+ + opentelemetry-exporter-otlp-proto-grpc==1.46.1
+ + opentelemetry-proto==1.46.1
+ + opentelemetry-sdk==1.46.1
+ + opentelemetry-semantic-conventions==0.67b1
+ + orjson==3.13.0
+ + overrides==7.7.0
+ + packaging==26.4
+ + pdxearch==0.5 (from git+https://github.com/cwida/PDX@1b41ee4dbd99b135f80aae988d8c8de91eb6314b)
+ + pgvector==0.5.1
+ + pillow==13.0.0
+ + platformdirs==4.14.10
+ + pluggy==1.7.0
+ + portalocker==4.4.2
+ + posthog==8.17.0
+ + propcache==0.5.4
+ + protobuf==6.33.6
+ + psutil==7.2.2
+ + psycopg==3.3.10
+ + psycopg-binary==3.3.10
+ + py-cpuinfo2==10.1.1
+ + pyarrow==26.0.1
+ + pybase64==1.5.3
+ + pydantic==2.14.4
+ + pydantic-core==2.50.5
+ + pydantic-settings==2.16.4
+ + pygments==2.21.0
+ + pyparsing==3.3.3
+ + pypika==0.51.1
+ + pyproject-hooks==1.3.3
+ + pytest==9.2.0
+ + pytest-asyncio==1.5.0
+ + pytest-benchmark==5.3.1
+ + pytest-codspeed==5.1.0
+ + pytest-recording==0.15.0
+ + pytest-socket==0.8.1
+ + python-dateutil==4.0.0
+ + python-dotenv==1.2.4
+ + pytz==2026.6
+ + pyyaml==6.0.4
+ + qdrant-client==1.20.0
+ + qdrant-edge-py==0.9.0
+ + referencing==0.37.0
+ + regex==2026.12.10
+ + requests==2.34.2
+ + requests-oauthlib==2.0.0
+ + requests-toolbelt==1.0.0
+ + rich==15.0.0
+ + rpds-py==2026.9.1
+ + setuptools==84.2.1
+ + shellingham==1.5.4
+ + sniffio==1.3.1
+ + sqlalchemy==2.1.10
+ + sqlite-vec==0.1.9
+ + syrupy==7.0.4
+ + tenacity==9.2.1
+ + tiktoken==0.14.0
+ + tinytag==2.3.3
+ + tokenizers==0.23.3
+ + tqdm==4.70.1
+ + truststore==0.10.5
+ + typer==0.29.3
+ + typing-extensions==4.16.0
+ + typing-inspect==0.9.0
+ + typing-inspection==0.4.5
+ + tzdata==2026.6
+ + urllib3==2.8.0
+ + usearch==2.26.6
+ + uuid-utils==0.20.0
+ + uvicorn==0.56.0
+ + uvloop==0.24.0
+ + vcrpy==9.4.2
+ + watchfiles==1.3.0
+ + websocket-client==1.9.2
+ + websockets==17.4
+ + wrapt==2.5.2
+ + xxhash==4.1.0
+ + yarl==1.25.1
+ + zstandard==0.26.0
+ + zvec==0.9.0
+== 14:02:34 setup: sift
+== 14:02:34 setup: ultrafine_vec
+== 14:02:34 setup: datasets
+== 14:02:34 setup: rig-bench
+[ultrafine_vec] Using Python 3.12.3 environment at: bench/.venv
+[ultrafine_vec] Resolved 2 packages in 299ms
+[ultrafine_vec] Downloading ultrafine-vec (1.9MiB)
+[ultrafine_vec]  Downloaded ultrafine-vec
+[ultrafine_vec] Prepared 1 package in 37ms
+[ultrafine_vec] Installed 1 package in 1ms
+[ultrafine_vec]  + ultrafine-vec==0.4.1
+== 14:02:34 setup: ultrafine_vec done
+[rig-bench]     Updating crates.io index
+[rig-bench]  Downloading crates ...
+[rig-bench]   Downloaded arrayref v0.3.9
+[rig-bench]   Downloaded adler2 v2.0.1
+[rig-bench]   Downloaded alloc-no-stdlib v3.0.0
+[rig-bench]   Downloaded alloc-stdlib v0.3.0
+[rig-bench]   Downloaded const-random-macro v0.1.18
+[rig-bench]   Downloaded arrayvec v0.7.9
+[rig-bench]   Downloaded axum-core v0.5.6
+[rig-bench]   Downloaded cpufeatures v0.2.17
+[rig-bench]   Downloaded cedarwood v0.4.6
+[rig-bench]   Downloaded cfg-if v1.0.5
+[rig-bench]   Downloaded crypto-common v0.1.7
+[rig-bench]   Downloaded darling_macro v0.24.1
+[rig-bench]   Downloaded cfg_aliases v0.2.2
+[rig-bench]   Downloaded allocator-api2 v0.2.22
+[rig-bench]   Downloaded anyhow v1.0.105
+[rig-bench]   Downloaded concurrent-queue v2.5.0
+[rig-bench]   Downloaded convert_case v0.11.0
+[rig-bench]   Downloaded crossbeam-deque v0.8.8
+[rig-bench]   Downloaded constant_time_eq v0.6.2
+[rig-bench]   Downloaded dashmap v6.2.1
+[rig-bench]   Downloaded async-stream-impl v0.3.6
+[rig-bench]   Downloaded crunchy v0.2.4
+[rig-bench]   Downloaded datafusion-common-runtime v53.1.0
+[rig-bench]   Downloaded idna_adapter v1.2.2
+[rig-bench]   Downloaded bytecheck_derive v0.8.3
+[rig-bench]   Downloaded compression-core v0.4.34
+[rig-bench]   Downloaded const-random v0.1.20
+[rig-bench]   Downloaded cpufeatures v0.3.2
+[rig-bench]   Downloaded crypto-common v0.2.2
+[rig-bench]   Downloaded async-stream v0.3.6
+[rig-bench]   Downloaded darling_macro v0.20.11
+[rig-bench]   Downloaded itoa v1.0.19
+[rig-bench]   Downloaded subtle v2.6.1
+[rig-bench]   Downloaded atoi v2.0.0
+[rig-bench]   Downloaded block-buffer v0.10.4
+[rig-bench]   Downloaded block-buffer v0.12.2
+[rig-bench]   Downloaded bytecheck v0.8.3
+[rig-bench]   Downloaded strum v0.26.3
+[rig-bench]   Downloaded sync_wrapper v1.0.3
+[rig-bench]   Downloaded crossbeam-utils v0.8.23
+[rig-bench]   Downloaded darling v0.20.11
+[rig-bench]   Downloaded datafusion-catalog-listing v53.1.0
+[rig-bench]   Downloaded lance-testing v7.0.0
+[rig-bench]   Downloaded autocfg v1.5.2
+[rig-bench]   Downloaded crossbeam-skiplist v0.1.3
+[rig-bench]   Downloaded async-recursion v1.2.0
+[rig-bench]   Downloaded atomic-waker v1.1.2
+[rig-bench]   Downloaded async_cell v0.2.3
+[rig-bench]   Downloaded bitpacking v0.9.3
+[rig-bench]   Downloaded bs58 v0.5.1
+[rig-bench]   Downloaded core_detect v1.0.0
+[rig-bench]   Downloaded csv-core v0.1.13
+[rig-bench]   Downloaded jiff-static v0.2.46
+[rig-bench]   Downloaded ahash v0.8.17
+[rig-bench]   Downloaded arrow-arith v58.4.2
+[rig-bench]   Downloaded byteorder v1.5.1
+[rig-bench]   Downloaded compression-codecs v0.4.49
+[rig-bench]   Downloaded async-channel v2.5.0
+[rig-bench]   Downloaded async-trait v0.1.92
+[rig-bench]   Downloaded crossbeam-queue v0.3.14
+[rig-bench]   Downloaded bitflags v1.3.2
+[rig-bench]   Downloaded tonic-prost v0.14.11
+[rig-bench]   Downloaded tiny-keccak v2.0.2
+[rig-bench]   Downloaded chacha20 v0.10.2
+[rig-bench]   Downloaded datafusion-catalog v53.1.0
+[rig-bench]   Downloaded async-lock v3.5.0
+[rig-bench]   Downloaded const-oid v0.10.3
+[rig-bench]   Downloaded blake2 v0.10.6
+[rig-bench]   Downloaded darling_core v0.24.1
+[rig-bench]   Downloaded version_check v0.9.5
+[rig-bench]   Downloaded zerofrom v0.1.8
+[rig-bench]   Downloaded zerofrom-derive v0.1.8
+[rig-bench]   Downloaded arrow-csv v58.4.2
+[rig-bench]   Downloaded tokio-rustls v0.26.6
+[rig-bench]   Downloaded unicode-blocks v0.1.11
+[rig-bench]   Downloaded crossbeam-epoch v0.9.21
+[rig-bench]   Downloaded md-5 v0.10.6
+[rig-bench]   Downloaded munge v0.4.7
+[rig-bench]   Downloaded bytemuck v1.25.2
+[rig-bench]   Downloaded crc32fast v1.5.6
+[rig-bench]   Downloaded darling v0.24.1
+[rig-bench]   Downloaded tempfile v3.27.0
+[rig-bench]   Downloaded toml_parser v1.1.7+spec-1.1.0
+[rig-bench]   Downloaded utf_types v1.0.0
+[rig-bench]   Downloaded zmij v1.0.23
+[rig-bench]   Downloaded arc-swap v1.9.5
+[rig-bench]   Downloaded arrow v58.4.2
+[rig-bench]   Downloaded arrow-buffer v58.4.2
+[rig-bench]   Downloaded arrow-data v58.4.2
+[rig-bench]   Downloaded arrow-ord v58.4.2
+[rig-bench]   Downloaded arrow-row v58.4.2
+[rig-bench]   Downloaded arrow-string v58.4.2
+[rig-bench]   Downloaded async-compression v0.4.54
+[rig-bench]   Downloaded base64 v0.22.1
+[rig-bench]   Downloaded bitflags v2.13.2
+[rig-bench]   Downloaded comfy-table v7.2.2
+[rig-bench]   Downloaded phf_shared v0.13.1
+[rig-bench]   Downloaded toml_edit v0.25.21+spec-1.1.0
+[rig-bench]   Downloaded unsafe-libyaml v0.2.11
+[rig-bench]   Downloaded zopfli v0.8.4
+[rig-bench]   Downloaded arrow-json v58.4.2
+[rig-bench]   Downloaded arrow-schema v58.4.2
+[rig-bench]   Downloaded arrow-select v58.4.2
+[rig-bench]   Downloaded base64 v0.23.1
+[rig-bench]   Downloaded bytes v1.12.2
+[rig-bench]   Downloaded daachorse v2.1.1
+[rig-bench]   Downloaded darling_core v0.20.11
+[rig-bench]   Downloaded form_urlencoded v1.2.3
+[rig-bench]   Downloaded lru-slab v0.1.3
+[rig-bench]   Downloaded option-ext v0.2.0
+[rig-bench]   Downloaded uuid v1.29.3
+[rig-bench]   Downloaded aho-corasick v1.1.5
+[rig-bench]   Downloaded arrow-ipc v58.4.2
+[rig-bench]   Downloaded bumpalo v3.20.4
+[rig-bench]   Downloaded crossbeam-channel v0.5.17
+[rig-bench]   Downloaded datafusion-session v53.1.0
+[rig-bench]   Downloaded deranged v0.5.9
+[rig-bench]   Downloaded digest v0.10.7
+[rig-bench]   Downloaded digest v0.11.3
+[rig-bench]   Downloaded futures-core v0.3.34
+[rig-bench]   Downloaded parking v2.2.1
+[rig-bench]   Downloaded permutation v0.4.1
+[rig-bench]   Downloaded phf_shared v0.12.1
+[rig-bench]   Downloaded tonic v0.14.11
+[rig-bench]   Downloaded arrow-cast v58.4.2
+[rig-bench]   Downloaded bigdecimal v0.4.11
+[rig-bench]   Downloaded cc v1.14.0
+[rig-bench]   Downloaded equivalent v1.0.3
+[rig-bench]   Downloaded errno v0.3.15
+[rig-bench]   Downloaded futures-task v0.3.34
+[rig-bench]   Downloaded generic-array v0.14.7
+[rig-bench]   Downloaded httparse v1.10.1
+[rig-bench]   Downloaded httpdate v1.0.4
+[rig-bench]   Downloaded lance-bitpacking v7.0.0
+[rig-bench]   Downloaded multimap v0.10.1
+[rig-bench]   Downloaded multiversion_no_op v1.0.0
+[rig-bench]   Downloaded munge_macro v0.4.7
+[rig-bench]   Downloaded num-conv v0.2.2
+[rig-bench]   Downloaded num_cpus v1.17.0
+[rig-bench]   Downloaded percent-encoding v2.3.2
+[rig-bench]   Downloaded phf_codegen v0.13.1
+[rig-bench]   Downloaded phf_generator v0.13.1
+[rig-bench]   Downloaded ident_case v1.0.1
+[rig-bench]   Downloaded lazy_static v1.5.1
+[rig-bench]   Downloaded lexical-core v1.0.6
+[rig-bench]   Downloaded mime_guess v2.0.5
+[rig-bench]   Downloaded openssl-probe v0.2.2
+[rig-bench]   Downloaded paste v1.0.15
+[rig-bench]   Downloaded serde_repr v0.1.21
+[rig-bench]   Downloaded stable_deref_trait v1.2.1
+[rig-bench]   Downloaded lance-namespace v7.0.0
+[rig-bench]   Downloaded lance-tokenizer v7.0.0
+[rig-bench]   Downloaded potential_utf v0.1.6
+[rig-bench]   Downloaded lock_api v0.4.14
+[rig-bench]   Downloaded lz4 v1.28.1
+[rig-bench]   Downloaded mime v0.3.18
+[rig-bench]   Downloaded path_abs v0.5.1
+[rig-bench]   Downloaded phf v0.12.1
+[rig-bench]   Downloaded sha1_smol v1.0.1
+[rig-bench]   Downloaded strum v0.28.0
+[rig-bench]   Downloaded encoding_rs_io v0.1.8
+[rig-bench]   Downloaded futures-timer v3.0.4
+[rig-bench]   Downloaded jobserver v0.1.36
+[rig-bench]   Downloaded num-integer v0.1.47
+[rig-bench]   Downloaded phf v0.13.1
+[rig-bench]   Downloaded pin-project-internal v1.2.0
+[rig-bench]   Downloaded quote v1.0.47
+[rig-bench]   Downloaded signal-hook-registry v1.4.9
+[rig-bench]   Downloaded simd-adler32 v0.3.10
+[rig-bench]   Downloaded axum v0.8.9
+[rig-bench]   Downloaded lance-datagen v7.0.0
+[rig-bench]   Downloaded litemap v0.8.3
+[rig-bench]   Downloaded pkg-config v0.3.34
+[rig-bench]   Downloaded quinn-udp v0.5.16
+[rig-bench]   Downloaded rkyv_derive v0.8.18
+[rig-bench]   Downloaded rustls-native-certs v0.8.5
+[rig-bench]   Downloaded simdutf8 v0.1.5
+[rig-bench]   Downloaded icu_properties_data v2.4.0
+[rig-bench]   Downloaded indexmap v1.9.3
+[rig-bench]   Downloaded lexical-parse-integer v1.0.6
+[rig-bench]   Downloaded matchit v0.8.4
+[rig-bench]   Downloaded memmap2 v0.9.12
+[rig-bench]   Downloaded num-complex v0.4.6
+[rig-bench]   Downlo[sift] [download] https://ann-benchmarks.com/sift-128-euclidean.hdf5 -> /home/mika/ultrafine/bench/cache/sift-128-euclidean.hdf5 ...
+[sift]   67.1 / 525.1 MB (12.8%)
+[sift]   134.2 / 525.1 MB (25.6%)
+[sift]   201.3 / 525.1 MB (38.3%)
+[sift]   268.4 / 525.1 MB (51.1%)
+[sift]   335.5 / 525.1 MB (63.9%)
+[sift]   402.7 / 525.1 MB (76.7%)
+[sift]   469.8 / 525.1 MB (89.5%)
+[sift]   525.1 / 525.1 MB (100.0%)
+[sift] [saved] /home/mika/ultrafine/bench/cache/sift-128-euclidean.hdf5 (525.1 MB)
+== 14:02:41 setup: sift done
+aded once_cell v1.21.4
+[rig-bench]   Downloaded ordered-float v5.5.1
+[rig-bench]   Downloaded parking_lot v0.12.5
+[rig-bench]   Downloaded parking_lot_core v0.9.12
+[rig-bench]   Downloaded pin-project-lite v0.2.19
+[rig-bench]   Downloaded datafusion-datasource-json v53.1.0
+[rig-bench]   Downloaded event-listener v5.4.2
+[rig-bench]   Downloaded hyperloglogplus v0.4.1
+[rig-bench]   Downloaded rustls-pki-types v1.16.0
+[rig-bench]   Downloaded strum_macros v0.26.4
+[rig-bench]   Downloaded datafusion-expr-common v53.1.0
+[rig-bench]   Downloaded strum_macros v0.28.0
+[rig-bench]   Downloaded blake3 v1.8.9
+[rig-bench]   Downloaded icu_locale_core v2.4.0
+[rig-bench]   Downloaded quinn v0.11.12
+[rig-bench]   Downloaded rayon-core v1.13.0
+[rig-bench]   Downloaded serde_core v1.0.230
+[rig-bench]   Downloaded chrono v0.4.46
+[rig-bench]   Downloaded datafusion v53.1.0
+[rig-bench]   Downloaded ethnum v1.5.3
+[rig-bench]   Downloaded ipnet v2.12.3
+[rig-bench]   Downloaded kanaria v0.2.0
+[rig-bench]   Downloaded lexical-write-integer v1.0.6
+[rig-bench]   Downloaded lz4_flex v0.13.2
+[rig-bench]   Downloaded matrixmultiply v0.3.11
+[rig-bench]   Downloaded num-traits v0.2.19
+[rig-bench]   Downloaded pin-project v1.2.0
+[rig-bench]   Downloaded time-core v0.1.9
+[rig-bench]   Downloaded miniz_oxide v0.9.1
+[rig-bench]   Downloaded indexmap v2.15.0
+[rig-bench]   Downloaded io-uring v0.7.17
+[rig-bench]   Downloaded lance-arrow v7.0.0
+[rig-bench]   Downloaded lance-linalg v7.0.0
+[rig-bench]   Downloaded lance-namespace-reqwest-client v0.7.7
+[rig-bench]   Downloaded lexical-util v1.0.7
+[rig-bench]   Downloaded lexical-write-float v1.0.6
+[rig-bench]   Downloaded lindera v3.0.7
+[rig-bench]   Downloaded lindera-dictionary v3.0.7
+[rig-bench]   Downloaded log v0.4.35
+[rig-bench]   Downloaded memchr v2.8.4
+[rig-bench]   Downloaded num-bigint v0.4.8
+[rig-bench]   Downloaded prost-derive v0.14.6
+[rig-bench]   Downloaded time-macros v0.2.32
+[rig-bench]   Downloaded datafusion-functions-aggregate v53.1.0
+[rig-bench]   Downloaded itertools v0.13.0
+[rig-bench]   Downloaded itertools v0.14.0
+[rig-bench]   Downloaded itertools v0.15.0
+[rig-bench]   Downloaded jiff-core v0.1.8
+[rig-bench]   Downloaded jiff-core v1.1.1
+[rig-bench]   Downloaded lance-core v7.0.0
+[rig-bench]   Downloaded lance-datafusion v7.0.0
+[rig-bench]   Downloaded lance-file v7.0.0
+[rig-bench]   Downloaded lance-table v7.0.0
+[rig-bench]   Downloaded libm v0.2.16
+[rig-bench]   Downloaded mio v1.2.6
+[rig-bench]   Downloaded nom v8.0.0
+[rig-bench]   Downloaded prost-build v0.14.6
+[rig-bench]   Downloaded prost-types v0.14.6
+[rig-bench]   Downloaded serde_with_macros v3.25.0
+[rig-bench]   Downloaded sha2 v0.10.9
+[rig-bench]   Downloaded sha2 v0.11.3
+[rig-bench]   Downloaded siphasher v1.0.5
+[rig-bench]   Downloaded slab v0.4.12
+[rig-bench]   Downloaded smallvec v1.16.6
+[rig-bench]   Downloaded hashbrown v0.16.1
+[rig-bench]   Downloaded lance-namespace-impls v7.0.0
+[rig-bench]   Downloaded proc-macro2 v1.0.107
+[rig-bench]   Downloaded prost v0.14.6
+[rig-bench]   Downloaded lance-io v7.0.0
+[rig-bench]   Downloaded lexical-parse-float v1.0.6
+[rig-bench]   Downloaded serde v1.0.230
+[rig-bench]   Downloaded unicode-width v0.2.3
+[rig-bench]   Downloaded try-lock v0.2.5
+[rig-bench]   Downloaded fnv v1.0.7
+[rig-bench]   Downloaded funty v2.0.0
+[rig-bench]   Downloaded ptr_meta v0.3.2
+[rig-bench]   Downloaded radium v0.7.0
+[rig-bench]   Downloaded rancor v0.1.3
+[rig-bench]   Downloaded ptr_meta_derive v0.3.2
+[rig-bench]   Downloaded event-listener-strategy v0.5.4
+[rig-bench]   Downloaded futures-io v0.3.34
+[rig-bench]   Downloaded tower-layer v0.3.3
+[rig-bench]   Downloaded tower-service v0.3.3
+[rig-bench]   Downloaded bitvec v1.1.1
+[rig-bench]   Downloaded scopeguard v1.2.0
+[rig-bench]   Downloaded seq-macro v0.3.6
+[rig-bench]   Downloaded datafusion-common v53.1.0
+[rig-bench]   Downloaded fearless_simd_macros v0.1.0
+[rig-bench]   Downloaded powerfmt v0.2.1
+[rig-bench]   Downloaded proc-macro-crate v3.5.0
+[rig-bench]   Downloaded untrusted v0.9.0
+[rig-bench]   Downloaded utf8_iter v1.1.0
+[rig-bench]   Downloaded datafusion-doc v53.1.0
+[rig-bench]   Downloaded utf8-ranges v1.0.5
+[rig-bench]   Downloaded yoke-derive v0.8.4
+[rig-bench]   Downloaded flatbuffers v25.12.19
+[rig-bench]   Downloaded serde_yaml_ng v0.10.0
+[rig-bench]   Downloaded want v0.3.2
+[rig-bench]   Downloaded toml_datetime v1.1.3+spec-1.1.0
+[rig-bench]   Downloaded arrow-array v58.4.2
+[rig-bench]   Downloaded serde_urlencoded v0.7.1
+[rig-bench]   Downloaded serde_derive_internals v0.30.0
+[rig-bench]   Downloaded serde_path_to_error v0.1.20
+[rig-bench]   Downloaded fsst v7.0.0
+[rig-bench]   Downloaded writeable v0.6.4
+[rig-bench]   Downloaded wyz v0.5.1
+[rig-bench]   Downloaded walkdir v2.5.1
+[rig-bench]   Downloaded ppv-lite86 v0.2.21
+[rig-bench]   Downloaded rustls-webpki v0.103.17
+[rig-bench]   Downloaded fixedbitset v0.5.9
+[rig-bench]   Downloaded semver v1.0.28
+[rig-bench]   Downloaded time v0.3.55
+[rig-bench]   Downloaded datafusion-datasource-csv v53.1.0
+[rig-bench]   Downloaded schemars_derive v1.2.3
+[rig-bench]   Downloaded datafusion-datasource-arrow v53.1.0
+[rig-bench]   Downloaded iana-time-zone v0.1.65
+[rig-bench]   Downloaded jieba-macros v0.9.0
+[rig-bench]   Downloaded web-time v1.1.0
+[rig-bench]   Downloaded yoke v0.8.4
+[rig-bench]   Downloaded zstd v0.13.6
+[rig-bench]   Downloaded find-msvc-tools v0.1.18
+[rig-bench]   Downloaded xxhash-rust v0.8.21
+[rig-bench]   Downloaded idna v1.1.0
+[rig-bench]   Downloaded serde_derive v1.0.230
+[rig-bench]   Downloaded icu_provider v2.4.0
+[rig-bench]   Downloaded futures-executor v0.3.34
+[rig-bench]   Downloaded shlex v2.0.1
+[rig-bench]   Downloaded datafusion-functions-aggregate-common v53.1.0
+[rig-bench]   Downloaded datafusion-execution v53.1.0
+[rig-bench]   Downloaded prettyplease v0.3.0
+[rig-bench]   Downloaded brotli-decompressor v6.4.2
+[rig-bench]   Downloaded icu_normalizer_data v2.4.0
+[rig-bench]   Downloaded url v2.5.9
+[rig-bench]   Downloaded fastrand v2.5.0
+[rig-bench]   Downloaded foldhash v0.1.5
+[rig-bench]   Downloaded foldhash v0.2.0
+[rig-bench]   Downloaded hyper-rustls v0.27.11
+[rig-bench]   Downloaded futures-util v0.3.34
+[rig-bench]   Downloaded reqwest v0.12.28
+[rig-bench]   Downloaded tower v0.5.3
+[rig-bench]   Downloaded datafusion-functions-nested v53.1.0
+[rig-bench]   Downloaded icu_collections v2.4.0
+[rig-bench]   Downloaded deepsize_derive v0.1.2
+[rig-bench]   Downloaded derive_builder_macro v0.20.2
+[rig-bench]   Downloaded dirs v6.0.0
+[rig-bench]   Downloaded dirs-sys v0.5.0
+[rig-bench]   Downloaded deepsize v0.2.0
+[rig-bench]   Downloaded dyn-clone v1.0.20
+[rig-bench]   Downloaded ref-cast v1.0.27
+[rig-bench]   Downloaded rawpointer v0.2.1
+[rig-bench]   Downloaded rustc-hash v2.1.5
+[rig-bench]   Downloaded zerocopy-derive v0.8.66
+[rig-bench]   Downloaded datafusion-functions-window-common v53.1.0
+[rig-bench]   Downloaded portable-atomic v1.15.0
+[rig-bench]   Downloaded rustc_version v0.4.1
+[rig-bench]   Downloaded same-file v1.0.6
+[rig-bench]   Downloaded thread-tree v0.3.3
+[rig-bench]   Downloaded unicode-segmentation v1.14.0
+[rig-bench]   Downloaded datafusion-datasource v53.1.0
+[rig-bench]   Downloaded datafusion-expr v53.1.0
+[rig-bench]   Downloaded datafusion-functions v53.1.0
+[rig-bench]   Downloaded rand_pcg v0.10.3
+[rig-bench]   Downloaded hybrid-array v0.4.16
+[rig-bench]   Downloaded twox-hash v2.1.5
+[rig-bench]   Downloaded icu_properties v2.4.0
+[rig-bench]   Downloaded rend v0.5.4
+[rig-bench]   Downloaded rustversion v1.0.23
+[rig-bench]   Downloaded serde_json v1.0.157
+[rig-bench]   Downloaded sqlparser_derive v0.5.0
+[rig-bench]   Downloaded thiserror v2.0.21
+[rig-bench]   Downloaded thiserror-impl v2.0.21
+[rig-bench]   Downloaded tokio-macros v2.7.2
+[rig-bench]   Downloaded tower-http v0.6.11
+[rig-bench]   Downloaded zerovec-derive v0.11.7
+[rig-bench]   Downloaded std_prelude v0.2.12
+[rig-bench]   Downloaded strsim v0.11.1
+[rig-bench]   Downloaded datafusion-macros v53.1.0
+[rig-bench]   Downloaded displaydoc v0.2.7
+[rig-bench]   Downloaded tagptr v0.2.0
+[rig-bench]   Downloaded fast-float2 v0.2.4
+[rig-bench]   Downloaded rand_core v0.9.5
+[rig-bench]   Downloaded ref-cast-impl v1.0.27
+[rig-bench]   Downloaded rand_xoshiro v0.7.0
+[rig-bench]   Downloaded rand_chacha v0.9.0
+[rig-bench]   Downloaded rand_core v0.10.1
+[rig-bench]   Downloaded snafu v0.8.9
+[rig-bench]   Downloaded tap v1.0.1
+[rig-bench]   Downloaded tinystr v0.8.5
+[rig-bench]   Downloaded tracing-attributes v0.1.32
+[rig-bench]   Downloaded datafusion-functions-table v53.1.0
+[rig-bench]   Downloaded either v1.19.0
+[rig-bench]   Downloaded rig-derive v0.47.2
+[rig-bench]   Downloaded rig-http v0.47.2
+[rig-bench]   Downloaded snafu-derive v0.8.9
+[rig-bench]   Downloaded synstructure v0.14.0
+[rig-bench]   Downloaded tokio-stream v0.1.19
+[rig-bench]   Downloaded winnow v1.0.5
+[rig-bench]   Downloaded derive_builder_core v0.20.2
+[rig-bench]   Downloaded derive_builder v0.20.2
+[rig-bench]   Downloaded futures-sink v0.3.34
+[rig-bench]   Downloaded futures v0.3.34
+[rig-bench]   Downloaded hyper-timeout v0.5.2
+[rig-bench]   Downloaded futures-channel v0.3.34
+[rig-bench]   Downloaded datafusion-functions-window v53.1.0
+[rig-bench]   Downloaded quinn-proto v0.11.19
+[rig-bench]   Downloaded object_store v0.13.2
+[rig-bench]   Downloaded flate2 v1.1.11
+[rig-bench]   Downloaded hex v0.4.3
+[rig-bench]   Downloaded schemars v0.9.0
+[rig-bench]   Downloaded snafu-derive v0.9.2
+[rig-bench]   Downloaded stfu8 v0.2.7
+[rig-bench]   Downloaded heck v0.5.0
+[rig-bench]   Downloaded unicase v2.10.0
+[rig-bench]   Downloaded ryu v1.0.23
+[rig-bench]   Downloaded tinyvec v1.13.3
+[rig-bench]   Downloaded futures-macro v0.3.34
+[rig-bench]   Downloaded rangemap v1.9.0
+[rig-bench]   Downloaded datafusion-physical-expr-adapter v53.1.0
+[rig-bench]   Downloaded glob v0.3.4
+[rig-bench]   Downloaded moka v0.12.16
+[rig-bench]   Downloaded socket2 v0.6.7
+[rig-bench]   Downloaded tracing-core v0.1.37
+[rig-bench]   Downloaded serde_with v3.25.0
+[rig-bench]   Downloaded zeroize v1.9.2
+[rig-bench]   Downloaded http-body v1.1.0
+[rig-bench]   Downloaded schemars v1.2.3
+[rig-bench]   Downloaded tracing v0.1.45
+[rig-bench]   Downloaded http-body-util v0.1.5
+[rig-bench]   Downloaded humantime v2.4.0
+[rig-bench]   Downloaded getrandom v0.2.17
+[rig-bench]   Downloaded half v2.7.1
+[rig-bench]   Downloaded datafusion-pruning v53.1.0
+[rig-bench]   Downloaded getrandom v0.4.4
+[rig-bench]   Downloaded hashbrown v0.12.3
+[rig-bench]   Downloaded snafu v0.9.2
+[rig-bench]   Downloaded zstd-safe v7.4.2
+[rig-bench]   Downloaded getrandom v0.3.4
+[rig-bench]   Downloaded unicode-ident v1.0.27
+[rig-bench]   Downloaded datafusion-physical-expr-common v53.1.0
+[rig-bench]   Downloaded rand_distr v0.5.1
+[rig-bench]   Downloaded tokio-util v0.7.20
+[rig-bench]   Downloaded datafusion-physical-optimizer v53.1.0
+[rig-bench]   Downloaded ndarray v0.16.1
+[rig-bench]   Downloaded rand v0.9.5
+[rig-bench]   Downloaded rand v0.10.5
+[rig-bench]   Downloaded roaring v0.11.5
+[rig-bench]   Downloaded typenum v1.20.1
+[rig-bench]   Downloaded http v1.6.0
+[rig-bench]   Downloaded zerotrie v0.2.5
+[rig-bench]   Downloaded zip v2.6.1
+[rig-bench]   Downloaded hyper-util v0.1.22
+[rig-bench]   Downloaded unicode-normalization v0.1.26
+[rig-bench]   Downloaded zerovec v0.11.9
+[rig-bench]   Downloaded hyper v1.13.1
+[rig-bench]   Downloaded roaring v0.12.0
+[rig-bench]   Downloaded hashbrown v0.15.5
+[rig-bench]   Downloaded lancedb v0.30.0
+[rig-bench]   Downloaded zerocopy v0.8.66
+[rig-bench]   Downloaded hashbrown v0.14.5
+[rig-bench]   Downloaded regex v1.13.2
+[rig-bench]   Downloaded h2 v0.4.21
+[rig-bench]   Downloaded hashbrown v0.17.2
+[rig-bench]   Downloaded rkyv v0.8.18
+[rig-bench]   Downloaded syn v1.0.109
+[rig-bench]   Downloaded lz4-sys v1.11.1+lz4-1.10.0
+[rig-bench]   Downloaded rayon v1.12.0
+[rig-bench]   Downloaded datafusion-sql v53.1.0
+[rig-bench]   Downloaded datafusion-physical-expr v53.1.0
+[rig-bench]   Downloaded lance-encoding v7.0.0
+[rig-bench]   Downloaded zlib-rs v0.6.10
+[rig-bench]   Downloaded chrono-tz v0.10.4
+[rig-bench]   Downloaded icu_normalizer v2.4.0
+[rig-bench]   Downloaded brotli v9.1.5
+[rig-bench]   Downloaded csv v1.4.0
+[rig-bench]   Downloaded datafusion-optimizer v53.1.0
+[rig-bench]   Downloaded lance-index v7.0.0
+[rig-bench]   Downloaded syn v2.0.119
+[rig-bench]   Downloaded syn v3.0.10
+[rig-bench]   Downloaded regex-syntax v0.8.12
+[rig-bench]   Downloaded rustls v0.23.49
+[rig-bench]   Downloaded rig-core v0.47.2
+[rig-bench]   Downloaded rustix v1.1.6
+[rig-bench]   Downloaded rust-stemmers v1.2.0
+[rig-bench]   Downloaded fearless_simd v1.3.0
+[rig-bench]   Downloaded sqlparser v0.61.0
+[rig-bench]   Downloaded jiff v0.2.46
+[rig-bench]   Downloaded jiff v1.1.1
+[rig-bench]   Downloaded encoding_rs v0.8.44
+[rig-bench]   Downloaded petgraph v0.8.3
+[rig-bench]   Downloaded libc v0.2.191
+[rig-bench]   Downloaded jsonb v0.5.6
+[rig-bench]   Downloaded regex-automata v0.4.19
+[rig-bench]   Downloaded datafusion-physical-plan v53.1.0
+[rig-bench]   Downloaded zstd-sys v2.2.0+zstd.1.6.0
+[rig-bench]   Downloaded tokio v1.54.2
+[rig-bench]   Downloaded lance v7.0.0
+[rig-bench]   Downloaded ring v0.17.14
+[rig-bench]   Downloaded fst v0.4.7
+[rig-bench]   Downloaded linux-raw-sys v0.12.1
+[rig-bench]   Downloaded jieba-rs v0.9.0
+[rig-bench]   Downloaded random_word v0.5.3
+[rig-bench]   Downloaded rig-lancedb v0.47.2
+[rig-bench]   Downloaded qdrant-client v1.20.0
+[rig-bench]   Downloaded rig-qdrant v0.47.2
+[rig-bench]   Downloaded rig-ultrafine v0.4.1
+[rig-bench]   Downloaded ultrafine-vec v0.4.1
+[rig-bench]    Compiling proc-macro2 v1.0.107
+[rig-bench]    Compiling quote v1.0.47
+[rig-bench]    Compiling unicode-ident v1.0.27
+[rig-bench]    Compiling libc v0.2.191
+[rig-bench]    Compiling cfg-if v1.0.5
+[rig-bench]    Compiling serde_core v1.0.230
+[rig-bench]    Compiling memchr v2.8.4
+[rig-bench]    Compiling syn v3.0.10
+[rig-bench]    Compiling syn v2.0.119
+[rig-bench]    Compiling itoa v1.0.19
+[rig-bench]    Compiling bytes v1.12.2
+[rig-bench]    Compiling autocfg v1.5.2
+[rig-bench]    Compiling hashbrown v0.17.2
+[rig-bench]    Compiling pin-project-lite v0.2.19
+[rig-bench]    Compiling libm v0.2.16
+[rig-bench]    Compiling jobserver v0.1.36
+[rig-bench]    Compiling find-msvc-tools v0.1.18
+[rig-bench]    Compiling shlex v2.0.1
+[rig-bench]    Compiling serde v1.0.230
+[rig-bench]    Compiling cc v1.14.0
+[rig-bench]    Compiling smallvec v1.16.6
+[rig-bench]    Compiling num-traits v0.2.19
+[rig-bench]    Compiling futures-core v0.3.34
+[rig-bench]    Compiling once_cell v1.21.4
+[rig-bench]    Compiling zmij v1.0.23
+[rig-bench]    Compiling scopeguard v1.2.0
+[rig-bench]    Compiling serde_derive v1.0.230
+[rig-bench]    Compiling serde_json v1.0.157
+[rig-bench]    Compiling futures-sink v0.3.34
+[rig-bench]    Compiling version_check v0.9.5
+[rig-bench]    Compiling equivalent v1.0.3
+[rig-bench]    Compiling zerocopy v0.8.66
+[rig-bench]    Compiling parking_lot_core v0.9.12
+[rig-bench]    Compiling zerocopy-derive v0.8.66
+[rig-bench]    Compiling synstructure v0.14.0
+[rig-bench]    Compiling getrandom v0.3.4
+[rig-bench]    Compiling slab v0.4.12
+[rig-bench]    Compiling futures-channel v0.3.34
+[rig-bench]    Compiling lock_api v0.4.14
+[rig-bench]    Compiling zerofrom-derive v0.1.8
+[rig-bench]    Compiling indexmap v2.15.0
+[rig-bench]    Compiling futures-macro v0.3.34
+[rig-bench]    Compiling futures-io v0.3.34
+[rig-bench]    Compiling bitflags v2.13.2
+[rig-bench]    Compiling futures-task v0.3.34
+[rig-bench]    Compiling futures-util v0.3.34
+[rig-bench]    Compiling zerofrom v0.1.8
+[rig-bench]    Compiling parking_lot v0.12.5
+[rig-bench]    Compiling yoke-derive v0.8.4
+[rig-bench]    Compiling errno v0.3.15
+[rig-bench]    Compiling stable_deref_trait v1.2.1
+[rig-bench]    Compiling signal-hook-registry v1.4.9
+[rig-bench]    Compiling yoke v0.8.4
+[rig-bench]    Compiling tokio-macros v2.7.2
+[rig-bench]    Compiling mio v1.2.6
+[rig-bench]    Compiling socket2 v0.6.7
+[rig-bench]    Compiling siphasher v1.0.5
+[rig-bench]    Compiling zerovec-derive v0.11.7
+[rig-bench]    Compiling num-integer v0.1.47
+[rig-bench]    Compiling tokio v1.54.2
+[rig-bench]    Compiling displaydoc v0.2.7
+[rig-bench]    Compiling http v1.6.0
+[rig-bench]    Compiling zerovec v0.11.9
+[rig-bench]    Compiling percent-encoding v2.3.2
+[rig-bench]    Compiling[datasets] Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+[datasets] [fetch] Qdrant/arxiv-abstracts-instructorxl-embeddings: 46 parquet shards (target 1,000,000 x 768d)
+[datasets]   shard 1: data/part-00-arxiv-abstracts-instructorxl.parquet ...
+[datasets]   shard 2: data/part-01-arxiv-abstracts-instructorxl.parquet ...
+[datasets]   shard 3: data/part-02-arxiv-abstracts-instructorxl.parquet ...
+[datasets]   shard 4: data/part-03-arxiv-abstracts-instructorxl.parquet ...
+[datasets]   shard 5: data/part-04-arxiv-abstracts-instructorxl.parquet ...
+[datasets]   shard 6: data/part-05-arxiv-abstracts-instructorxl.parquet ...
+[datasets]   shard 7: data/part-06-arxiv-abstracts-instructorxl.parquet ...
+[datasets]   shard 8: data/part-07-arxiv-abstracts-instructorxl.parquet ...
+[datasets]   shard 9: data/part-08-arxiv-abstracts-instructorxl.parquet ...
+[datasets]   shard 10: data/part-09-arxiv-abstracts-instructorxl.parquet ...
+[datasets]   shard 11: data/part-10-arxiv-abstracts-instructorxl.parquet ...
+[datasets]   shard 12: data/part-11-arxiv-abstracts-instructorxl.parquet ...
+[datasets]   shard 13: data/part-12-arxiv-abstracts-instructorxl.parquet ...
+[datasets]   shard 14: data/part-13-arxiv-abstracts-instructorxl.parquet ...
+[datasets]   shard 15: data/part-14-arxiv-abstracts-instructorxl.parquet ...
+[datasets]   shard 16: data/part-15-arxiv-abstracts-instructorxl.parquet ...
+[datasets]   shard 17: data/part-16-arxiv-abstracts-instructorxl.parquet ...
+[datasets]   shard 18: data/part-17-arxiv-abstracts-instructorxl.parquet ...
+[datasets]   shard 19: data/part-18-arxiv-abstracts-instructorxl.parquet ...
+[datasets]   shard 20: data/part-19-arxiv-abstracts-instructorxl.parquet ...
+[datasets]   held-out query shard: data/part-45-arxiv-abstracts-instructorxl.parquet ...
+[datasets] [saved] /home/mika/ultrafine/bench/cache/arxiv768_1m.npz (3075.1 MB)
+[datasets] [saved] /home/mika/ultrafine/bench/cache/arxiv_50k_docs.npz (154.2 MB) + /home/mika/ultrafine/bench/cache/arxiv_50k_meta.json
+[datasets] Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+[datasets] [fetch] Qdrant/arxiv-abstracts-instructorxl-embeddings: 46 parquet shards
+[datasets]   downloading corpus shard data/part-00-arxiv-abstracts-instructorxl.parquet ...
+[datasets]     schema cols=['id', 'abstract', 'DOI', 'vector'], rows=50000
+[datasets]   downloading corpus shard data/part-01-arxiv-abstracts-instructorxl.parquet ...
+[datasets]     schema cols=['id', 'abstract', 'DOI', 'vector'], rows=50000
+[datasets]   downloading held-out query shard data/part-45-arxiv-abstracts-instructorxl.parquet ...
+[datasets] [saved] /home/mika/ultrafine/bench/cache/arxiv768_100k.npz (307.5 MB)
+[datasets] [fetch] Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M: 26 parquet shards
+[datasets]   downloading corpus shard data/train-00000-of-00026.parquet ...
+[datasets]     schema cols=['_id', 'title', 'text', 'text-embedding-3-large-1536-embedding'], rows=38462
+[datasets]   downloading corpus shard data/train-00001-of-00026.parquet ...
+[datasets]     schema cols=['_id', 'title', 'text', 'text-embedding-3-large-1536-embedding'], rows=38462
+[datasets]   downloading corpus shard data/train-00002-of-00026.parquet ...
+[datasets]     schema cols=['_id', 'title', 'text', 'text-embedding-3-large-1536-embedding'], rows=38462
+[datasets]   downloading held-out query shard data/train-00025-of-00026.parquet ...
+[datasets] [saved] /home/mika/ultrafine/bench/cache/dbpedia1536_100k.npz (615.0 MB)
+== 14:03:56 setup: datasets done
+ num-bigint v0.4.8
+[rig-bench]    Compiling ahash v0.8.17
+[rig-bench]    Compiling tracing-attributes v0.1.32
+[rig-bench]    Compiling tracing-core v0.1.37
+[rig-bench]    Compiling iana-time-zone v0.1.65
+[rig-bench]    Compiling cpufeatures v0.3.2
+[rig-bench]    Compiling chrono v0.4.46
+[rig-bench]    Compiling tracing v0.1.45
+[rig-bench]    Compiling tinystr v0.8.5
+[rig-bench]    Compiling phf_shared v0.12.1
+[rig-bench]    Compiling half v2.7.1
+[rig-bench]    Compiling rand_core v0.10.1
+[rig-bench]    Compiling writeable v0.6.4
+[rig-bench]    Compiling getrandom v0.4.4
+[rig-bench]    Compiling utf_types v1.0.0
+[rig-bench]    Compiling chrono-tz v0.10.4
+[rig-bench]    Compiling litemap v0.8.3
+[rig-bench]    Compiling icu_locale_core v2.4.0
+[rig-bench]    Compiling utf8_iter v1.1.0
+[rig-bench]    Compiling arrow-buffer v58.4.2
+[rig-bench]    Compiling phf v0.12.1
+[rig-bench]    Compiling potential_utf v0.1.6
+[rig-bench]    Compiling zerotrie v0.2.5
+[rig-bench]    Compiling arrow-schema v58.4.2
+[rig-bench]    Compiling num-complex v0.4.6
+[rig-bench]    Compiling icu_normalizer_data v2.4.0
+[rig-bench]    Compiling log v0.4.35
+[rig-bench]    Compiling icu_properties_data v2.4.0
+[rig-bench]    Compiling arrow-data v58.4.2
+[rig-bench]    Compiling icu_provider v2.4.0
+[rig-bench]    Compiling icu_collections v2.4.0
+[rig-bench]    Compiling icu_properties v2.4.0
+[rig-bench]    Compiling icu_normalizer v2.4.0
+[rig-bench]    Compiling arrow-array v58.4.2
+[rig-bench]    Compiling ryu v1.0.23
+[rig-bench]    Compiling simdutf8 v0.1.5
+[rig-bench]    Compiling idna_adapter v1.2.2
+[rig-bench]    Compiling form_urlencoded v1.2.3
+[rig-bench]    Compiling thiserror v2.0.21
+[rig-bench]    Compiling idna v1.1.0
+[rig-bench]    Compiling thiserror-impl v2.0.21
+[rig-bench]    Compiling base64 v0.22.1
+[rig-bench]    Compiling pkg-config v0.3.34
+[rig-bench]    Compiling url v2.5.9
+[rig-bench]    Compiling zstd-sys v2.2.0+zstd.1.6.0
+[rig-bench]    Compiling aho-corasick v1.1.5
+[rig-bench]    Compiling rustix v1.1.6
+[rig-bench]    Compiling arrow-select v58.4.2
+[rig-bench]    Compiling regex-syntax v0.8.12
+[rig-bench]    Compiling lexical-util v1.0.7
+[rig-bench]    Compiling regex-automata v0.4.19
+[rig-bench]    Compiling chacha20 v0.10.2
+[rig-bench]    Compiling semver v1.0.28
+[rig-bench]    Compiling rustversion v1.0.23
+[rig-bench]    Compiling crossbeam-utils v0.8.23
+[rig-bench]    Compiling rustc_version v0.4.1
+[rig-bench]    Compiling rand v0.10.5
+[rig-bench]    Compiling regex v1.13.2
+[rig-bench]    Compiling zstd-safe v7.4.2
+[rig-bench]    Compiling unicode-segmentation v1.14.0
+[rig-bench]    Compiling flatbuffers v25.12.19
+[rig-bench]    Compiling lexical-write-integer v1.0.6
+[rig-bench]    Compiling lexical-parse-integer v1.0.6
+[rig-bench]    Compiling arrow-ord v58.4.2
+[rig-bench]    Compiling csv-core v0.1.13
+[rig-bench]    Compiling csv v1.4.0
+[rig-bench]    Compiling lexical-parse-float v1.0.6
+[rig-bench]    Compiling lexical-write-float v1.0.6
+[rig-bench]    Compiling twox-hash v2.1.5
+[rig-bench]    Compiling unicode-width v0.2.3
+[rig-bench]    Compiling either v1.19.0
+[rig-bench]    Compiling comfy-table v7.2.2
+[rig-bench]    Compiling lz4_flex v0.13.2
+[rig-bench]    Compiling lexical-core v1.0.6
+[rig-bench]    Compiling atoi v2.0.0
+[rig-bench]    Compiling async-trait v0.1.92
+[rig-bench]    Compiling arrow-cast v58.4.2
+[rig-bench]    Compiling typenum v1.20.1
+[rig-bench]    Compiling paste v1.0.15
+[rig-bench]    Compiling arrow-json v58.4.2
+[rig-bench]    Compiling zstd v0.13.6
+[rig-bench]    Compiling arrow-ipc v58.4.2
+[rig-bench]    Compiling arrow-csv v58.4.2
+[rig-bench]    Compiling arrow-string v58.4.2
+[rig-bench]    Compiling arrow-row v58.4.2
+[rig-bench]    Compiling arrow-arith v58.4.2
+[rig-bench]    Compiling subtle v2.6.1
+[rig-bench]    Compiling same-file v1.0.6
+[rig-bench]    Compiling walkdir v2.5.1
+[rig-bench]    Compiling arrow v58.4.2
+[rig-bench]    Compiling itertools v0.14.0
+[rig-bench]    Compiling sqlparser_derive v0.5.0
+[rig-bench]    Compiling humantime v2.4.0
+[rig-bench]    Compiling anyhow v1.0.105
+[rig-bench]    Compiling allocator-api2 v0.2.22
+[rig-bench]    Compiling foldhash v0.2.0
+[rig-bench]    Compiling hashbrown v0.16.1
+[rig-bench]    Compiling object_store v0.13.2
+[rig-bench]    Compiling sqlparser v0.61.0
+[rig-bench]    Compiling futures-executor v0.3.34
+[rig-bench]    Compiling rand_core v0.9.5
+[rig-bench]    Compiling futures v0.3.34
+[rig-bench]    Compiling ppv-lite86 v0.2.21
+[rig-bench]    Compiling generic-array v0.14.7
+[rig-bench]    Compiling heck v0.5.0
+[rig-bench]    Compiling rand_chacha v0.9.0
+[rig-bench]    Compiling rand v0.9.5
+[rig-bench]    Compiling fastrand v2.5.0
+[rig-bench]    Compiling datafusion-doc v53.1.0
+[rig-bench]    Compiling sha1_smol v1.0.1
+[rig-bench]    Compiling uuid v1.29.3
+[rig-bench]    Compiling itertools v0.15.0
+[rig-bench]    Compiling constant_time_eq v0.6.2
+[rig-bench]    Compiling foldhash v0.1.5
+[rig-bench]    Compiling hashbrown v0.15.5
+[rig-bench]    Compiling prost-derive v0.14.6
+[rig-bench]    Compiling crypto-common v0.1.7
+[rig-bench]    Compiling block-buffer v0.10.4
+[rig-bench]    Compiling blake3 v1.8.9
+[rig-bench]    Compiling linux-raw-sys v0.12.1
+[rig-bench]    Compiling datafusion-common v53.1.0
+[rig-bench]    Compiling fixedbitset v0.5.9
+[rig-bench]    Compiling petgraph v0.8.3
+[rig-bench]    Compiling datafusion-expr-common v53.1.0
+[rig-bench]    Compiling datafusion-physical-expr-common v53.1.0
+[rig-bench]    Compiling datafusion-functions-aggregate-common v53.1.0
+[rig-bench]    Compiling datafusion-functions-window-common v53.1.0
+[rig-bench]    Compiling digest v0.10.7
+[rig-bench]    Compiling hashbrown v0.14.5
+[rig-bench]    Compiling datafusion-expr v53.1.0
+[rig-bench]    Compiling arrayvec v0.7.9
+[rig-bench]    Compiling datafusion-macros v53.1.0
+[rig-bench]    Compiling datafusion-physical-expr v53.1.0
+[rig-bench]    Compiling dashmap v6.2.1
+[rig-bench]    Compiling tempfile v3.27.0
+[rig-bench]    Compiling datafusion-execution v53.1.0
+[rig-bench]    Compiling tokio-util v0.7.20
+[rig-bench]    Compiling cpufeatures v0.2.17
+[rig-bench]    Compiling hex v0.4.3
+[rig-bench]    Compiling sha2 v0.10.9
+[rig-bench]    Compiling md-5 v0.10.6
+[rig-bench]    Compiling blake2 v0.10.6
+[rig-bench]    Compiling datafusion-functions v53.1.0
+[rig-bench]    Compiling strsim v0.11.1
+[rig-bench]    Compiling ident_case v1.0.1
+[rig-bench]    Compiling crc32fast v1.5.6
+[rig-bench]    Compiling prettyplease v0.3.0
+[rig-bench]    Compiling prost v0.14.6
+[rig-bench]    Compiling http-body v1.1.0
+[rig-bench]    Compiling byteorder v1.5.1
+[rig-bench]    Compiling prost-types v0.14.6
+[rig-bench]    Compiling ring v0.17.14
+[rig-bench]    Compiling sync_wrapper v1.0.3
+[rig-bench]    Compiling multimap v0.10.1
+[rig-bench]    Compiling simd-adler32 v0.3.10
+[rig-bench]    Compiling crossbeam-epoch v0.9.21
+[rig-bench]    Compiling tower-service v0.3.3
+[rig-bench]    Compiling glob v0.3.4
+[rig-bench]    Compiling prost-build v0.14.6
+[rig-bench]    Compiling httpdate v1.0.4
+[rig-bench]    Compiling mime v0.3.18
+[rig-bench]    Compiling adler2 v2.0.1
+[rig-bench]    Compiling httparse v1.10.1
+[rig-bench]    Compiling zeroize v1.9.2
+[rig-bench]    Compiling rustls-pki-types v1.16.0
+[rig-bench]    Compiling miniz_oxide v0.9.1
+[rig-bench]    Compiling getrandom v0.2.17
+[rig-bench]    Compiling atomic-waker v1.1.2
+[rig-bench]    Compiling try-lock v0.2.5
+[rig-bench]    Compiling base64 v0.23.1
+[rig-bench]    Compiling fnv v1.0.7
+[rig-bench]    Compiling untrusted v0.9.0
+[rig-bench]    Compiling h2 v0.4.21
+[rig-bench]    Compiling want v0.3.2
+[rig-bench]    Compiling flate2 v1.1.11
+[rig-bench]    Compiling tokio-stream v0.1.19
+[rig-bench]    Compiling ordered-float v5.5.1
+[rig-bench]    Compiling tower-layer v0.3.3
+[rig-bench]    Compiling rustls v0.23.49
+[rig-bench]    Compiling hyper v1.13.1
+[rig-bench]    Compiling rustls-webpki v0.103.17
+[rig-bench]    Compiling http-body-util v0.1.5
+[rig-bench]    Compiling datafusion-common-runtime v53.1.0
+[rig-bench]    Compiling pin-project-internal v1.2.0
+[rig-bench]    Compiling num_cpus v1.17.0
+[rig-bench]    Compiling parking v2.2.1
+[rig-bench]    Compiling ipnet v2.12.3
+[rig-bench]    Compiling event-listener v5.4.2
+[rig-bench]    Compiling hyper-util v0.1.22
+[rig-bench]    Compiling pin-project v1.2.0
+[rig-bench]    Compiling datafusion-physical-plan v53.1.0
+[rig-bench]    Compiling tower v0.5.3
+[rig-bench]    Compiling encoding_rs v0.8.44
+[rig-bench]    Compiling crossbeam-channel v0.5.17
+[rig-bench]    Compiling bigdecimal v0.4.11
+[rig-bench]    Compiling syn v1.0.109
+[rig-bench]    Compiling bytemuck v1.25.2
+[rig-bench]    Compiling unicase v2.10.0
+[rig-bench]    Compiling openssl-probe v0.2.2
+[rig-bench]    Compiling jiff-core v0.1.8
+[rig-bench]    Compiling jiff v0.2.46
+[rig-bench]    Compiling rustls-native-certs v0.8.5
+[rig-bench]    Compiling mime_guess v2.0.5
+[rig-bench]    Compiling datafusion-session v53.1.0
+[rig-bench]    Compiling tokio-rustls v0.26.6
+[rig-bench]    Compiling event-listener-strategy v0.5.4
+[rig-bench]    Compiling datafusion-physical-expr-adapter v53.1.0
+[rig-bench]    Compiling datafusion-functions-aggregate v53.1.0
+[rig-bench]    Compiling nom v8.0.0
+[rig-bench]    Compiling ethnum v1.5.3
+[rig-bench]    Compiling portable-atomic v1.15.0
+[rig-bench]    Compiling fast-float2 v0.2.4
+[rig-bench]    Compiling multiversion_no_op v1.0.0
+[rig-bench]    Compiling core_detect v1.0.0
+[rig-bench]    Compiling jsonb v0.5.6
+[rig-bench]    Compiling darling_core v0.20.11
+[rig-bench]    Compiling datafusion-functions-nested v53.1.0
+[rig-bench]    Compiling datafusion-datasource v53.1.0
+[rig-bench]    Compiling deepsize_derive v0.1.2
+[rig-bench]    Compiling datafusion-sql v53.1.0
+[rig-bench]    Compiling lance-arrow v7.0.0
+[rig-bench]    Compiling darling_macro v0.20.11
+[rig-bench]    Compiling async-lock v3.5.0
+[rig-bench]    Compiling darling_core v0.24.1
+[rig-bench]    Compiling snafu-derive v0.9.2
+[rig-bench]    Compiling tagptr v0.2.0
+[rig-bench]    Compiling compression-core v0.4.34
+[rig-bench]    Compiling snafu v0.9.2
+[rig-bench]    Compiling compression-codecs v0.4.49
+[rig-bench]    Compiling moka v0.12.16
+[rig-bench]    Compiling darling_macro v0.24.1
+[rig-bench]    Compiling darling v0.20.11
+[rig-bench]    Compiling deepsize v0.2.0
+[rig-bench]    Compiling roaring v0.11.5
+[rig-bench]    Compiling itertools v0.13.0
+[rig-bench]    Compiling ptr_meta_derive v0.3.2
+[rig-bench]    Compiling ptr_meta v0.3.2
+[rig-bench]    Compiling lance-core v7.0.0
+[rig-bench]    Compiling derive_builder_core v0.20.2
+[rig-bench]    Compiling darling v0.24.1
+[rig-bench]    Compiling async-compression v0.4.54
+[rig-bench]    Compiling tower-http v0.6.11
+[rig-bench]    Compiling serde_with_macros v3.25.0
+[rig-bench]    Compiling derive_builder_macro v0.20.2
+[rig-bench]    Compiling rancor v0.1.3
+[rig-bench]    Compiling hyper-rustls v0.27.11
+[rig-bench]    Compiling serde_urlencoded v0.7.1
+[rig-bench]    Compiling lz4-sys v1.11.1+lz4-1.10.0
+[rig-bench]    Compiling bytecheck_derive v0.8.3
+[rig-bench]    Compiling crossbeam-deque v0.8.8
+[rig-bench]    Compiling alloc-no-stdlib v3.0.0
+[rig-bench]    Compiling alloc-stdlib v0.3.0
+[rig-bench]    Compiling phf_shared v0.13.1
+[rig-bench]    Compiling bytecheck v0.8.3
+[rig-bench]    Compiling reqwest v0.12.28
+[rig-bench]    Compiling derive_builder v0.20.2
+[rig-bench]    Compiling serde_with v3.25.0
+[rig-bench]    Compiling serde_repr v0.1.21
+[rig-bench]    Compiling munge_macro v0.4.7
+[rig-bench]    Compiling memmap2 v0.9.12
+[rig-bench]    Compiling io-uring v0.7.17
+[rig-bench]    Compiling rayon-core v1.13.0
+[rig-bench]    Compiling munge v0.4.7
+[rig-bench]    Compiling lance-namespace-reqwest-client v0.7.7
+[rig-bench]    Compiling rend v0.5.4
+[rig-bench]    Compiling phf_generator v0.13.1
+[rig-bench]    Compiling brotli-decompressor v6.4.2
+[rig-bench]    Compiling datafusion-catalog v53.1.0
+[rig-bench]    Compiling lance-encoding v7.0.0
+[rig-bench]    Compiling strum_macros v0.26.4
+[rig-bench]    Compiling strum_macros v0.28.0
+[rig-bench]    Compiling rkyv_derive v0.8.18
+[rig-bench]    Compiling arrayref v0.3.9
+[rig-bench]    Compiling seq-macro v0.3.6
+[rig-bench]    Compiling std_prelude v0.2.12
+[rig-bench]    Compiling stfu8 v0.2.7
+[rig-bench]    Compiling rkyv v0.8.18
+[rig-bench]    Compiling path_abs v0.5.1
+[rig-bench]    Compiling lance-bitpacking v7.0.0
+[rig-bench]    Compiling strum v0.28.0
+[rig-bench]    Compiling strum v0.26.3
+[rig-bench]    Compiling brotli v9.1.5
+[rig-bench]    Compiling phf_codegen v0.13.1
+[rig-bench]    Compiling lz4 v1.28.1
+[rig-bench]    Compiling lance-namespace v7.0.0
+[rig-bench]    Compiling datafusion-pruning v53.1.0
+[rig-bench]    Compiling encoding_rs_io v0.1.8
+[rig-bench]    Compiling lance-file v7.0.0
+[rig-bench]    Compiling fsst v7.0.0
+[rig-bench]    Compiling hybrid-array v0.4.16
+[rig-bench]    Compiling hyperloglogplus v0.4.1
+[rig-bench]    Compiling async-recursion v1.2.0
+[rig-bench]    Compiling matrixmultiply v0.3.11
+[rig-bench]    Compiling bitflags v1.3.2
+[rig-bench]    Compiling unsafe-libyaml v0.2.11
+[rig-bench]    Compiling xxhash-rust v0.8.21
+[rig-bench]    Compiling tinyvec v1.13.3
+[rig-bench]    Compiling crunchy v0.2.4
+[rig-bench]    Compiling radium v0.7.0
+[rig-bench]    Compiling daachorse v2.1.1
+[rig-bench]    Compiling winnow v1.0.5
+[rig-bench]    Compiling lindera-dictionary v3.0.7
+[rig-bench]    Compiling datafusion-functions-table v53.1.0
+[rig-bench]    Compiling datafusion-catalog-listing v53.1.0
+[rig-bench]    Compiling toml_parser v1.1.7+spec-1.1.0
+[rig-bench]    Compiling unicode-normalization v0.1.26
+[rig-bench]    Compiling serde_yaml_ng v0.10.0
+[rig-bench]    Compiling kanaria v0.2.0
+[rig-bench]    Compiling lance-io v7.0.0
+[rig-bench]    Compiling phf v0.13.1
+[rig-bench]    Compiling datafusion-physical-optimizer v53.1.0
+[rig-bench]    Compiling rayon v1.12.0
+[rig-bench]    Compiling jieba-macros v0.9.0
+[rig-bench]    Compiling random_word v0.5.3
+[rig-bench]    Compiling datafusion-datasource-csv v53.1.0
+[rig-bench]    Compiling datafusion-datasource-arrow v53.1.0
+[rig-bench]    Compiling datafusion-datasource-json v53.1.0
+[rig-bench]    Compiling thread-tree v0.3.3
+[rig-bench]    Compiling lance-datafusion v7.0.0
+[rig-bench]    Compiling lance-table v7.0.0
+[rig-bench]    Compiling datafusion-optimizer v53.1.0
+[rig-bench]    Compiling datafusion-functions-window v53.1.0
+[rig-bench]    Compiling rand_distr v0.5.1
+[rig-bench]    Compiling rand_xoshiro v0.7.0
+[rig-bench]    Compiling lance-linalg v7.0.0
+[rig-bench]    Compiling cedarwood v0.4.6
+[rig-bench]    Compiling unicode-blocks v0.1.11
+[rig-bench]    Compiling toml_datetime v1.1.3+spec-1.1.0
+[rig-bench]    Compiling tap v1.0.1
+[rig-bench]    Compiling rustc-hash v2.1.5
+[rig-bench]    Compiling option-ext v0.2.0
+[rig-bench]    Compiling ref-cast v1.0.27
+[rig-bench]    Compiling rawpointer v0.2.1
+[rig-bench]    Compiling fst v0.4.7
+[rig-bench]    Compiling dirs-sys v0.5.0
+[rig-bench]    Compiling jieba-rs v0.9.0
+[rig-bench]    Compiling wyz v0.5.1
+[rig-bench]    Compiling toml_edit v0.25.21+spec-1.1.0
+[rig-bench]    Compiling lindera v3.0.7
+[rig-bench]    Compiling lance-datagen v7.0.0
+[rig-bench]    Compiling datafusion v53.1.0
+[rig-bench]    Compiling crypto-common v0.2.2
+[rig-bench]    Compiling block-buffer v0.12.2
+[rig-bench]    Compiling lance-index v7.0.0
+[rig-bench]    Compiling concurrent-queue v2.5.0
+[rig-bench]    Compiling rust-stemmers v1.2.0
+[rig-bench]    Compiling ref-cast-impl v1.0.27
+[rig-bench]    Compiling serde_derive_internals v0.30.0
+[rig-bench]    Compiling const-oid v0.10.3
+[rig-bench]    Compiling rangemap v1.9.0
+[rig-bench]    Compiling utf8-ranges v1.0.5
+[rig-bench]    Compiling funty v2.0.0
+[rig-bench]    Compiling bitvec v1.1.1
+[rig-bench]    Compiling digest v0.11.3
+[rig-bench]    Compiling convert_case v0.11.0
+[rig-bench]    Compiling schemars_derive v1.2.3
+[rig-bench]    Compiling lance-tokenizer v7.0.0
+[rig-bench]    Compiling async-channel v2.5.0
+[rig-bench]    Compiling bitpacking v0.9.3
+[rig-bench]    Compiling proc-macro-crate v3.5.0
+[rig-bench]    Compiling ndarray v0.16.1
+[rig-bench]    Compiling dirs v6.0.0
+[rig-bench]    Compiling axum-core v0.5.6
+[rig-bench]    Compiling lance v7.0.0
+[rig-bench]    Compiling arc-swap v1.9.5
+[rig-bench]    Compiling crossbeam-queue v0.3.14
+[rig-bench]    Compiling async-stream-impl v0.3.6
+[rig-bench]    Compiling dyn-clone v1.0.20
+[rig-bench]    Compiling matchit v0.8.4
+[rig-bench]    Compiling futures-timer v3.0.4
+[rig-bench]    Compiling rig-http v0.47.2
+[rig-bench]    Compiling axum v0.8.9
+[rig-bench]    Compiling schemars v1.2.3
+[rig-bench]    Compiling async-stream v0.3.6
+[rig-bench]    Compiling rig-derive v0.47.2
+[rig-bench]    Compiling sha2 v0.11.3
+[rig-bench]    Compiling hyper-timeout v0.5.2
+[rig-bench]    Compiling crossbeam-skiplist v0.1.3
+[rig-bench]    Compiling serde_path_to_error v0.1.20
+[rig-bench]    Compiling web-time v1.1.0
+[rig-bench]    Compiling permutation v0.4.1
+[rig-bench]    Compiling async_cell v0.2.3
+[rig-bench]    Compiling rig-core v0.47.2
+[rig-bench]    Compiling tonic v0.14.11
+[rig-bench]    Compiling snafu-derive v0.8.9
+[rig-bench]    Compiling fearless_simd_macros v0.1.0
+[rig-bench]    Compiling fearless_simd v1.3.0
+[rig-bench]    Compiling roaring v0.12.0
+[rig-bench]    Compiling snafu v0.8.9
+[rig-bench]    Compiling tonic-prost v0.14.11
+[rig-bench]    Compiling lance-testing v7.0.0
+[rig-bench]    Compiling lazy_static v1.5.1
+[rig-bench]    Compiling bumpalo v3.20.4
+[rig-bench]    Compiling zip v2.6.1
+[rig-bench]    Compiling zopfli v0.8.4
+[rig-bench]    Compiling qdrant-client v1.20.0
+[rig-bench]    Compiling lance-namespace-impls v7.0.0
+[rig-bench]    Compiling ultrafine-vec v0.4.1
+[rig-bench]    Compiling lancedb v0.30.0
+[rig-bench]    Compiling rig-lancedb v0.47.2
+[rig-bench]    Compiling rig-ultrafine v0.4.1
+[rig-bench]    Compiling rig-qdrant v0.47.2
+[rig-bench]    Compiling ultrafine-rig-bench v0.4.0 (/home/mika/ultrafine/bench/rig-bench)
+[rig-bench]     Finished `release` profile [optimized] target(s) in 10m 21s
+== 14:12:56 setup: rig-bench done
+== 14:12:56 setup: done
+== 14:12:56 setup: Qdrant
+qdrant 1.20.3
+== 14:12:58 setup: Postgres
+Reading package lists...
+Building dependency tree...
+Reading state information...
+build-essential is already the newest version (12.10ubuntu1).
+zlib1g-dev is already the newest version (1:1.3.dfsg-3.1ubuntu2.3).
+zlib1g-dev set to manually installed.
+libicu-dev is already the newest version (74.2-1ubuntu3.3).
+libicu-dev set to manually installed.
+curl is already the newest version (8.5.0-2ubuntu10.17).
+curl set to manually installed.
+The following additional packages will be installed:
+  libfl-dev libfl2 m4
+Suggested packages:
+  bison-doc flex-doc readline-doc m4-doc
+The following NEW packages will be installed:
+  bison flex libfl-dev libfl2 libreadline-dev m4
+0 upgraded, 6 newly installed, 0 to remove and 1 not upgraded.
+Need to get 1477 kB of archives.
+After this operation, 5036 kB of additional disk space will be used.
+Get:1 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 m4 amd64 1.4.19-4build1 [244 kB]
+Get:2 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 flex amd64 2.6.4-8.2build1 [301 kB]
+Get:3 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble-updates/main amd64 bison amd64 2:3.8.2+dfsg-1ubuntu0.24.04.1 [749 kB]
+Get:4 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 libfl2 amd64 2.6.4-8.2build1 [9768 B]
+Get:5 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 libfl-dev amd64 2.6.4-8.2build1 [6250 B]
+Get:6 http://europe-west4.gce.archive.ubuntu.com/ubuntu noble/main amd64 libreadline-dev amd64 8.2-4build1 [167 kB]
+debconf: unable to initialize frontend: Dialog
+debconf: (Dialog frontend will not work on a dumb terminal, an emacs shell buffer, or without a controlling terminal.)
+debconf: falling back to frontend: Readline
+debconf: unable to initialize frontend: Readline
+debconf: (This frontend requires a controlling tty.)
+debconf: falling back to frontend: Teletype
+dpkg-preconfigure: unable to re-open stdin: 
+Fetched 1477 kB in 0s (5094 kB/s)
+Selecting previously unselected package m4.
+(Reading database ... (Reading database ... 5%(Reading database ... 10%(Reading database ... 15%(Reading database ... 20%(Reading database ... 25%(Reading database ... 30%(Reading database ... 35%(Reading database ... 40%(Reading database ... 45%(Reading database ... 50%(Reading database ... 55%(Reading database ... 60%(Reading database ... 65%(Reading database ... 70%(Reading database ... 75%(Reading database ... 80%(Reading database ... 85%(Reading database ... 90%(Reading database ... 95%(Reading database ... 100%(Reading database ... 95244 files and directories currently installed.)
+Preparing to unpack .../0-m4_1.4.19-4build1_amd64.deb ...
+Unpacking m4 (1.4.19-4build1) ...
+Selecting previously unselected package flex.
+Preparing to unpack .../1-flex_2.6.4-8.2build1_amd64.deb ...
+Unpacking flex (2.6.4-8.2build1) ...
+Selecting previously unselected package bison.
+Preparing to unpack .../2-bison_2%3a3.8.2+dfsg-1ubuntu0.24.04.1_amd64.deb ...
+Unpacking bison (2:3.8.2+dfsg-1ubuntu0.24.04.1) ...
+Selecting previously unselected package libfl2:amd64.
+Preparing to unpack .../3-libfl2_2.6.4-8.2build1_amd64.deb ...
+Unpacking libfl2:amd64 (2.6.4-8.2build1) ...
+Selecting previously unselected package libfl-dev:amd64.
+Preparing to unpack .../4-libfl-dev_2.6.4-8.2build1_amd64.deb ...
+Unpacking libfl-dev:amd64 (2.6.4-8.2build1) ...
+Selecting previously unselected package libreadline-dev:amd64.
+Preparing to unpack .../5-libreadline-dev_8.2-4build1_amd64.deb ...
+Unpacking libreadline-dev:amd64 (8.2-4build1) ...
+Setting up m4 (1.4.19-4build1) ...
+Setting up libreadline-dev:amd64 (8.2-4build1) ...
+Setting up libfl2:amd64 (2.6.4-8.2build1) ...
+Setting up bison (2:3.8.2+dfsg-1ubuntu0.24.04.1) ...
+update-alternatives: using /usr/bin/bison.yacc to provide /usr/bin/yacc (yacc) in auto mode
+Setting up flex (2.6.4-8.2build1) ...
+Setting up libfl-dev:amd64 (2.6.4-8.2build1) ...
+Processing triggers for libc-bin (2.39-0ubuntu8.14) ...
+Processing triggers for man-db (2.12.0-4build2) ...
+Processing triggers for install-info (7.1-3build2) ...
+debconf: unable to initialize frontend: Dialog
+debconf: (Dialog frontend will not work on a dumb terminal, an emacs shell buffer, or without a controlling terminal.)
+debconf: falling back to frontend: Readline
+debconf: unable to initialize frontend: Readline
+debconf: (This frontend requires a controlling tty.)
+debconf: falling back to frontend: Teletype
+
+Running kernel seems to be up-to-date.
+
+Restarting services...
+
+Service restarts being deferred:
+ /etc/needrestart/restart.d/dbus.service
+ systemctl restart getty@tty1.service
+ systemctl restart networkd-dispatcher.service
+ systemctl restart serial-getty@ttyS0.service
+ systemctl restart unattended-upgrades.service
+
+No containers need to be restarted.
+
+User sessions running outdated binaries:
+ mika @ session #3: bash[1704]
+ mika @ user manager service: systemd[1474]
+
+No VM guests are running outdated hypervisor (qemu) binaries on this host.
+postgres (PostgreSQL) 18.7
+== 14:14:03 setup: stage 4 done
+== 14:14:04 t=4 standalone_pareto
+          none | Qdrant 1.20 HNSW+INT8 (rescore=3x)         | srv Q=1   | p50    1.408 p99    1.831 ms |   1.575 ms/q      635 QPS | ExSet  99.00% (ref  98.50%) Rec  99.90% | reads     30.0 | prep 2.0% cores 1.87 peak 1.98 nt_q1
+[saved] /home/mika/ultrafine/bench/cache/v2_standalone_pareto.json
+[cores] budget 4: peak 4.01 cores at t=434s (1-s windows, whole process tree) -> ok; max threads: main 52, qdrant 40
+== 14:33:39 t=4 batch_competitors
+            1% | Qdrant HNSW+INT8 3x (gRPC)                 | srv/4C Q=1   | p50    1.180 p99    2.534 ms |   0.325 ms/q     3076 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads     30.0 | prep 1.9% cores 2.76 peak 2.86 nt_concurrent
+[saved] /home/mika/ultrafine/bench/cache/batch_competitors.json
+[cores] budget 4: peak 4.03 cores at t=193s (1-s windows, whole process tree) -> ok; max threads: main 58, qdrant 31
+== 14:47:32 t=4 filter_cliff
+        100.0% | pgvector exact (FP32)                      | srv Q=1   | p50   23.080 p99   24.236 ms |  23.145 ms/q       43 QPS | ExSet 100.00% (ref 100.00%) Rec 100.00% | reads 100000.0 | prep 0.0% cores 3.73 peak 3.88 nt_q1
+[saved] /home/mika/ultrafine/bench/cache/v2_standalone_systems.json
+[cores] budget 4: peak 4.02 cores at t=69s (1-s windows, whole process tree) -> ok; max threads: main 20, postgres 1
+== 14:49:15 t=4 tenants
+  cat < 10 (no tenant) | FAISS IndexFlatIP + IDSelector             | 4T/4C Q=1   | p50   26.915 p99   33.375 ms |   6.699 ms/q      149 QPS | ExSet 100.00% (ref  98.44%) Rec 100.00% | reads  99684.0 | prep 0.0% cores 3.94 peak 4.03 nt_concurrent
+[saved] /home/mika/ultrafine/bench/cache/tenants_results.json
+[cores] budget 4: peak 4.05 cores at t=1790s (1-s windows, whole process tree) -> ok; max threads: main 37, qdrant 47
+== 15:20:58 t=4 store_systems
+  dbpedia_100k_1536d | reads mean  17.99 p95   25.0 | boundary empty   1.0%
+[saved] /home/mika/ultrafine/bench/cache/v2_standalone_systems.json
+[cores] budget 4: peak 4.02 cores at t=549s (1-s windows, whole process tree) -> ok; max threads: main 47, python 36, qdrant 34
+== 15:34:54 t=4 durability
+ultrafine:none          0.003    0.004  200/200 (acked 200)
+qdrant                  0.604    1.478  200/200 (acked 200)
+[cores] budget 4: peak 1.97 cores at t=1s (1-s windows, whole process tree) -> ok; max threads: main 10, python 4, qdrant 24
+== 15:34:57 t=4 mem0
+
+[saved] /home/mika/ultrafine/bench/cache/v2_integration_mem0.json
+[cores] budget 4: peak 3.88 cores at t=44s (1-s windows, whole process tree) -> ok; max threads: main 47, qdrant 44
+== 15:36:23 t=4 sparse_hybrid
+
+[saved] /home/mika/ultrafine/bench/cache/v4_sparse_hybrid.json
+[cores] budget 4: peak 4.00 cores at t=9s (1-s windows, whole process tree) -> ok; max threads: main 16
+== 15:36:44 t=4 rig_competitors
+  rig-qdrant exact (FP32)        | 1%   | C=8  | p50=  0.416 p99=  0.955 ms |   17689 QPS | ExSet=1.000 | hb_p99=1.38 hb_max=2.77 ms
+[saved] bench/cache/cloud/stage4/t4/rig_competitors.json
+[cores] budget 4: peak 3.97 cores at t=53s (1-s windows, whole process tree) -> ok; max threads: bench_rig_competitors 17, main 1, qdrant 37
+== 15:37:46 t=4 done; disk 227G free
+== 15:37:46 t=1 standalone_pareto
+          none | Qdrant 1.20 HNSW+INT8 (rescore=3x)         | srv Q=1   | p50    2.420 p99    4.466 ms |   2.541 ms/q      394 QPS | ExSet  99.50% (ref  98.50%) Rec  99.90% | reads     30.0 | prep 1.3% cores 1.00 peak 1.03 1t_q1
+[saved] /home/mika/ultrafine/bench/cache/v2_standalone_pareto.json
+[cores] budget 1: peak 1.01 cores at t=7s (1-s windows, whole process tree) -> ok; max threads: main 31, qdrant 18
+== 15:41:26 t=1 batch_competitors
+            1% | FAISS Flat (exact FP32)                    |  1T Q=1   | p50    3.330 p99    3.661 ms |   3.324 ms/q      301 QPS | ExSet 100.00% (ref  99.22%) Rec 100.00% | reads  10000.0 | prep 0.4% cores 0.99 peak 1.03 1t_q1
+[saved] /home/mika/ultrafine/bench/cache/batch_competitors.json
+[cores] budget 1: peak 1.01 cores at t=66s (1-s windows, whole process tree) -> ok; max threads: main 2
+== 15:43:02 t=1 filter_cliff
+        100.0% | pgvector HNSW (efS=128, iterative)         | srv Q=1   | p50    2.546 p99    4.003 ms |   2.627 ms/q      381 QPS | ExSet  99.00% (ref  99.00%) Rec  99.90% | reads      0.0 | prep 0.0% cores 0.99 peak 0.99 1t_q1
+[saved] /home/mika/ultrafine/bench/cache/v2_standalone_systems.json
+[cores] budget 1: peak 1.01 cores at t=19s (1-s windows, whole process tree) -> ok; max threads: main 3, postgres 1
+== 15:43:37 t=1 done; disk 227G free

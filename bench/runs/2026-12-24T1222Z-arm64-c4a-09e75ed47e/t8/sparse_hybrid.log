@@ -1,0 +1,20 @@
+[cores] Linux: 8 threads pinned to CPUs [0, 1, 2, 3, 4, 5, 6, 7]
+
+=== scifact: 5,183 docs x 384d + SPLADE (190 nnz/doc, 80 nnz/query), 300 queries ===
+  sparse | ultrafine search_sparse (exact int)        | 1T   | bld=  0.27s | p50=  0.060 p99=  0.115 ms | ExSet=100.00% | nDCG@10=0.7024
+  hybrid | ultrafine dense + sparse + rrf_fuse        | 1T   | bld=  0.27s | p50=  0.317 p99=  0.391 ms | ExSet= 99.67% | nDCG@10=0.7216
+  hybrid | ultrafine dense + sparse + rrf_fuse        | 8T   | bld=  0.27s | p50=  0.316 p99=  0.386 ms | ExSet= 99.67% | nDCG@10=0.7216
+  sparse | Qdrant Edge sparse (inverted index)        | 8T   | bld=  0.62s | p50=  0.104 p99=  0.170 ms | ExSet=100.00% | nDCG@10=0.7024
+  hybrid | Qdrant Edge RRF (dense exact FP32)         | 8T   | bld=  0.62s | p50=  0.426 p99=  0.518 ms | ExSet= 98.33% | nDCG@10=0.7202
+  hybrid | Qdrant Edge RRF (dense HNSW+INT8 3x)       | 8T   | bld=  0.62s | p50=  0.350 p99=  0.420 ms | ExSet= 98.00% | nDCG@10=0.7199
+
+=== fiqa: 57,638 docs x 384d + SPLADE (160 nnz/doc, 58 nnz/query), 648 queries ===
+  sparse | ultrafine search_sparse (exact int)        | 1T   | bld=  2.41s | p50=  0.421 p99=  0.716 ms | ExSet= 99.23% | nDCG@10=0.3478
+  hybrid | ultrafine dense + sparse + rrf_fuse        | 1T   | bld=  2.41s | p50=  1.470 p99=  1.793 ms | ExSet= 98.92% | nDCG@10=0.4060
+  hybrid | ultrafine dense + sparse + rrf_fuse        | 8T   | bld=  2.41s | p50=  0.899 p99=  1.209 ms | ExSet= 98.92% | nDCG@10=0.4060
+  sparse | Qdrant Edge sparse (inverted index)        | 8T   | bld=  6.09s | p50=  0.599 p99=  0.982 ms | ExSet=100.00% | nDCG@10=0.3478
+  hybrid | Qdrant Edge RRF (dense exact FP32)         | 8T   | bld=  6.09s | p50=  4.623 p99=  5.088 ms | ExSet= 97.38% | nDCG@10=0.4057
+  hybrid | Qdrant Edge RRF (dense HNSW+INT8 3x)       | 8T   | bld=  6.09s | p50=  0.950 p99=  1.330 ms | ExSet= 85.65% | nDCG@10=0.4035
+
+[saved] /home/mika/ultrafine/bench/cache/v4_sparse_hybrid.json
+[cores] budget 8: peak 7.99 cores at t=10s (1-s windows, whole process tree) -> ok; max threads: main 32
