@@ -1,6 +1,7 @@
 # Benchmark results, ultrafine 0.4.0
 
 Published 0.4.0 wheel and crates, bench code `c4545ac`, 2026-12-23. Protocol: [`benchmark.md`](benchmark.md).
+What 0.4.1 changes, measured against 0.4.0: [`report-0.4.1.md`](report-0.4.1.md).
 All 38 steps finished without a failure and all 38 core-budget checks read `ok`.
 
 | Machine | CPU | Cores | Run directory |

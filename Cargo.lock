@@ -2506,7 +2506,7 @@ dependencies = [
 
 [[package]]
 name = "rig-ultrafine"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "fastrand",
  "futures",
@@ -3189,7 +3189,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "ultrafine-vec"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "blake3",
  "crc32fast",
@@ -3210,7 +3210,7 @@ dependencies = [
 
 [[package]]
 name = "ultrafine-vec-py"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "numpy",
  "pyo3",

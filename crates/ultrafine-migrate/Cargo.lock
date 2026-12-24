@@ -817,13 +817,13 @@ dependencies = [
 
 [[package]]
 name = "rig-ultrafine"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "rig-core",
  "serde",
  "serde_json",
  "tokio",
- "ultrafine-vec 0.4.0",
+ "ultrafine-vec 0.4.1",
  "uuid",
 ]
 
@@ -1158,19 +1158,19 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "ultrafine-migrate"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "futures",
  "rig-core",
  "rig-ultrafine 0.3.2",
- "rig-ultrafine 0.4.0",
+ "rig-ultrafine 0.4.1",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
  "tokio",
  "ultrafine-vec 0.3.2",
- "ultrafine-vec 0.4.0",
+ "ultrafine-vec 0.4.1",
 ]
 
 [[package]]
@@ -1194,7 +1194,7 @@ dependencies = [
 
 [[package]]
 name = "ultrafine-vec"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "blake3",
  "crc32fast",

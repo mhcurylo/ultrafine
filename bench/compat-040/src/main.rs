@@ -1,7 +1,9 @@
 //! Runs one generated workload on the published `ultrafine-vec` 0.4.0 and on this tree: hits,
-//! score bits, certificates and state hashes must be equal, and each must read the other's store.
+//! score bits, certificates, the state hash after every step and the bytes of every store file must
+//! be equal, and each must read the other's store. The digest covers all of these answers: it must be the same on every CPU.
 //!
-//! `ultrafine-compat-040 [first seed] [seconds]`
+//! `ultrafine-compat-040 [first seed] [seconds] [workloads]`: stops at whichever limit comes
+//! first; digests compare only between runs of the same seeds and number of workloads.
 
 use serde_json::{Map, Value, json};
 use std::time::{Duration, Instant};
@@ -170,9 +172,9 @@ fn ask(r: &mut Rng, dim: usize, ids: u64) -> Ask {
 fn plan(seed: u64) -> Plan {
     let mut r = Rng(seed);
     let r = &mut r;
-    let dim = r.pick(&[2usize, 16, 32, 33, 96]);
+    let dim = r.pick(&[2usize, 16, 32, 33, 96, 768]);
     // Past 8,192 rows a scan runs in parallel; past 4,096 keys the keyword index has a base.
-    let n = r.pick(&[5usize, 60, 130, 700, 1500, 5000, 10_000]);
+    let n = r.pick(&[5usize, 60, 130, 700, 1500, 5000, 10_000, 40_000]);
     let ids = (n as u64 * 5 / 4).max(8);
     let mut ops = vec![Op::Upsert(rows(r, dim, ids, n, Some(0)))];
     for _ in 0..4 + r.below(12) {
@@ -357,8 +359,8 @@ macro_rules! side {
                         }
                         Op::Ask(asks) => asks.iter().for_each(|a| answers(&s, a, &mut out)),
                     }
+                    out.push(format!("hash {:?}", s.state_hash(Some(0)).unwrap()));
                 }
-                out.push(format!("hash {:?}", s.state_hash(Some(0)).unwrap()));
                 out
             }
 
@@ -394,18 +396,54 @@ fn same(seed: u64, what: &str, a: &[String], b: &[String]) -> bool {
     false
 }
 
+const FNV_START: u64 = 0xCBF2_9CE4_8422_2325;
+
+/// FNV-1a, continued from `h`.
+fn fnv(h: u64, bytes: impl Iterator<Item = u8>) -> u64 {
+    bytes.fold(h, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01B3))
+}
+
+/// Every file under `dir` with a digest of its bytes.
+fn files(dir: &std::path::Path, out: &mut Vec<String>) {
+    let mut all: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    all.sort();
+    for p in all {
+        if p.is_dir() {
+            files(&p, out);
+        } else {
+            let b = std::fs::read(&p).unwrap();
+            let h = fnv(FNV_START, b.iter().copied());
+            out.push(format!("{:?} {} {h:016x}", p.file_name().unwrap(), b.len()));
+        }
+    }
+}
+
+/// FNV-1a of the lines of `log`, continued from `h`.
+fn digest(h: u64, log: &[String]) -> u64 {
+    fnv(h, log.iter().flat_map(|l| l.bytes().chain([b'\n'])))
+}
+
 fn main() {
     let mut args = std::env::args().skip(1).map(|a| a.parse::<u64>().unwrap());
     let first = args.next().unwrap_or(0);
     let until = Instant::now() + Duration::from_secs(args.next().unwrap_or(50));
-    let (mut runs, mut lines, mut bad) = (0u64, 0usize, 0usize);
-    while Instant::now() < until && bad < 5 {
+    let count = args.next().unwrap_or(u64::MAX);
+    let mut sum = FNV_START;
+    let (mut runs, mut lines, mut compared, mut bad) = (0u64, 0usize, 0usize, 0usize);
+    while runs < count && Instant::now() < until && bad < 5 {
         let seed = first + runs;
         let p = plan(seed);
         let tmp = tempfile::tempdir().unwrap();
         let (a, b) = (tmp.path().join("old"), tmp.path().join("new"));
         let (la, lb) = (old::run(&p, &a), new::run(&p, &b));
+        let (mut fa, mut fb) = (vec![], vec![]);
+        files(&a, &mut fa);
+        files(&b, &mut fb);
         let ok = same(seed, "same writes", &la, &lb)
+            & same(seed, "same files", &fa, &fb)
             & same(
                 seed,
                 "0.4.0 store",
@@ -421,7 +459,11 @@ fn main() {
         bad += usize::from(!ok);
         runs += 1;
         lines += la.len();
+        compared += fa.len();
+        sum = digest(sum, &lb);
     }
-    println!("{runs} workloads from seed {first}, {lines} answers, {bad} differ");
+    println!(
+        "{runs} workloads from seed {first}, {lines} answers, {compared} files, {bad} differ, digest {sum:016x}"
+    );
     std::process::exit(i32::from(bad > 0));
 }

@@ -109,6 +109,20 @@ ultrafine 0.4.0, arXiv 1M × 768, k = 10, one query at a time, p50 ms, warm page
 | | Qdrant 1.20 HNSW+INT8 | 0.91 | 0.46 | 1.04 | 3840 MB | no |
 | | Qdrant Edge 0.9 HNSW+INT8 | 0.21 | 0.11 | 0.33 | 3840 MB | no |
 
+### 0.4.1 against 0.4.0
+
+The other tables in this section show 0.4.0. In 0.4.1, on the same three machine types (4 threads on Intel and AMD, 8 on arm), queries per second relative to 0.4.0, each cell from builds on one machine:
+
+| Workload | Threads | Intel | AMD | arm |
+| :--- | :--- | ---: | ---: | ---: |
+| arXiv 1M, unfiltered, batches of 8 | 1 | 1.56x | 1.79x | 1.50x |
+| | all | 1.49x | 1.15x | 1.45x |
+| arXiv 1M, random 1% filter, one query | 1 | 1.13x | 1.44x | 1.40x |
+| | all | 1.16x | 0.92x | 1.40x |
+| SIFT 1M, L2, one query | 1 | 1.62x | 1.47x | 1.38x |
+
+Where 0.4.1 is slower: one query with a 1% or 5% filter on 4 busy AMD cores (5% to 8%), some batches of 2 on AMD and Intel (up to 6% and 12%), L2 where the norms of neighbouring rows vary widely (up to 10%), and unfiltered sparse search on arm with one thread (4% to 5%). With a filter that allows every 100th row instead of a random 1%, arm gains 4% to 6%. All 82 searches measured on arm: [`bench/report-0.4.1.md`](https://github.com/mhcurylo/ultrafine/blob/main/bench/report-0.4.1.md).
+
 ### Batching
 
 A single unfiltered query (Q = 1) reads all `INT8` codes from memory. Batching (`search_batch` or concurrent `rig-ultrafine` `top_n` calls) scores multiple queries against each `INT8` tile while it sits in L1/L2 cache:

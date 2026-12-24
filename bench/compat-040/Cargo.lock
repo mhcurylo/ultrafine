@@ -451,12 +451,14 @@ dependencies = [
  "serde_json",
  "tempfile",
  "ultrafine-vec 0.4.0",
- "ultrafine-vec 0.4.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "ultrafine-vec 0.4.1",
 ]
 
 [[package]]
 name = "ultrafine-vec"
 version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8e9cd93f998e3a91f395eec74d101434e19c5bdfab2c17c237b4bc89c9b1e5d9"
 dependencies = [
  "blake3",
  "crc32fast",
@@ -473,9 +475,7 @@ dependencies = [
 
 [[package]]
 name = "ultrafine-vec"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8e9cd93f998e3a91f395eec74d101434e19c5bdfab2c17c237b4bc89c9b1e5d9"
+version = "0.4.1"
 dependencies = [
  "blake3",
  "crc32fast",

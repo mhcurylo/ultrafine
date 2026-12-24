@@ -6,16 +6,51 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-24
+
+A speed and memory release. It is a drop-in replacement for `0.4.0`: the API and the on-disk formats are the same, and searches return the same hits, scores, certificates and `state_hash` values. A few searches are slower; they are listed under **Slower in some cases**.
+
+Speed relative to `0.4.0` on Google Cloud (1.40x: 40% more queries per second). Each cell compares builds on the same machine:
+
+| Search | arm (`c4a`) | AMD (`c4d`) | Intel (`c4`) |
+|---|---|---|---|
+| Batch of 8, no filter, 1M rows, 1 thread | 1.50x | 1.79x | 1.56x |
+| Batch of 8, no filter, 1M rows, all cores | 1.45x | 1.15x | 1.49x |
+| One query, random 1% filter, 1M rows, 1 thread | 1.40x | 1.44x | 1.13x |
+| One query, random 1% filter, 1M rows, all cores | 1.40x | **0.92x** | 1.16x |
+| One query, L2, SIFT 1M, 1 thread | 1.38x | 1.47x | 1.62x |
+| One query, Dot, SIFT 1M, 1 thread | 1.22x | 1.36x | 1.47x |
+
+Rows have 768 dimensions (arXiv) except SIFT, which has 128. Each row was measured when its change was made. The finished release against `0.4.0` on one arm machine, all 82 searches: [`bench/report-0.4.1.md`](bench/report-0.4.1.md).
+
+### Faster
+- **Batches:** `search_batch` without a filter has 15% to 79% higher throughput in batches of 8, at 100k and 1M rows. Apple chips with `i8mm` gain from 4 queries up.
+- **One query without a filter on AVX-512 VNNI CPUs:** At 1M rows on Intel, p50 falls from 81.1 to 58.2 ms on one thread and from 21.3 to 15.8 ms on four. On AMD it is about 20% lower on one thread and unchanged on four.
+- **One query with a filter that matches scattered rows:** The table has a random 1% filter. For one tenant's rows in a store that is not clustered by tenant, the gain on arm with 8 threads is 1.46x at about 4,000 rows and 1.10x at about 65,000. When the filter matches every 100th row exactly, it is only about 1.05x on arm.
+- **L2 and Dot without a filter:** The scan skips 16 rows at once when their norms show that none can reach the top `k`. SIFT gains are in the table; L2 at 768 dimensions gains 3% to 11%. This takes 250 KB of memory per 1M rows.
+- **Sparse search with a filter:** Up to twice as fast. With 58 query terms over 57,638 records on one thread, a search that keeps 300 records takes 230 instead of 448 µs on AMD and 264 instead of 447 µs on arm.
+- **`eq` filters on indexed keyword and boolean fields:** Searches and `count` read the index in place instead of copying the matching row set.
+
+### Smaller
+- **Keyword indexes:** An index over 1M distinct 36-byte strings takes 52 to 70 MB instead of 614 MB. With 1M records over 100k strings it takes 82 MB instead of 164 MB. The longest write that folds pending index changes falls from 212 to 5 ms in memory, and `in` filters over 100 strings are about 30% faster (Apple M5).
+
+### Slower in some cases
+- **One query with a 1% or 5% filter at 1M rows, all 4 AMD cores busy:** 5% to 8% slower. On one thread the 1% filter is 1.44x faster.
+- **Batches of 2:** up to 6% slower at 1M rows on 4 AMD cores, and about 12% slower on Intel with a 10% filter at 100k rows.
+- **L2 where norms vary widely between neighbouring rows:** 10% slower on AMD with one thread and 6% slower on Intel on all cores, with norms scaled by 0.5 to 1.5.
+- **Sparse search without a filter:** 4% to 5% slower on arm with one thread (0.360 to 0.379 ms over 57,638 records). Hybrid search over the same records is 2% slower on 8 threads and unchanged on one.
+- **Very short tenant searches in a clustered store, 8 callers at once on arm:** 1 to 2 µs slower (24 to 26 µs).
+- **Writes to a keyword index in memory:** about once per 125k changes, one write rebuilds the index arrays, which takes about 17 ms at 1M distinct strings.
+
 ### Changed
-- **Faster batch search:** `search_batch` accumulates scores in `i32` on AVX-512 VNNI and `i8mm` CPUs whenever the stored norms prove that every score fits, and in `i64` otherwise. The same kernels prefetch the codes they read next. Unfiltered batches of 8 have 15% to 79% higher throughput on Google Cloud `c4a`, `c4d` and `c4` machines (arXiv, 768 dimensions, 100k and 1M rows, 1 thread and all cores). Batches of 2 on 4 AMD cores can be up to 6% slower, depending on how the compiler places the code. Apple CPUs with `i8mm` use it for groups of 4 or more queries. Results, scores and certificates are unchanged.
-- **Faster single queries without a filter on AVX-512 VNNI CPUs:** The scan prefetches the codes it reads next. On Google Cloud with 1M rows (arXiv, 768 dimensions), p50 falls from 81.1 to 58.2 ms on one thread and from 21.3 to 15.8 ms on four `c4` cores. On `c4d` it is about 20% lower on one thread and unchanged on four. At 100k rows on `c4` it is within 2%. Results, scores and certificates are unchanged.
-- **Faster single queries with a filter over scattered rows:** On AVX-512 VNNI and `dotprod` CPUs, isolated allowed rows are scored four at a time, with prefetch of the codes read next. On Google Cloud with 1M rows (arXiv, 768 dimensions) and a random 1% filter, one query on one thread runs at 1.40x the previous speed on `c4a`, 1.44x on `c4d` and 1.13x on `c4`; on all cores, 1.40x on `c4a` and 1.16x on `c4`. With all 4 `c4d` cores busy, 1% and 5% filters at 1M rows are 5% to 8% slower. On `c4`, batches of 2 with a 10% filter at 100k rows are about 12% slower. Results, scores and certificates are unchanged.
-- **Less work per filtered search:** An `eq` filter on an indexed keyword or boolean field without pending changes reads the row set of the index in place instead of copying it, in `count` and in searches. Sparse searches with a filter, and dense ones on one thread, no longer build a list of the allowed rows. A filtered `search_sparse` reads only the postings between the first and the last allowed row, so its `postings_scored` can differ from `0.4.0`. Results, scores and certificates are unchanged.
-- **Smaller keyword indexes:** A string held by one record is indexed in sorted arrays (16 bytes plus the string) instead of a hash map entry with its own bitmap, and strings are no longer stored twice. With 1M distinct 36-byte strings the index takes 52 MB to 70 MB instead of 614 MB; with 1M records over 100k strings, 82 MB instead of 164 MB. Measured on an Apple M5: `eq` searches are within 3% at p50, `in` filters over 100 distinct strings are about 30% faster, and the longest write that folds pending index changes falls from 212 ms to 5 ms in memory. An in-memory write that rebuilds the arrays takes about 17 ms at 1M distinct strings, once per about 125k changes. Results are unchanged.
-- **Faster L2 and Dot search without a filter:** A single query skips 16 rows at once when a bound on the norms of their 128-row block shows that none of them can reach the top `k`. On Google Cloud with SIFT (1M rows, 128 dimensions) and one thread, L2 runs at 1.38x the previous speed on `c4a`, 1.47x on `c4d` and 1.62x on `c4`, and Dot at 1.22x, 1.36x and 1.47x; on all cores, L2 at 1.28x to 1.54x. With 768 dimensions (arXiv, 1M rows) L2 gains 3% to 11%. L2 is slower where norms vary widely among neighbouring rows: with norms scaled by 0.5 to 1.5, 10% on `c4d` with one thread and 6% on `c4` on all cores. The bounds take 250 KB of memory per 1M rows. Results, scores and certificates are unchanged.
+- **`postings_scored`:** A filtered `search_sparse` reads only the postings between the first and the last allowed row, so this count can differ from `0.4.0`.
 
 ### Fixed
-- **Searches in forked processes no longer hang:** A process forked after its parent had started a thread pool (for example by a scan of 8,192 or more rows, a `VerifiedIndex` build, a bulk upsert of 256 or more records, a store opened with `threads=n`, or a call made from a worker of a Rust program's own rayon pool) waited forever on its first parallel call. The stores and indexes of that pool now work on the calling thread in the child, with the same results. A child forked before the pool starts, or that opens its own store with `threads=n`, still runs in parallel. Forking while another thread is in a call on the store remains unsafe. So does forking a Rust program that started rayon's global pool itself and had not yet used this crate: see `ThreadBudget::Global`.
+- **Searches in forked processes no longer hang.** A process forked after its parent had started a thread pool waited forever on its first parallel call. In the child, stores and indexes of that pool now work on the calling thread, with the same results. A child that is forked before the pool starts, or that opens its own store with `threads=n`, still runs in parallel.
+  - Two cases remain unsafe: forking while another thread is in a call on the store, and forking a Rust program that started rayon's global pool itself and had not yet used this crate (see `ThreadBudget::Global`).
+
+### Upgrade
+Nothing to migrate. `0.4.0` and `0.4.1` open each other's stores, so you can also go back.
 
 ## [0.4.0] - 2026-12-23
 
