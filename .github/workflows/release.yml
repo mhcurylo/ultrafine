@@ -203,7 +203,7 @@ jobs:
           (cd dist && sha256sum * > SHA256SUMS.txt)
           python3 - <<'PY' > release_notes.md
           import os, re
-          tag = os.environ["TAG"].lstrip("v")
+          tag = os.environ["TAG"].removeprefix("v").split("-")[0]  # a candidate shows the notes of its release
           text = open("CHANGELOG.md", encoding="utf-8").read()
           m = re.search(rf"^## \[{re.escape(tag)}\][^\n]*\n(.*?)(?=^## \[|\Z)", text, re.M | re.S)
           print(m.group(1).strip() if m else f"Release v{tag}")
@@ -213,6 +213,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
+          PRE=()
+          if [[ "$TAG" == *-* ]]; then PRE=(--prerelease); fi  # a candidate never becomes "Latest"
           gh release create "$TAG" dist/* \
             --title "$TAG" \
-            --notes-file release_notes.md
+            --notes-file release_notes.md ${PRE[@]+"${PRE[@]}"}
