@@ -1,6 +1,7 @@
 //! Stages 2-3 of a search: refinement and certification of Stage-1 survivors.
 
 use super::certify::{SearchCertificate, StreamingPartition, TieOrder, certify_topk_scores};
+use super::exact::after_exact_reads;
 use super::metric::ScoreMap;
 use super::query::PreparedQuery;
 use super::scan::{PREFETCH_WINDOW, Seg};
@@ -153,6 +154,7 @@ impl VerifiedIndex {
             }
             exact_reads += 1;
         }
+        after_exact_reads(segs.iter().map(|seg| &seg.index.exact));
         boundary_scored.sort_unstable_by(by_key);
 
         let need = eff_k.saturating_sub(sure_winners.len());

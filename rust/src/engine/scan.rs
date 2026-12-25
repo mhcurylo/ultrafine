@@ -246,6 +246,37 @@ impl<M: ScoreMap> Seg<'_, M> {
         };
         self.maps[0].push_tiles(acc, at, pos, dead, &vals[..count], top, e_max, errs);
     }
+
+    /// Score docs `pos..pos + buf.len()` of an unfiltered or dead-masked scan and push them one by
+    /// one. A function of its own, so that its lines are not counted as missed in the scan of a map
+    /// with `TILE_REJECT`.
+    #[inline(always)]
+    fn push_docs(
+        &self,
+        acc: &mut StreamingTopK,
+        tier: SimdTier,
+        prepared: &PreparedQuery,
+        pos: usize,
+        buf: &mut [(i64, u64)],
+        dead: &mut [bool; STREAM_BATCH_DOCS],
+    ) {
+        let count = buf.len();
+        self.index
+            .score_candidates_into(tier, prepared, None, pos, count, buf);
+        let at = self.pos_base + pos;
+        if let ScanMask::DeadMask {
+            tombstones,
+            base,
+            expired,
+            ..
+        } = self.mask
+        {
+            let dead = window_dead_mask(tombstones, base, expired, pos, count, dead);
+            self.maps[0].push_range_masked(acc, at, pos, dead, buf);
+        } else {
+            self.maps[0].push_range(acc, |j| at + j, |j| pos + j, buf);
+        }
+    }
 }
 
 impl<M> Seg<'_, M> {
@@ -412,29 +443,8 @@ impl VerifiedIndex {
                             .score_filtered_into(tier, prepared, width, v_skip, ids, 0, count, buf);
                         map.push_range(acc, |j| seg.pos_base + ids[j], |j| ids[j], buf);
                     }
-                    ScanMask::All => {
-                        seg.index
-                            .score_candidates_into(tier, prepared, None, pos, count, buf);
-                        let at = seg.pos_base + pos;
-                        map.push_range(acc, |j| at + j, |j| pos + j, buf);
-                    }
-                    ScanMask::DeadMask {
-                        tombstones,
-                        base,
-                        expired,
-                        ..
-                    } => {
-                        seg.index
-                            .score_candidates_into(tier, prepared, None, pos, count, buf);
-                        let dead = window_dead_mask(
-                            tombstones,
-                            base,
-                            expired,
-                            pos,
-                            count,
-                            &mut dead_scratch,
-                        );
-                        map.push_range_masked(acc, seg.pos_base + pos, pos, dead, buf);
+                    ScanMask::All | ScanMask::DeadMask { .. } => {
+                        seg.push_docs(acc, tier, prepared, pos, buf, &mut dead_scratch);
                     }
                     ScanMask::Slots(ids) => {
                         let v_skip = lazy_v_skip::<M>(acc, e_max);

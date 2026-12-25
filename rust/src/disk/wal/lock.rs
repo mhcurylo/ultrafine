@@ -99,3 +99,27 @@ fn lock_current(
 
 // No `Drop` that unlocks: `flock` belongs to the open file description, which a `fork()`ed child
 // shares, so an explicit unlock in a child dropping an inherited handle would release the
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Failures other than a busy lock are `Io` at once, not retried until `StoreLocked`.
+    #[test]
+    fn failures_that_are_not_contention_are_io_errors() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join(".lock");
+        let open = || File::create(&path);
+        let refuse = |_: &File| Err(TryLockError::Error(std::io::Error::other("no locks here")));
+        assert!(matches!(
+            lock_current(tmp.path(), open, refuse),
+            Err(UltrafineError::Io(_))
+        ));
+        // `.lock/x` cannot be looked up: `.lock` is a file.
+        #[cfg(unix)]
+        assert!(matches!(
+            still_at(&open().unwrap(), &path.join("x")),
+            Err(UltrafineError::Io(_))
+        ));
+    }
+}

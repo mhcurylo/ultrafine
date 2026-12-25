@@ -842,6 +842,12 @@ fn search_batch_filters_empty_unindexed_and_f64() {
         .unwrap();
     assert_eq!(res_empty.len(), 2);
     assert!(res_empty.iter().all(|r| r.hits.is_empty()));
+    let q_f32 = vec![vec![1.0f32, 0.0, 0.0, 0.0]; 2];
+    let res_f32 = empty
+        .search_rows_filters(&q_f32, &f_pair, &SearchOptions::default())
+        .unwrap();
+    assert_eq!(res_f32.len(), 2);
+    assert!(res_f32.iter().all(|r| r.hits.is_empty()));
 
     let store = VerifiedStore::in_memory(Some(8), Metric::Cosine).unwrap();
     assert!(
@@ -850,6 +856,19 @@ fn search_batch_filters_empty_unindexed_and_f64() {
             .unwrap()
             .is_empty()
     );
+    assert!(
+        store
+            .search_batch_filters::<f32>(&[], 8, &[], &SearchOptions::default())
+            .unwrap()
+            .is_empty()
+    );
+    assert!(matches!(
+        store.search(&[1.0f32; 5], &SearchOptions::default()),
+        Err(UltrafineError::DimMismatch {
+            expected: 8,
+            got: 5
+        })
+    ));
 
     let recs: Vec<UpsertRecord<f64>> = (0..60)
         .map(|i| {

@@ -1013,3 +1013,22 @@ impl StoreInner {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::{Metric, UltrafineError, VerifiedStore};
+
+    /// Slots are `u32`: a store takes 2^32 - 1 of them and refuses one more.
+    #[test]
+    fn slots_past_u32_are_refused() {
+        let s = VerifiedStore::in_memory(Some(4), Metric::Cosine).unwrap();
+        let g = s.read_inner();
+        g.check_slot_capacity(u32::MAX as usize).unwrap();
+        for add in [u32::MAX as usize + 1, usize::MAX] {
+            assert!(matches!(
+                g.check_slot_capacity(add),
+                Err(UltrafineError::InvalidParameter(_))
+            ));
+        }
+    }
+}

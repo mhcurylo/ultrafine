@@ -453,3 +453,17 @@ fn a_child_does_not_wait_for_a_pool_used_from_the_hosts_workers() {
         assert_eq!(s.search(&q, &opts).unwrap().hits, want.hits);
     }));
 }
+
+/// The bench switch that keeps filtered single queries on one thread changes no result.
+#[test]
+fn filtered_queries_kept_inline_return_the_same() {
+    use std::sync::atomic::Ordering;
+    use ultrafine_vec::engine::SCAN_FILTERED_INLINE;
+    let qs = [Lcg(5).vec()];
+    let s = store(Metric::Cosine, NonZeroUsize::new(4));
+    let want = transcript(&s, None, &qs);
+    SCAN_FILTERED_INLINE.store(true, Ordering::Relaxed);
+    let got = transcript(&s, None, &qs);
+    SCAN_FILTERED_INLINE.store(false, Ordering::Relaxed);
+    assert!(want == got);
+}

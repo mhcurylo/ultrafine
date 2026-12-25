@@ -493,27 +493,17 @@ impl PayloadStore {
                     spans.push(None);
                     continue;
                 };
-                match self {
-                    Self::Memory(vec) => {
-                        let bytes = vec[old_slot]
-                            .as_deref()
-                            .map_or_else(|| b"{}".to_vec(), encode_json);
-                        let len = write_frame(&mut w, &bytes, id_of(old_slot))?;
-                        spans.push(Some(PayloadSpan { offset, len }));
-                        offset += 4 + (len as u64) + 4;
-                    }
+                let bytes = match self {
+                    Self::Memory(vec) => vec[old_slot].as_deref().map(encode_json),
                     Self::DiskBacked {
                         files,
                         base_spans,
                         delta,
                         ..
                     } => {
-                        if let Some(val) = delta.get(&old_slot) {
-                            let bytes = encode_json(val);
-                            let len = write_frame(&mut w, &bytes, id_of(old_slot))?;
-                            spans.push(Some(PayloadSpan { offset, len }));
-                            offset += 4 + (len as u64) + 4;
-                        } else if let Some(span) = base_spans.get(old_slot).copied().flatten() {
+                        let val = delta.get(&old_slot);
+                        let span = base_spans.get(old_slot).copied().flatten();
+                        if let (None, Some(span)) = (val, span) {
                             // Verify & stream untouched payload frame verbatim without re-hashing
                             let full_frame = frame_at(files, span)?;
                             w.write_all(full_frame)?;
@@ -522,14 +512,15 @@ impl PayloadStore {
                                 len: span.len,
                             }));
                             offset += full_frame.len() as u64;
-                        } else {
-                            let bytes = b"{}";
-                            let len = write_frame(&mut w, bytes, id_of(old_slot))?;
-                            spans.push(Some(PayloadSpan { offset, len }));
-                            offset += 4 + (len as u64) + 4;
+                            continue;
                         }
+                        val.map(|v| encode_json(v))
                     }
-                }
+                };
+                let bytes = bytes.as_deref().unwrap_or(b"{}");
+                let len = write_frame(&mut w, bytes, id_of(old_slot))?;
+                spans.push(Some(PayloadSpan { offset, len }));
+                offset += 4 + u64::from(len) + 4;
             }
             w.flush()?;
             crate::disk::durable::sync_all(&w.into_inner().expect("flushed BufWriter"))?;

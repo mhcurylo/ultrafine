@@ -228,12 +228,7 @@ impl UltrafineVectorStore {
             .with_payload(with_payload);
         let query = prompt_embedding.vec;
         if opts.filter.is_none() {
-            return match self.batcher.search(&self.store, query, opts).await {
-                Some(hits) => hits.map_err(VectorStoreError::datastore),
-                None => Err(VectorStoreError::datastore(std::io::Error::other(
-                    "coalesced search dropped its result",
-                ))),
-            };
+            return self.batcher.search(&self.store, query, opts).await;
         }
         // A filtered query never waits behind the unfiltered batch and takes one thread while
         // a batch holds the pool. Queries with the same filter coalesce among themselves (one
@@ -243,12 +238,7 @@ impl UltrafineVectorStore {
         }
         let key = serde_json::to_string(&opts.filter).map_err(VectorStoreError::JsonError)?;
         let coalescer = self.filter_coalescer(key);
-        match coalescer.search(&self.store, query, opts).await {
-            Some(hits) => hits.map_err(VectorStoreError::datastore),
-            None => Err(VectorStoreError::datastore(std::io::Error::other(
-                "coalesced search dropped its result",
-            ))),
-        }
+        coalescer.search(&self.store, query, opts).await
     }
 
     fn filter_coalescer(&self, key: String) -> Arc<Coalescer> {

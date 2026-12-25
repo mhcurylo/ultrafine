@@ -7,7 +7,6 @@ use crate::disk::segment::{self, Segment};
 use crate::engine::{UfvCheck, VerifiedIndex};
 use crate::error::{Result, UltrafineError};
 use crate::sparse::{SPARSE_FILE, SparseIndex};
-use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -19,19 +18,16 @@ pub(super) fn fresh_layout_epoch() -> u64 {
     h.finish()
 }
 
-/// Finish segment directory `dir`, which already holds its vectors and payloads: write
-/// `sparse.bin` with `write_sparse` (or remove it when `s` has no terms), `segment.bin` and the
-/// checksums, then sync the directory.
+/// Finish segment directory `dir`, made for this segment and holding its vectors and payloads:
+/// write `sparse.bin` with `write_sparse` if `s` has terms, `segment.bin` and the checksums, then
+/// sync the directory.
 pub(super) fn write_segment(
     dir: &Path,
     s: &Segment,
     write_sparse: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<()> {
-    let sparse_path = dir.join(SPARSE_FILE);
     if s.sparse_nnz > 0 {
-        write_sparse(&sparse_path)?;
-    } else if sparse_path.exists() {
-        fs::remove_file(&sparse_path)?;
+        write_sparse(&dir.join(SPARSE_FILE))?;
     }
     segment::write(dir, s)?;
     checksum::write_checksums(dir)?;

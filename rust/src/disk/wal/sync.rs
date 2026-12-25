@@ -212,6 +212,27 @@ mod sync_tests {
             h.join().unwrap().unwrap();
         });
 
+        // A real barrier makes every record appended so far durable.
+        let synced = WalSync::default();
+        synced.note_appended(4);
+        synced.state().file = Some(tempfile::tempfile().unwrap().into());
+        crate::disk::durable::set_fsync_enabled(true);
+        synced.wait_durable(2).unwrap();
+        crate::disk::durable::set_fsync_enabled(false);
+        assert_eq!(synced.synced_seq.load(Ordering::Acquire), 4);
+
+        // The leader whose sync fails gets the I/O error; whoever comes after is told that the
+        // store is poisoned. The injector acts on the process, which nextest gives each test.
+        let failed = WalSync::default();
+        failed.note_appended(1);
+        failed.state().file = Some(tempfile::tempfile().unwrap().into());
+        crate::disk::durable::inject_sync_failure(Some(0));
+        assert!(matches!(failed.wait_durable(1), Err(UltrafineError::Io(_))));
+        assert!(matches!(
+            failed.wait_durable(1),
+            Err(UltrafineError::StorePoisoned { .. })
+        ));
+
         s.check().unwrap();
         let _ = s.poison(UltrafineError::InvalidParameter("sync failed".into()));
         assert!(matches!(

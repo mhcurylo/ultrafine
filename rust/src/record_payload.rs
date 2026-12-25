@@ -32,10 +32,10 @@ pub(crate) fn validate_payload(payload: &Map<String, Value>) -> Result<(), Ultra
         }
         let mut next = Vec::new();
         for v in level {
-            match v {
-                Value::Array(a) => next.extend(a.iter().filter(is_container)),
-                Value::Object(m) => next.extend(m.values().filter(is_container)),
-                _ => {}
+            if let Value::Array(a) = v {
+                next.extend(a.iter().filter(is_container));
+            } else if let Value::Object(m) = v {
+                next.extend(m.values().filter(is_container));
             }
         }
         level = next;

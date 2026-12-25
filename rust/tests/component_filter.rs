@@ -7,8 +7,8 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 use ultrafine_vec::{
-    FilterExpr, Metric, Payload, SearchOptions, UltrafineError, UpsertRecord, VerifiedStore,
-    payload,
+    FilterExpr, FilterValue, Metric, Payload, SearchOptions, UltrafineError, UpsertRecord,
+    VerifiedStore, payload,
 };
 
 fn load_fixture_json() -> Value {
@@ -354,5 +354,36 @@ fn filter_json_rejects_unknown_and_missing_fields() {
             ),
             "{bad}"
         );
+    }
+}
+
+/// Operands from Rust values: a list is an array, unless an item is not finite.
+#[test]
+fn filter_values_from_lists() {
+    let list = FilterValue::from(vec![1.5, 2.0]);
+    assert_eq!(list.as_json(), Some(&json!([1.5, 2.0])));
+    let bad = FilterValue::from(vec![1.5, f64::NAN]);
+    assert_eq!(bad.as_json(), None);
+    assert_eq!(
+        format!("{list:?} {bad:?}"),
+        format!("{:?} NaN", json!([1.5, 2.0]))
+    );
+}
+
+/// `all` over two different integers matches no record, alone and next to a selective filter.
+#[test]
+fn all_of_two_integers_matches_nothing() {
+    let s = VerifiedStore::in_memory(Some(4), Metric::Cosine).unwrap();
+    let recs = (0..200u32).map(|i| {
+        UpsertRecord::new(vec![1.0f32, i as f32, 0.5, 2.0])
+            .with_payload(payload!({"n": i % 7, "t": i}))
+    });
+    s.upsert(recs.collect()).unwrap();
+    let none = FilterExpr::from_json(r#"{"op":"all","key":"n","values":[2,3]}"#).unwrap();
+    for f in [none.clone(), FilterExpr::eq("t", 9).and(none)] {
+        assert_eq!(s.count(Some(&f)).unwrap(), 0, "{f:?}");
+        let opts = SearchOptions::default().with_k(5).with_filter(f);
+        let res = s.search(&[1.0f32, 2.0, 0.5, 2.0], &opts).unwrap();
+        assert!(res.hits.is_empty());
     }
 }

@@ -12,6 +12,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
+use rig_core::vector_store::VectorStoreError;
 use tokio::sync::oneshot;
 use ultrafine_vec::UltrafineError;
 use ultrafine_vec::{SearchOptions, StoreSearchHit, VerifiedStore};
@@ -88,12 +89,15 @@ impl Coalescer {
     }
 
     /// Queue `query`, start the drain loop if the store was idle, and wait for the result.
+    ///
+    /// # Errors
+    /// `VectorStoreError::DatastoreError`: the search failed, or it panicked and left no answer.
     pub(crate) async fn search(
         self: &Arc<Self>,
         store: &Arc<VerifiedStore>,
         query: Vec<f64>,
         opts: SearchOptions,
-    ) -> Option<Hits> {
+    ) -> Result<Vec<StoreSearchHit>, VectorStoreError> {
         let (tx, rx) = oneshot::channel();
         let lead = {
             let mut q = self.lock();
@@ -105,7 +109,10 @@ impl Coalescer {
             // Detached: the drain must finish even if the leader's future is dropped.
             drop(tokio::task::spawn_blocking(move || this.drain(&store)));
         }
-        rx.await.ok()
+        rx.await
+            .map_err(|_| std::io::Error::other("coalesced search dropped its result"))
+            .map_err(VectorStoreError::datastore)?
+            .map_err(VectorStoreError::datastore)
     }
 
     /// Run waves until the queue is empty, then go idle. Runs on a blocking thread.
@@ -341,6 +348,20 @@ mod tests {
         c.drain(&weak);
         assert!(!c.is_active());
         assert!(rxs.into_iter().all(|rx| rx.blocking_recv().is_err()));
+    }
+
+    /// A search that gets no answer returns an error; it does not wait or panic.
+    #[tokio::test]
+    async fn a_search_without_an_answer_is_an_error() {
+        let s = store();
+        let c = Arc::new(Coalescer::new(8));
+        c.lock().active = true; // as if another caller's drain ran
+        let search = c.search(&s, vec![1.0, 2.0, 0.5, 0.0], opts(4));
+        // `join!` polls in order: the query is queued before it is dropped here.
+        let drop_it = async { drop(c.lock().pending.pop_front().unwrap()) };
+        let (res, ()) = tokio::join!(search, drop_it);
+        let e = res.unwrap_err();
+        assert!(matches!(e, VectorStoreError::DatastoreError(_)), "{e:?}");
     }
 
     /// The drain lets go of the store before it answers: a caller that has its result holds

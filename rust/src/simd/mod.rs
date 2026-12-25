@@ -133,6 +133,16 @@ pub enum TierKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SimdTier(TierKind);
 
+/// The highest NEON tier of a CPU with these features. The `i8mm` kernels also use `dotprod`.
+#[cfg(target_arch = "aarch64")]
+const fn neon_kind(dotprod: bool, i8mm: bool) -> TierKind {
+    match (dotprod, i8mm) {
+        (true, true) => TierKind::NeonI8mm,
+        (true, false) => TierKind::NeonDotprod,
+        (false, _) => TierKind::Neon,
+    }
+}
+
 impl SimdTier {
     /// Detect the highest supported exact integer SIMD tier on the current CPU.
     #[inline]
@@ -140,16 +150,10 @@ impl SimdTier {
     pub fn detect() -> Self {
         #[cfg(target_arch = "aarch64")]
         {
-            if std::arch::is_aarch64_feature_detected!("dotprod")
-                && std::arch::is_aarch64_feature_detected!("i8mm")
-            {
-                return Self(TierKind::NeonI8mm);
-            }
-            if std::arch::is_aarch64_feature_detected!("dotprod") {
-                Self(TierKind::NeonDotprod)
-            } else {
-                Self(TierKind::Neon)
-            }
+            Self(neon_kind(
+                std::arch::is_aarch64_feature_detected!("dotprod"),
+                std::arch::is_aarch64_feature_detected!("i8mm"),
+            ))
         }
         #[cfg(target_arch = "x86_64")]
         {
@@ -1124,5 +1128,19 @@ pub fn score_filtered_tracked_opts(
                 }
             }
         }
+    }
+}
+
+#[cfg(all(test, target_arch = "aarch64"))]
+mod tests {
+    use super::*;
+
+    /// `i8mm` without `dotprod` does not select kernels that need both.
+    #[test]
+    fn neon_tier_needs_every_feature_its_kernels_use() {
+        assert_eq!(neon_kind(true, true), TierKind::NeonI8mm);
+        assert_eq!(neon_kind(true, false), TierKind::NeonDotprod);
+        assert_eq!(neon_kind(false, true), TierKind::Neon);
+        assert_eq!(neon_kind(false, false), TierKind::Neon);
     }
 }

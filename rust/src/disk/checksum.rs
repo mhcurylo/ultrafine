@@ -20,6 +20,39 @@ use std::path::Path;
 
 use crate::error::{Result, UltrafineError};
 
+/// A writer that keeps the CRC32 of the bytes `inner` accepted.
+pub(crate) struct CrcWriter<W> {
+    inner: W,
+    hasher: crc32fast::Hasher,
+}
+
+impl<W: Write> CrcWriter<W> {
+    pub(crate) fn new(inner: W) -> Self {
+        Self {
+            inner,
+            hasher: crc32fast::Hasher::new(),
+        }
+    }
+
+    /// Append the CRC32 of everything written so far and return the inner writer, not flushed.
+    pub(crate) fn finish(mut self) -> std::io::Result<W> {
+        self.inner
+            .write_all(&self.hasher.finalize().to_le_bytes())?;
+        Ok(self.inner)
+    }
+}
+
+impl<W: Write> Write for CrcWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.hasher.update(&buf[..n]);
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
 /// Sidecar file name inside a generation directory.
 pub const CHECKSUMS_FILE: &str = "checksums.bin";
 /// Checksummed block size in bytes.
@@ -355,4 +388,35 @@ pub fn check_blocks(
         out.bytes_checked += n as u64;
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Accepts at most 3 bytes a call.
+    struct Short(Vec<u8>);
+
+    impl Write for Short {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            let n = buf.len().min(3);
+            self.0.extend_from_slice(&buf[..n]);
+            Ok(n)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Bytes that the inner writer refused are hashed once, when they are offered again.
+    #[test]
+    fn crc_writer_hashes_what_the_inner_writer_accepted() {
+        let body = b"0123456789";
+        let mut w = BufWriter::new(CrcWriter::new(Short(Vec::new())));
+        w.write_all(body).unwrap();
+        w.flush().unwrap();
+        let got = w.into_inner().map_err(drop).unwrap().finish().unwrap().0;
+        assert_eq!(got[..10], body[..]);
+        assert_eq!(got[10..13], crc32fast::hash(body).to_le_bytes()[..3]);
+    }
 }

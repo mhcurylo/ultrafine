@@ -7,6 +7,8 @@ use std::fs::{File, Metadata};
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+#[cfg(target_os = "linux")]
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 /// Device and inode of a file. No other file has them while the file is mapped, also after its
 /// path was replaced or removed.
@@ -32,18 +34,117 @@ impl FileId {
     }
 }
 
+/// Unit of the page-in hints. No supported system has smaller pages.
+const GRANULE: usize = 4096;
+
+/// A mapped row file. On Linux it also records which granules were hinted.
+///
+/// `madvise(MADV_WILLNEED)` is a system call that takes the lock of the address space, also when the
+/// page is cached, so each granule is hinted once. A hinted page is in the page cache when it is
+/// read, unless the kernel evicted it since; that read is a major fault, after which
+/// [`Self::forget_hints`] makes every granule hinted again. The record steers hints only, so its races cannot change a result.
+pub struct MappedRows {
+    mmap: Mmap,
+    #[cfg(target_os = "linux")]
+    hinted: Box<[AtomicU64]>,
+}
+
+impl std::ops::Deref for MappedRows {
+    type Target = [u8];
+
+    #[inline]
+    fn deref(&self) -> &[u8] {
+        &self.mmap
+    }
+}
+
+impl MappedRows {
+    fn new(mmap: Mmap) -> Self {
+        Self {
+            #[cfg(target_os = "linux")]
+            hinted: (0..mmap.len().div_ceil(GRANULE * 64))
+                .map(|_| AtomicU64::new(0))
+                .collect(),
+            mmap,
+        }
+    }
+
+    /// Ask for the pages of bytes `start..end`. Errors are ignored: the reads work without it.
+    fn will_need(&self, start: usize, end: usize) {
+        #[cfg(target_os = "linux")]
+        if !self.mark_hinted(start, end) {
+            return;
+        }
+        #[cfg(unix)]
+        let _ = self
+            .mmap
+            .advise_range(memmap2::Advice::WillNeed, start, end - start);
+        #[cfg(not(unix))]
+        let _ = (start, end);
+    }
+
+    /// Record the granules of `start..end`; whether one of them was not recorded yet.
+    #[cfg(target_os = "linux")]
+    fn mark_hinted(&self, start: usize, end: usize) -> bool {
+        let mut fresh = false;
+        for granule in start / GRANULE..end.div_ceil(GRANULE) {
+            let bit = 1u64 << (granule % 64);
+            if let Some(word) = self.hinted.get(granule / 64)
+                && word.load(Relaxed) & bit == 0
+            {
+                word.fetch_or(bit, Relaxed);
+                fresh = true;
+            }
+        }
+        fresh
+    }
+
+    #[cfg(target_os = "linux")]
+    fn forget_hints(&self) {
+        for word in &self.hinted {
+            word.store(0, Relaxed);
+        }
+    }
+}
+
+/// Whether this thread took a major page fault since its last call here.
+#[cfg(target_os = "linux")]
+fn took_major_fault() -> bool {
+    thread_local!(static SEEN: std::cell::Cell<libc::c_long> = const { std::cell::Cell::new(0) });
+    let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+    // SAFETY: `usage` is writable for one `rusage`, for which all-zero bytes are a valid value.
+    let faults = unsafe {
+        libc::getrusage(libc::RUSAGE_THREAD, usage.as_mut_ptr());
+        usage.assume_init().ru_majflt
+    };
+    SEEN.replace(faults) != faults
+}
+
+/// Call after a query read exact rows of `stores`: if a read had to wait for the disk, pages were
+/// evicted, and every mapped store hints its rows again. Only Linux records hints.
+pub(super) fn after_exact_reads<'a>(stores: impl Iterator<Item = &'a ExactStore> + Clone) {
+    #[cfg(target_os = "linux")]
+    if stores.clone().any(ExactStore::is_mmap) && took_major_fault() {
+        stores
+            .filter_map(ExactStore::mapped)
+            .for_each(MappedRows::forget_hints);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = stores;
+}
+
 /// Exact reference vector backing store (in-memory, disk-backed `mmap`, or hybrid `mmap + delta`).
 /// A clone shares the mapping.
 #[derive(Clone)]
 pub enum ExactStore {
     Memory(Vec<i16>),
     Mmap {
-        mmap: Arc<Mmap>,
+        mmap: Arc<MappedRows>,
         /// The mapped file; `None` where files have no such identity.
         file_id: Option<FileId>,
     },
     MmapPlusDelta {
-        base_mmap: Arc<Mmap>,
+        base_mmap: Arc<MappedRows>,
         base_docs: usize,
         delta_i16: Vec<i16>,
     },
@@ -56,7 +157,7 @@ impl ExactStore {
         // SAFETY: store files are replaced by rename, never written or truncated in place.
         let mmap = unsafe { Mmap::map(file)? };
         Ok(Self::Mmap {
-            mmap: Arc::new(mmap),
+            mmap: Arc::new(MappedRows::new(mmap)),
             file_id,
         })
     }
@@ -115,8 +216,8 @@ impl ExactStore {
 
     /// Hint the kernel to page in the exact rows `docs` (mmap-backed rows only) before they
     /// are read, so a cold-cache second pass overlaps its page faults instead of taking them
-    /// one at a time. `madvise(MADV_WILLNEED)` per coalesced 4 KiB granule; advisory, so errors
-    /// are ignored and results never depend on it.
+    /// one at a time. One `madvise(MADV_WILLNEED)` per run of adjacent granules; results never
+    /// depend on it.
     #[cfg(any(test, feature = "__internals"))]
     pub fn prefetch_rows(&self, docs: &[usize], padded_dim: usize) {
         self.prefetch_doc_iter(docs.iter().copied(), padded_dim);
@@ -134,14 +235,7 @@ impl ExactStore {
         };
         // Coalesce rows that touch the same or adjacent 4 KiB granule into one call (memmap2
         // page-aligns the start itself; 4 KiB never over-merges on 16 KiB-page systems).
-        const GRANULE: usize = 4096;
         let row = padded_dim * 2;
-        let flush = |start: usize, end: usize| {
-            #[cfg(unix)]
-            let _ = mmap.advise_range(memmap2::Advice::WillNeed, start, end - start);
-            #[cfg(not(unix))]
-            let _ = (mmap, start, end);
-        };
         let mut cur: Option<(usize, usize)> = None;
         for d in docs.filter(|&d| d < base_docs) {
             let (s, e) = (d * row, d * row + row);
@@ -150,14 +244,14 @@ impl ExactStore {
                     cur = Some((cs, ce.max(e)));
                 }
                 Some((cs, ce)) => {
-                    flush(cs, ce);
+                    mmap.will_need(cs, ce);
                     cur = Some((s, e));
                 }
                 None => cur = Some((s, e)),
             }
         }
         if let Some((cs, ce)) = cur {
-            flush(cs, ce);
+            mmap.will_need(cs, ce);
         }
     }
 
@@ -207,10 +301,15 @@ impl ExactStore {
 
     #[must_use]
     pub fn is_mmap(&self) -> bool {
-        matches!(
-            self,
-            ExactStore::Mmap { .. } | ExactStore::MmapPlusDelta { .. }
-        )
+        self.mapped().is_some()
+    }
+
+    fn mapped(&self) -> Option<&MappedRows> {
+        match self {
+            ExactStore::Memory(_) => None,
+            ExactStore::Mmap { mmap, .. } => Some(mmap),
+            ExactStore::MmapPlusDelta { base_mmap, .. } => Some(base_mmap),
+        }
     }
 }
 
@@ -243,5 +342,57 @@ pub(super) fn open_exact_file(
             .map(|c| i16::from_le_bytes(*c))
             .collect();
         Ok(ExactStore::Memory(vec))
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_granule_is_hinted_once_until_the_hints_are_forgotten() {
+        let file = tempfile::tempfile().unwrap();
+        file.set_len(70 * GRANULE as u64 + 10).unwrap();
+        let store = ExactStore::map(&file).unwrap();
+        let rows = store.mapped().unwrap();
+        assert!(rows.mark_hinted(10, GRANULE + 1));
+        assert!(!rows.mark_hinted(0, 2 * GRANULE));
+        assert!(rows.mark_hinted(GRANULE, 3 * GRANULE));
+        assert!(rows.mark_hinted(70 * GRANULE, 70 * GRANULE + 10));
+        assert!(!rows.mark_hinted(70 * GRANULE, 70 * GRANULE + 10));
+        // Past the end of the file: nothing to record.
+        assert!(!rows.mark_hinted(1 << 40, (1 << 40) + 1));
+        rows.forget_hints();
+        assert!(rows.mark_hinted(0, 1));
+    }
+
+    #[test]
+    fn a_read_of_an_evicted_page_makes_every_store_hint_again() {
+        use std::io::Write;
+        use std::os::fd::AsRawFd;
+        // Not the system temporary directory: on tmpfs no page is ever read from a disk.
+        let mut file = tempfile::tempfile_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        file.write_all(&[1; 64 * GRANULE]).unwrap();
+        file.sync_all().unwrap();
+        let stores = [
+            ExactStore::Memory(vec![0; 32]),
+            ExactStore::map(&file).unwrap(),
+            ExactStore::map(&file).unwrap(),
+        ];
+        let hinted = || {
+            stores[1..]
+                .iter()
+                .map(|s| s.mapped().unwrap().mark_hinted(0, 1))
+        };
+        assert!(hinted().all(|fresh| fresh));
+        let _ = took_major_fault();
+        after_exact_reads(stores.iter());
+        assert!(hinted().all(|fresh| !fresh));
+        // SAFETY: `file` is open; the call only drops clean pages from the page cache.
+        let err = unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+        assert_eq!(err, 0);
+        assert_eq!(std::hint::black_box(stores[1].mapped().unwrap())[0], 1);
+        after_exact_reads(stores.iter());
+        assert!(hinted().all(|fresh| fresh));
     }
 }

@@ -189,6 +189,94 @@ fn and_merges_same_field_ranges() {
     let got = m.evaluate(&e);
     assert!(got.definite.is_empty());
     assert_eq!(got.uncertain, m.live);
+
+    // Asked directly: a probe is the evaluation intersected with the candidates, and leaves that
+    // are not ranges of the field's type have no plan.
+    let cand: RoaringBitmap = (0..payloads.len() as u32).step_by(3).collect();
+    for (key, values) in &fields {
+        let idx = &m.fields[*key];
+        let of = |op: &str, v: &Value| FilterExpr::from_json(&leaf(op, key, v.clone()).to_string());
+        let (lo, hi) = (
+            of("gte", &values[0]).unwrap(),
+            of("lt", &values[1]).unwrap(),
+        );
+        let all = idx.evaluate_ranges(&[&lo, &hi]).unwrap();
+        let some = idx.probe_ranges(&[&lo, &hi], &cand).unwrap();
+        assert_eq!(some.definite, all.definite & &cand, "{key}");
+        assert_eq!(some.uncertain, all.uncertain & &cand, "{key}");
+        let eq = of("eq", &values[0]).unwrap();
+        assert!(idx.evaluate_ranges(&[&lo, &eq]).is_none(), "{key}");
+    }
+    let FilterExpr::And { filters } = &e else {
+        unreachable!()
+    };
+    let leaves: Vec<&FilterExpr> = filters.iter().collect();
+    assert!(m.fields["tag"].evaluate_ranges(&leaves).is_none());
+    assert!(m.fields["tag"].probe_ranges(&leaves, &cand).is_none());
+}
+
+/// `all` of two different keys matches no slot with one key, over every slot and over candidates.
+/// Ranks are given for the slots below the bound only. An operand that is not finite needs no index.
+#[test]
+fn all_of_two_keys_short_ranks_and_operands_without_an_index() {
+    let mut m = MetadataIndex::new();
+    m.create_empty_field("n".into(), FieldIndexType::Integer);
+    m.create_empty_field("b".into(), FieldIndexType::Bool);
+    m.create_empty_field("tag".into(), FieldIndexType::Keyword);
+    for s in 0..6usize {
+        let tag = format!("t{}", 5 - s);
+        m.insert_slot(s, &crate::payload!({"n": s, "b": s % 2 == 1, "tag": tag}));
+    }
+    let cand: RoaringBitmap = (1..4).collect();
+    for (keys, want) in [("[2, 3]", vec![]), ("[2, 2]", vec![2])] {
+        let e = FilterExpr::from_json(&format!(r#"{{"op":"all","key":"n","values":{keys}}}"#));
+        let e = e.unwrap();
+        for plan in [m.evaluate(&e), m.probe(&e, &cand)] {
+            assert_eq!(plan.definite.iter().collect::<Vec<_>>(), want, "{keys}");
+            assert!(plan.uncertain.is_empty());
+        }
+    }
+    for (field, want) in [("n", [0, 1, 2]), ("b", [0, 1, 0]), ("tag", [5, 4, 3])] {
+        assert_eq!(m.key_ranks(field, 3).unwrap(), want, "{field}");
+    }
+    let missing = |e| m.missing_indexes(&e);
+    assert!(missing(FilterExpr::gt("price", f64::NAN)).is_empty());
+    assert_eq!(
+        missing(FilterExpr::gt("price", 1.5)),
+        [("price".to_string(), FieldIndexType::Float)]
+    );
+}
+
+/// Keyword keys enough for both rebuild rules: a Delta layer keeps its keys in the map however
+/// many are new, and `settle` moves what a bulk build left pending into the base.
+#[test]
+fn many_new_keywords_in_a_delta_and_at_the_end_of_a_bulk_build() {
+    let value = |s: usize| crate::payload!({"tag": format!("k{s}")});
+    let finds = |l: &dyn Fn(&FilterExpr) -> EvalPlan, s: usize| {
+        let plan = l(&FilterExpr::eq("tag", format!("k{s}")));
+        assert_eq!(plan.definite.iter().collect::<Vec<_>>(), [s as u32]);
+        assert!(plan.uncertain.is_empty());
+    };
+    let mut l = MetaLayers::from_main(flat(&[Some(value(0))]));
+    let reader = l.clone();
+    for s in 1..5000 {
+        l.insert_slot(s, &value(s));
+    }
+    for s in [0, 1, 4095, 4096, 4097, 4999] {
+        finds(&|e| l.evaluate(e), s);
+    }
+    drop(reader);
+
+    // Rebuilds come at 4097 new keys, then at one eighth of all keys: 47,500 leaves 4,689 pending.
+    let mut m = MetadataIndex::new();
+    m.create_empty_field("tag".into(), FieldIndexType::Keyword);
+    for s in 0..47_500 {
+        m.insert_slot(s, &value(s));
+    }
+    m.settle_field("tag");
+    for s in [0, 4097, 42_810, 42_811, 47_499] {
+        finds(&|e| m.evaluate(e), s);
+    }
 }
 
 /// Sorted-array ordered indexes through every write path: in-place writes to Main, writes to

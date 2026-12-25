@@ -87,3 +87,32 @@ fn spans_must_name_a_held_file_and_frame() {
         );
     }
 }
+
+/// Slots without a payload read as `{}` and are written as `{}`, from memory and from files. File
+/// numbers a store does not hold are ignored by `install_file`.
+#[test]
+fn slots_without_a_payload_are_empty_objects() {
+    let tmp = TempDir::new().unwrap();
+    let a = tmp.path().join("a.bin");
+    let (_, sa) = file_of(&a, 3, "a");
+    let mem = PayloadStore::from_memory_values(vec![Some(payload!({"i": 0})), None, None]);
+    let mut disk =
+        PayloadStore::open_disk_files(&[&a], vec![Some(FileSpan::new(0, sa[0]))]).unwrap();
+    disk.push(payload!({"i": 1}));
+    disk.clear_slot(1);
+    for (what, store) in [("memory", mem), ("disk", disk)] {
+        assert!(store.with_value(1, |p| p.is_empty()).unwrap(), "{what}");
+        let out = tmp.path().join(what);
+        let spans = store
+            .write_generation(&[Some(1), None, Some(0)], &out, |_| 0.into())
+            .unwrap();
+        assert!(spans[1].is_none());
+        let mut re = PayloadStore::open_disk(&out, spans).unwrap();
+        assert_eq!(re.read_value(0).unwrap(), payload!({}), "{what}");
+        assert_eq!(re.read_value(2).unwrap()["i"], 0, "{what}");
+        let (file, sb) = file_of(&tmp.path().join("b.bin"), 1, "b");
+        assert_eq!(re.install_file(file, &[(0, sb[0])], &[9]).unwrap(), 1);
+        assert_eq!(re.read_value(0).unwrap()["tag"], "b", "{what}");
+        assert_eq!(re.read_value(2).unwrap()["i"], 0, "{what}");
+    }
+}

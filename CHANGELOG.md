@@ -22,6 +22,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **One L2 or Dot query without a filter on AVX-512 VNNI CPUs:** about 1.1x on SIFT with 1 thread, at 8,192 and 1M rows. arXiv is within 2% of `0.4.1`.
 - **One cosine query without a filter:** the same skip, on every CPU. Compared with the same build without it, 1M rows and 1 thread: 1.10x to 1.20x on SIFT and 1.02x to 1.05x on arXiv on the three machines above.
 - **One L2 or Dot query without a filter on x86 CPUs with AVX2 but no AVX-512 VNNI:** 1.09x to 1.25x on 100,000 rows of SIFT with 1 thread. arXiv gains up to 3%.
+- **Large batches with a selective filter:** queries are quantized without a call per value on x86-64, and on Linux a memory-mapped store asks the kernel once per 4 KiB page, not once per query, to read exact rows ahead. Compared with the same build without both, cosine with a 1% filter on arXiv (768 dimensions), memory-mapped, all cores of the three machines above:
+
+  | Batch | Rows | arm (`c4a`) | AMD (`c4d`) | Intel (`c4`) |
+  |---|---|---|---|---|
+  | 256 | 100k | 2.29x | 2.23x | 2.42x |
+  | 256 | 1M | 1.30x | 1.30x | 1.27x |
+  | 8 | 100k | 1.29x | 1.70x | 1.50x |
+  | 8 | 1M | 1.05x | 1.07x | 1.09x |
+
+  Without a filter, 1M rows are within 1%.
+- **Quantizing `f32` and `f64` vectors:** one row of 768 values takes 1.2 instead of 7.5 µs on AMD, 1.9 instead of 10.9 µs on Intel and 1.9 instead of 2.9 µs on arm. The codes are the same.
 
 ## [0.4.1] - 2026-12-24
 

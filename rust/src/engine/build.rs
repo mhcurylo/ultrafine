@@ -13,7 +13,7 @@ use rayon::prelude::{IndexedParallelIterator, ParallelIterator, ParallelSlice, P
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 const Q_RANGE: i32 = 255; // u8::MAX for INT8 asymmetric quantization
 
@@ -955,13 +955,9 @@ impl VerifiedIndex {
         match &mut self.exact {
             ExactStore::Memory(buf) => buf.extend_from_slice(padded_docs),
             ExactStore::MmapPlusDelta { delta_i16, .. } => delta_i16.extend_from_slice(padded_docs),
-            ExactStore::Mmap { .. } => {
-                let old = std::mem::replace(&mut self.exact, ExactStore::Memory(Vec::new()));
-                let ExactStore::Mmap { mmap, .. } = old else {
-                    unreachable!()
-                };
+            ExactStore::Mmap { mmap, .. } => {
                 self.exact = ExactStore::MmapPlusDelta {
-                    base_mmap: mmap,
+                    base_mmap: Arc::clone(mmap),
                     base_docs: start_slot,
                     delta_i16: padded_docs.to_vec(),
                 };

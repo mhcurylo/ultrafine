@@ -352,9 +352,14 @@ fn forward_and_taat_agree() {
             .collect();
         let mut fwd = ix.score_forward(&q, &cands, &allowed);
         let mut taat = ix.score_taat(&terms, Some(&cands), ix.n_slots(), &allowed);
+        // `allowed` admits no slot outside `cands`, so scoring every slot finds the same ones.
+        let mut every = ix.score_taat(&terms, None, ix.n_slots(), &allowed);
+        every.sort_unstable();
+        assert!(ix.score_taat(&terms, Some(&[]), 5, &allowed).is_empty());
         fwd.sort_unstable();
         taat.sort_unstable();
         assert_eq!(fwd, taat, "q={qi}");
+        assert_eq!(fwd, every, "q={qi}");
         for k in [1usize, 5, 10] {
             let taat_k = ix.score_taat(&terms, Some(&cands), k, &allowed);
             for &p in &policies {
@@ -683,6 +688,8 @@ proptest! {
             stored.iter().zip(&pick).filter(|(_, p)| **p).map(|((s, _), _)| *s).collect();
         let ok = |s: usize| allow[s % 60];
         let tie = |s: usize| Reverse(s);
+        prop_assert!(flat.search_by(&q, 0, None, ok, tie, TiePolicy::Cut).0.is_empty());
+        prop_assert!(l.search_by(&q, 0, None, ok, tie, TiePolicy::Cut).0.is_empty());
         for cands in [None, Some(&some), Some(&Vec::new())] {
             let mut among: Vec<(u64, usize)> = (0..n)
                 .filter(|&s| ok(s) && of(s) > 0 && cands.is_none_or(|c| c.contains(&s)))

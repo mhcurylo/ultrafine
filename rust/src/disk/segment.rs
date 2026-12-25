@@ -26,6 +26,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
+use crate::disk::checksum::CrcWriter;
 use crate::error::{Result, UltrafineError};
 use crate::filter::index::FieldIndexType;
 use crate::payload::PayloadSpan;
@@ -127,23 +128,6 @@ fn str_len(s: &str) -> std::io::Result<u32> {
         .ok_or_else(|| std::io::Error::other("string too long for segment.bin"))
 }
 
-/// A writer that keeps a running CRC32 of what passed through it.
-struct Crc<W> {
-    w: W,
-    h: crc32fast::Hasher,
-}
-
-impl<W: Write> Write for Crc<W> {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let n = self.w.write(buf)?;
-        self.h.update(&buf[..n]);
-        Ok(n)
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.w.flush()
-    }
-}
-
 /// Encode `s` into `w` (buffered by the caller). Ids of deleted rows are written as 0.
 pub fn encode(s: &Segment, w: impl Write) -> std::io::Result<()> {
     let n = s.ids.len();
@@ -155,10 +139,7 @@ pub fn encode(s: &Segment, w: impl Write) -> std::io::Result<()> {
     if cols.iter().any(|&c| c != n) || s.tombstone_words.len() as u64 != s.end().div_ceil(64) {
         return Err(std::io::Error::other("segment columns differ in length"));
     }
-    let mut w = Crc {
-        w,
-        h: crc32fast::Hasher::new(),
-    };
+    let mut w = CrcWriter::new(w);
     w.write_all(MAGIC)?;
     w.write_all(&VERSION.to_le_bytes())?;
     w.write_all(&s.from.to_le_bytes())?;
@@ -209,8 +190,7 @@ pub fn encode(s: &Segment, w: impl Write) -> std::io::Result<()> {
     for word in &s.tombstone_words {
         w.write_all(&word.to_le_bytes())?;
     }
-    let crc = w.h.clone().finalize();
-    w.w.write_all(&crc.to_le_bytes())
+    w.finish().map(drop)
 }
 
 /// Encode `s` into `dir/segment.bin` and fsync it. No reader sees `dir` before a manifest names

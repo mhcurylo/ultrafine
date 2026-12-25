@@ -423,7 +423,7 @@ impl FieldIndex {
 
     /// The conjunction of range leaves on this field as one two-sided range; `None` for a
     /// keyword field or a leaf value with no key of this field's type.
-    fn evaluate_ranges(&self, leaves: &[&FilterExpr]) -> Option<EvalPlan> {
+    pub(super) fn evaluate_ranges(&self, leaves: &[&FilterExpr]) -> Option<EvalPlan> {
         let (fb, keyed) = (&self.fallback, &self.keyed);
         match &self.data {
             FieldIndexData::Integer(m) => {
@@ -443,7 +443,11 @@ impl FieldIndex {
     }
 
     /// [`Self::evaluate_ranges`] restricted to `cand`.
-    fn probe_ranges(&self, leaves: &[&FilterExpr], cand: &RoaringBitmap) -> Option<EvalPlan> {
+    pub(super) fn probe_ranges(
+        &self,
+        leaves: &[&FilterExpr],
+        cand: &RoaringBitmap,
+    ) -> Option<EvalPlan> {
         let (fb, keyed) = (&self.fallback, &self.keyed);
         match &self.data {
             FieldIndexData::Integer(m) => {

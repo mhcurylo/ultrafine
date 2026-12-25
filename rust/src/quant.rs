@@ -175,7 +175,13 @@ pub(crate) fn prepare_unit_f64_into(v: &[f64], dst: &mut [i16]) -> Result<u64> {
     prepare_unit_into(v, dst, |x| x)
 }
 
-fn prepare_unit_into<T: Copy>(v: &[T], dst: &mut [i16], to_f64: impl Fn(T) -> f64) -> Result<u64> {
+fn prepare_unit_into<T: Copy + Into<f64>>(
+    v: &[T],
+    dst: &mut [i16],
+    to_f64: impl Fn(T) -> f64,
+) -> Result<u64> {
+    /// `2^-100`.
+    const PLAIN_MIN_NORM: f64 = f64::from_bits((1023 - 100) << 52);
     debug_assert!(dst.len() >= v.len());
     let mut sq = 0.0f64;
     for &x in v {
@@ -188,14 +194,34 @@ fn prepare_unit_into<T: Copy>(v: &[T], dst: &mut [i16], to_f64: impl Fn(T) -> f6
         dst.fill(0);
         return Ok(0);
     }
-    let scale = S_REF as f64;
-    for (slot, &x) in dst[..v.len()].iter_mut().zip(v.iter()) {
-        let unit = (flush_tiny_f64(to_f64(x)) / norm).clamp(-1.0, 1.0);
-        let scaled = (unit * scale).round_ties_even() as i64;
-        *slot = scaled.clamp(-S_REF, S_REF) as i16;
+    let (codes, padding) = dst.split_at_mut(v.len());
+    // With `norm >= 2^-100`, every value that `to_f64` or the flush treats specially is below
+    // `2^-126`, so its unit value is below `2^-26` and its code is 0 also without them. The plain
+    // loop has no branch per value and compiles to SIMD on baseline x86-64 and arm64.
+    if norm >= PLAIN_MIN_NORM {
+        unit_codes_into(v, codes, norm, T::into);
+    } else {
+        unit_codes_into(v, codes, norm, |x| flush_tiny_f64(to_f64(x)));
     }
-    dst[v.len()..].fill(0);
+    padding.fill(0);
     Ok(norm_q20)
+}
+
+#[inline]
+fn unit_codes_into<T: Copy>(v: &[T], dst: &mut [i16], norm: f64, to_f64: impl Fn(T) -> f64) {
+    for (slot, &x) in dst.iter_mut().zip(v) {
+        let unit = (to_f64(x) / norm).clamp(-1.0, 1.0);
+        *slot = round_code(unit * S_REF as f64);
+    }
+}
+
+/// `round_ties_even(y)` for `|y| <= 32767`, without the library call that `f64::round_ties_even`
+/// is on x86-64 below SSE4.1. At `1.5 * 2^52` the spacing of `f64` is 1, so the addition rounds to
+/// an integer, ties to even, and leaves it in the low mantissa bits in two's complement.
+#[inline]
+fn round_code(y: f64) -> i16 {
+    const SHIFT: f64 = 6_755_399_441_055_744.0;
+    (y + SHIFT).to_bits() as i16
 }
 
 #[cfg(test)]
@@ -259,6 +285,52 @@ mod tests {
         );
         let (codes, norm) = prepare_unit_f32_padded(&vec![tiny; dim], dim).unwrap();
         assert!(norm == 0 || codes.iter().all(|&c| c != 0));
+    }
+
+    #[test]
+    fn round_code_is_round_ties_even() {
+        for half in -65_534..=65_534i32 {
+            let y = f64::from(half) / 2.0;
+            for y in [y.next_down(), y, y.next_up()] {
+                if y.abs() <= S_REF as f64 {
+                    assert_eq!(
+                        i64::from(round_code(y)),
+                        y.round_ties_even() as i64,
+                        "{y:e}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The documented rule, value by value, on both sides of the norm where the loop changes.
+    #[test]
+    fn codes_follow_the_documented_rule_at_every_norm() {
+        let dim = 96;
+        let base = vectors(40, dim);
+        for exp in [-160, -140, -101, -100, -99, -60, 0, 19] {
+            let scale = f64::from_bits(((1023 + exp) as u64) << 52);
+            for row in &base {
+                let mut v: Vec<f64> = row.iter().map(|&x| f64::from(x) * scale / 16.0).collect();
+                v[0] = f64::from_bits(1);
+                v[1] = f64::from_bits(511 << 52);
+                v[2] = f64::from(f32::from_bits(1));
+                let norm = v
+                    .iter()
+                    .map(|&x| flush_tiny_f64(x) * flush_tiny_f64(x))
+                    .sum::<f64>()
+                    .sqrt();
+                let want: Vec<i16> = v
+                    .iter()
+                    .map(|&x| (flush_tiny_f64(x) / norm).clamp(-1.0, 1.0) * S_REF as f64)
+                    .map(|y| y.round_ties_even() as i16)
+                    .collect();
+                let mut got = vec![7i16; dim + 32];
+                prepare_unit_f64_into(&v, &mut got).unwrap();
+                assert_eq!(got[..dim], want[..], "norm {norm:e}");
+                assert_eq!(got[dim..], [0; 32]);
+            }
+        }
     }
 
     #[test]

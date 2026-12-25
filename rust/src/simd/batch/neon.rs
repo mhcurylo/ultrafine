@@ -240,43 +240,17 @@ pub(super) unsafe fn score_tiles_batch_neon_i8mm<const I32: bool, S: CentreSink 
             let out_off = t * TILE_DOCS;
             let take = (valid_docs - out_off).min(TILE_DOCS);
             for sub in 0..take.div_ceil(SUBTILE_DOCS) {
+                macro_rules! score {
+                    ($p:literal) => {{
+                        let out = &mut vals[..2 * $p];
+                        subtile_batch_i8mm::<$p, I32>(n_blocks, tc, tz, ts, sub, qtab, out)
+                    }};
+                }
                 match np {
-                    1 => subtile_batch_i8mm::<1, I32>(
-                        n_blocks,
-                        tc,
-                        tz,
-                        ts,
-                        sub,
-                        qtab,
-                        &mut vals[..2],
-                    ),
-                    2 => subtile_batch_i8mm::<2, I32>(
-                        n_blocks,
-                        tc,
-                        tz,
-                        ts,
-                        sub,
-                        qtab,
-                        &mut vals[..4],
-                    ),
-                    3 => subtile_batch_i8mm::<3, I32>(
-                        n_blocks,
-                        tc,
-                        tz,
-                        ts,
-                        sub,
-                        qtab,
-                        &mut vals[..6],
-                    ),
-                    _ => subtile_batch_i8mm::<4, I32>(
-                        n_blocks,
-                        tc,
-                        tz,
-                        ts,
-                        sub,
-                        qtab,
-                        &mut vals[..8],
-                    ),
+                    1 => score!(1),
+                    2 => score!(2),
+                    3 => score!(3),
+                    _ => score!(4),
                 }
                 let lane0 = sub * SUBTILE_DOCS;
                 let lanes = (take - lane0).min(SUBTILE_DOCS);
@@ -398,10 +372,8 @@ unsafe fn subtile_batch_i8mm<const P: usize, const I32: bool>(
         for pp in 0..P {
             if I32 {
                 let (va, vb) = (vuzp1q_s32(a01[pp], a23[pp]), vuzp2q_s32(a01[pp], a23[pp]));
-                lo_a[pp] = vmovl_s32(vget_low_s32(va));
-                hi_a[pp] = vmovl_high_s32(va);
-                lo_b[pp] = vmovl_s32(vget_low_s32(vb));
-                hi_b[pp] = vmovl_high_s32(vb);
+                (lo_a[pp], hi_a[pp]) = (vmovl_s32(vget_low_s32(va)), vmovl_high_s32(va));
+                (lo_b[pp], hi_b[pp]) = (vmovl_s32(vget_low_s32(vb)), vmovl_high_s32(vb));
             }
             let oa = out.get_unchecked_mut(2 * pp).as_mut_ptr();
             vst1q_s64(oa, lo_a[pp]);

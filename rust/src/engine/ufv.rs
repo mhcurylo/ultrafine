@@ -7,7 +7,7 @@
 use super::build::{MAX_STEP, huge_vec};
 use super::exact::{ExactStore, open_exact_file};
 use super::{VerifiedIndex, ceilsqrt_u64, padded_dim_for};
-use crate::disk::checksum::{FileChecksums, VerifyingReader};
+use crate::disk::checksum::{CrcWriter, FileChecksums, VerifyingReader};
 use crate::error::{Result, UltrafineError};
 use crate::simd::{TILE_BLOCK_BYTES, TILE_DOCS};
 use crate::types::{BLOCK_SIZE, S_REF};
@@ -163,23 +163,6 @@ fn read_le_slice<T: LeInt, R: Read>(r: &mut R, slice: &mut [T]) -> std::io::Resu
     }
 }
 
-/// Hashes every byte written through it.
-struct CrcWriter<W> {
-    inner: W,
-    hasher: crc32fast::Hasher,
-}
-
-impl<W: Write> Write for CrcWriter<W> {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let n = self.inner.write(buf)?;
-        self.hasher.update(&buf[..n]);
-        Ok(n)
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.inner.flush()
-    }
-}
-
 /// How a load checks the bytes of `index.ufv`. Each choice hashes them at most once.
 #[derive(Clone, Copy)]
 pub(crate) enum UfvCheck<'a> {
@@ -260,10 +243,7 @@ pub(super) fn write_ufv3_file(
             .write(true)
             .truncate(true)
             .open(&ufv_tmp)?;
-        let mut w = CrcWriter {
-            inner: BufWriter::with_capacity(4 * 1024 * 1024, file),
-            hasher: crc32fast::Hasher::new(),
-        };
+        let mut w = CrcWriter::new(BufWriter::with_capacity(4 * 1024 * 1024, file));
 
         w.write_all(UFV3_MAGIC)?;
         w.write_all(&UFV3_VERSION.to_le_bytes())?;
@@ -284,9 +264,7 @@ pub(super) fn write_ufv3_file(
         write_le_slice(&mut w, r_l2)?;
         write_le_slice(&mut w, d_hat_l2)?;
         write_le_slice(&mut w, u_sq)?;
-        let crc = w.hasher.finalize();
-        let mut w = w.inner;
-        w.write_all(&crc.to_le_bytes())?;
+        let mut w = w.finish()?;
         w.flush()?;
         crate::disk::durable::sync_all(&w.into_inner().expect("flushed BufWriter"))?;
     }
@@ -524,6 +502,7 @@ impl VerifiedIndex {
 #[cfg(test)]
 mod tests {
     use super::super::VerifiedIndex;
+    use crate::threads::INLINE;
 
     /// `u_sq` (`||u_d||^2` of the exact `i16` row) is computed at build, persisted in `index.ufv`
     /// and read back on open, so an mmap open needs no pass over `exact_i16.bin`.
@@ -555,6 +534,39 @@ mod tests {
         ] {
             let got: Vec<u64> = (0..n_docs).map(|d| idx.u_sq(d)).collect();
             assert_eq!(got, want, "{name}");
+        }
+    }
+
+    /// An index mapped from disk and then grown is saved with its mapped and its new rows: the
+    /// files equal those of an index built in memory from all of them.
+    #[test]
+    fn a_mapped_index_that_grew_saves_every_row() {
+        const D: usize = 40;
+        let row = |i: usize| (0..D).map(move |j| ((i * 31 + j * 17) % 23) as f32 - 11.0);
+        let build = |r: std::ops::Range<usize>| {
+            let rows: Vec<f32> = r.flat_map(row).collect();
+            VerifiedIndex::from_f32_in_memory(D, &rows).unwrap()
+        };
+        let tmp = tempfile::TempDir::new().unwrap();
+        let [first, grown, whole] = ["first", "grown", "whole"].map(|d| tmp.path().join(d));
+        build(0..37).save(&first).unwrap();
+        let mut mapped = VerifiedIndex::load(&first, true).unwrap();
+        mapped.append_index(&build(37..90));
+        mapped.save(&grown).unwrap();
+        let all = build(0..90);
+        all.save(&whole).unwrap();
+        // Queries whose best rows are all mapped, all new, or some of each.
+        for i in 0..90 {
+            let q: Vec<f32> = row(i).collect();
+            for k in [1, 7] {
+                let [a, b] = [&mapped, &all].map(|x| x.search_f32(&q, k, INLINE).unwrap());
+                assert_eq!(a.indices, b.indices, "row {i} k {k}");
+                assert_eq!(a.raw_scores_i64, b.raw_scores_i64, "row {i} k {k}");
+            }
+        }
+        for f in ["index.ufv", "exact_i16.bin"] {
+            let [a, b] = [&grown, &whole].map(|d| std::fs::read(d.join(f)).unwrap());
+            assert!(a == b, "{f}");
         }
     }
 }

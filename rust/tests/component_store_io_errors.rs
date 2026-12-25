@@ -154,3 +154,75 @@ fn backup_from_a_read_only_handle_detects_a_truncated_wal() {
     fs::write(&wal, &full).unwrap();
     ro.backup(tmp.path().join("whole")).unwrap();
 }
+
+/// Directories made for a store are synced through their parents; a parent this process may write
+/// but not read is skipped, and a relative path starts at the working directory.
+#[cfg(unix)]
+#[test]
+fn new_directories_below_an_unreadable_parent_and_the_working_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    use ultrafine_vec::disk::manifest::create_dir_synced;
+
+    let tmp = TempDir::new().unwrap();
+    let parent = tmp.path().join("p");
+    fs::create_dir(&parent).unwrap();
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o300)).unwrap();
+    let made = create_dir_synced(&parent.join("a/b"));
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
+    made.unwrap();
+    assert!(parent.join("a/b").is_dir());
+
+    // A name free in the working directory, removed when `free` drops.
+    let free = tempfile::Builder::new().tempdir_in(".").unwrap();
+    let name = PathBuf::from(free.path().file_name().unwrap());
+    fs::remove_dir(&name).unwrap();
+    create_dir_synced(&name).unwrap();
+    assert!(name.is_dir());
+}
+
+/// A checksum file that exists and cannot be read is an `Io` error, not corruption.
+#[test]
+fn an_unreadable_checksum_file_is_an_io_error() {
+    let (_tmp, src, _file, s) = fixture();
+    s.close().unwrap();
+    drop(s);
+    let m = read_manifest(&src).unwrap();
+    let sums = src.join(format!("gen_{:06}/checksums.bin", m.main_gen));
+    fs::remove_file(&sums).unwrap();
+    fs::create_dir(&sums).unwrap();
+    assert!(is_io(VerifiedStore::options().mmap(false).load(&src)));
+}
+
+/// Files whose names are not UTF-8 are not the store's: opening leaves them alone.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_name_that_is_not_utf8_is_left_alone() {
+    use std::os::unix::ffi::OsStrExt;
+    let (_tmp, src, _file, s) = fixture();
+    let odd = src.join(std::ffi::OsStr::from_bytes(b"gen_\xff"));
+    fs::write(&odd, b"x").unwrap();
+    s.close().unwrap();
+    drop(s);
+    assert_usable(&open(&src));
+    assert!(odd.exists());
+}
+
+/// A backup onto another file system copies the files it cannot link.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_backup_to_another_file_system_copies() {
+    use std::os::unix::fs::MetadataExt;
+    let (_tmp, src, _file, s) = fixture();
+    let Ok(other) = tempfile::Builder::new().tempdir_in("/dev/shm") else {
+        return;
+    };
+    let dev = |p: &Path| fs::metadata(p).unwrap().dev();
+    if dev(other.path()) == dev(&src) {
+        return;
+    }
+    let dst = other.path().join("b");
+    s.backup(&dst).unwrap();
+    let copy = open(&dst);
+    assert_usable(&copy);
+    assert_eq!(copy.state_hash(None).unwrap(), s.state_hash(None).unwrap());
+}

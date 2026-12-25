@@ -547,6 +547,26 @@ mod tests {
         }
     }
 
+    /// The first use builds Main from arrays that hold the new slot already. A second freeze keeps
+    /// a frozen layer whose fold gave up, and the writes since stay found.
+    #[test]
+    fn insert_as_the_first_use_and_freeze_over_a_frozen_layer() {
+        let mut m = Model::default();
+        m.ids.push(1.into());
+        m.docs.push(Some("d1".into()));
+        m.dead.push(false);
+        m.index.insert(0, &m.ids, &m.docs, &m.dead);
+        m.check();
+        let reader = m.index.clone();
+        m.upsert(2, Some("d1".into()));
+        assert!(m.index.freeze(m.ids.len()));
+        m.upsert(3, None);
+        assert!(m.index.freeze(m.ids.len()));
+        m.upsert(4, Some("d4".into()));
+        m.check();
+        drop(reader);
+    }
+
     impl Model {
         fn slot_of(&self, id: u64) -> Option<usize> {
             self.index

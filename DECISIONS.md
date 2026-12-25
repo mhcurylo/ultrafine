@@ -1255,3 +1255,17 @@ Amends D-156, which rejected cosine, and D-173, which left it out for `Q=1`.
 **AVX2:** With a branchy maximum the skip lost up to 13% on c4d. Without the branch, SIFT 1M at 1T is 1.11x on c2d (Zen 3), 1.38x on c4d and 1.08x on c4, the last two limited to AVX2, and no unfiltered cell is below 1.00x. SIFT 100k at 1T against the previous code: L2 1.16x / 1.25x / 1.09x, Dot 1.15x / 1.25x / 1.17x.
 **Not settled:** Filtered cells on c4 limited to AVX2, separate binaries, vary by 10%; five read 0.96x to 0.98x. The x86 code of L2 and Dot filtered queries is unchanged, and for cosine only the scan loop differs. On c2d the filtered cosine cells are 0.998x to 1.006x.
 **Refs:** `scan_segments` in `rust/src/engine/scan.rs`, `score_tiles_values_avx2` in `rust/src/simd/avx2.rs`, `rust/examples/kill_test`, Lean `cosine_tile_drop_is_push`; D-156, D-169, D-172, D-173.
+
+## D-175 IMPLEMENTED: Quantize without a rounding call per value (2026-12-25)
+**Decision:** `prepare_unit_into` rounds by adding `1.5 * 2^52` and taking the low 16 bits. Vectors with a norm of at least `2^-100` take a loop without a branch per value; smaller ones keep the loop that flushes tiny values to 0.
+**Why:** Baseline x86-64 has no rounding instruction, so `round_ties_even` was a call per value and one of the largest costs of large filtered batches. Alone at `Q=256`, 1% filter, all threads, c4d / c4 / c4a: 1M docs 1.15x / 1.16x / 1.02x, 100k docs 1.52x / 1.50x / 1.05x. Codes and `state_hash` are identical over 200,000 rows on all three and in tests at every norm.
+**Rejected:** One loop with the flush inside: about 2.6x slower than the split loops on an M5.
+**Refs:** `prepare_unit_into` and `round_code` in `rust/src/quant.rs`; D-176.
+
+## D-176 IMPLEMENTED: One page-in hint per 4 KiB of exact rows (2026-12-25)
+**Decision:** On Linux a mapped store calls `madvise(MADV_WILLNEED)` once per 4 KiB granule. When a query takes a major page fault, its stores forget which granules were hinted and hint them again.
+**Why:** The call takes the address space's lock also for cached pages, once per query and run of rows. Alone at `Q=256`, 1% filter, all threads, c4d / c4 / c4a: 1M docs 1.12x / 1.15x / 1.26x, 100k docs 1.42x / 1.40x / 2.15x. With D-175 at 1M docs: 1.30x / 1.27x / 1.30x, no resolved cell more than 2% slower.
+**Little memory:** Batches of 32 over 100k 1536-dimension rows, all threads, with the process limited to about 300 MB, against a hint per query, c4d / c4 / c4a: p50 1.01x / 1.00x / 0.99x, bytes read 1.02x / 1.04x / 1.00x. Limits fixed before the run: 1.05x and 1.10x, with over 1,000 major faults per run. c4d was run again to reach that count; on c4 it is 831 to 1,592.
+**Rejected:** No hints: p50 of a cold store doubles on c4d and it reads 10x the bytes. `posix_fadvise` instead: gains less, 1.03x / 1.05x / 1.10x at 1M docs.
+**Not measured:** L2 and Dot at 1M docs; network disks slower than Hyperdisk Balanced.
+**Refs:** `MappedRows` and `after_exact_reads` in `rust/src/engine/exact.rs`; D-175.

@@ -540,6 +540,34 @@ mod tests {
             .collect()
     }
 
+    /// A folded index must hold exactly the slots it replaces, all of them slots of the store.
+    #[test]
+    fn a_folded_index_of_another_length_is_refused() {
+        let v = |n: usize| {
+            let mut v = Vectors::new(VerifiedIndex::empty(24).unwrap(), &[]).unwrap();
+            let r = rows(n, v.padded_dim(), 9);
+            v.push_batch(&r, &vec![1 << 20; n]).unwrap();
+            v
+        };
+        let index = |n: usize| {
+            let (r, pd) = (v(n), v(1).padded_dim());
+            let mut scratch = vec![0; pd];
+            let rows: Vec<i16> = (0..n)
+                .flat_map(|s| r.exact_row(s, &mut scratch)[..24].to_vec())
+                .collect();
+            VerifiedIndex::from_i16_in_memory(24, rows).unwrap()
+        };
+        let mut store = v(5);
+        assert_eq!(store.push_batch(&[], &[]).unwrap(), 5);
+        assert!(store.part_of(index(3), 3).is_ok());
+        for (rows, slots) in [(3, 4), (6, 6)] {
+            assert!(matches!(
+                store.part_of(index(rows), slots),
+                Err(crate::error::UltrafineError::CorruptIndex(_))
+            ));
+        }
+    }
+
     /// Writes under held clones (readers' snapshots) take the new-part and merge path; every
     /// layout must answer like one index over the same rows, and every clone keeps its rows.
     #[test]
