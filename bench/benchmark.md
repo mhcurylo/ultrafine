@@ -97,6 +97,15 @@ one thread each fill the budget (ultrafine and FAISS Flat, `threads=1`).
   connection and gets none. Qdrant Edge and PDX get none: their bindings hold the GIL during a query,
   so callers in one process run one at a time.
 
+## Timing and grading
+
+- `runner.timed` freezes the heap (`gc.freeze`) before a timed loop. Python's garbage collection stays on, but a full collection
+  does not walk the harness's payload dicts (1M of them at 1M rows), which would add its pause to whichever call triggers it.
+- ExSet compares the f64 scores of the answer with those of the f64 top-k, without tolerance. The score of a row may not depend on
+  the other rows scored with it, so the grader uses `einsum` per row and no BLAS.
+- Mem0 churn: 5 repeats, every store once per repeat in a new shuffled order, each run from an empty store. The row is the run
+  with the median ops/s; `ops_per_sec_runs` holds all of them. Errors and resurrections are summed over the 5 runs.
+
 ## Comparing runs
 
 - Compare rows only within one run, or across runs on the same machine type whose sources did not change in between.

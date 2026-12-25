@@ -1118,6 +1118,8 @@ def main() -> None:
                     rows.append((rid, [
                         anon.engine(str(row.get("engine"))),
                         fmt(row.get("ops_per_sec"), 0),
+                        "—" if not row.get("ops_per_sec_runs") else
+                        f"{fmt(min(row['ops_per_sec_runs']), 0)}–{fmt(max(row['ops_per_sec_runs']), 0)} ({row['reps']})",
                         f"{row.get('n_ops', '—')} / {fmt(row.get('wall_s'), 1)}",
                         str(row.get("durability", "—")),
                         fmt(ops.get("search", {}).get("p50_ms"), 2),
@@ -1132,7 +1134,7 @@ def main() -> None:
                         f"{row.get('errors', 0)}/{row.get('resurrections', 0)}",
                     ]))
                 md.extend(render_table(
-                    ["Engine", "Ops/s", "Ops / s window", "Durability", "Search p50", "Insert p50", "Update p50", "Delete p50",
+                    ["Engine", "Ops/s", "Ops/s range (runs)", "Ops / s window", "Durability", "Search p50", "Insert p50", "Update p50", "Delete p50",
                      "Search p99", "Write p99 (worst op)", "Max ms", "Ops >50 ms", "Ckpt + compact", "Err/Resurr"],
                     rows, dirty_runs,
                 ))

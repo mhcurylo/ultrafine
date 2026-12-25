@@ -12,6 +12,7 @@ Two references:
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from typing import Any
 
 import numpy as np
 
@@ -120,7 +121,9 @@ def exset_tie_safe(
 ) -> float:
     """Share of queries whose prediction has k distinct allowed rows whose sorted f64 score
     multiset equals `gt`'s. Any tie-break at rank k passes; dropping a strict winner (> k-th
-    score) for extra tied rows fails. Zero epsilon."""
+    score) for extra tied rows fails. Zero epsilon, so a row's score must not depend on the rows
+    scored with it: `einsum` sums each row alone, while BLAS `gemv` (`sub @ q64`) can round a row
+    differently by its position in `sub`."""
     ok = 0
     allow = None if allowed is None else set(np.asarray(allowed).tolist())
     n_docs = len(D)
@@ -141,7 +144,8 @@ def exset_tie_safe(
                 diff = sub - q64
                 d2: np.ndarray = np.einsum("ij,ij->i", diff, diff)
                 return d2
-            return sub @ q64
+            ip: np.ndarray = np.einsum("ij,j->i", sub, q64)
+            return ip
 
         ok += bool(np.array_equal(np.sort(sc(p)), np.sort(sc([int(x) for x in g]))))
     return ok / len(gt)
@@ -206,3 +210,17 @@ def rss_split_mb() -> dict[str, float | None]:
     except OSError:
         pass
     return out
+
+
+def median_run(runs: list[dict[str, Any]]) -> dict[str, Any]:
+    """The run with the median `ops_per_sec` (the lower one of an even count), so its latencies belong
+    to one real run, plus every run's `ops_per_sec` in run order. `errors` and `resurrections` are
+    summed over all runs."""
+    row = dict(sorted(runs, key=lambda r: r["ops_per_sec"])[(len(runs) - 1) // 2])
+    row["reps"] = len(runs)
+    row["ops_per_sec_runs"] = [r["ops_per_sec"] for r in runs]
+    row["max_ms_runs"] = [max((v["max_ms"] for v in r["op_latencies"].values() if v), default=0.0) for r in runs]
+    row["errors"] = sum(r["errors"] for r in runs)
+    row["sample_errors"] = [e for r in runs for e in r["sample_errors"]][:3]
+    row["resurrections"] = sum(r["resurrections"] for r in runs)
+    return row

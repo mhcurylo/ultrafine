@@ -22,6 +22,7 @@ engine lock counts wherever it falls, and `qps * mean latency = callers` (Little
 
 from __future__ import annotations
 
+import gc
 import re
 import threading
 import time
@@ -140,7 +141,20 @@ def timed(one_pass: Callable[[int], Pass], callers: int = 1, setup: Callable[[],
     of wall time: `(latencies ms, prep s, passes over all callers, wall s, process-tree CPU s, caller 0's first pass, peak
     cores)`. With `callers > 1` each Python thread runs `setup`, loops from one barrier and
     finishes the pass it is in at the deadline; an exception in any thread is raised after all
-    have joined."""
+    have joined.
+
+    Objects alive at the start are frozen (`gc.freeze`) for the duration. Collection stays on, but a
+    full one no longer walks the harness's own heap: a payload dict per row is 1M dicts, and a walk
+    over them (16 ms on EPYC 9B45) would land on whichever engine's call triggers it."""
+    gc.collect()
+    gc.freeze()
+    try:
+        return _timed(one_pass, callers, setup)
+    finally:
+        gc.unfreeze()
+
+
+def _timed(one_pass: Callable[[int], Pass], callers: int, setup: Callable[[], None]) -> Timed:
     if callers == 1:
         peak_begin()
         c0, w0 = tree_cpu_s(), time.perf_counter()

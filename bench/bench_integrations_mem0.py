@@ -13,11 +13,13 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import argparse
+from functools import partial
 import gc
 import itertools
 import json
 import os
 from pathlib import Path
+import random
 import shutil
 import subprocess
 import tempfile
@@ -52,6 +54,9 @@ QDRANT_GRPC_PORT = 16338
 # are distinct and delete slots stay inside the base set's second half.
 CHURN_WINDOW_S = 3.0
 MAX_CHURN_OPS = 40_000
+# Every engine runs this often, in a new shuffled order per repeat: single runs of
+# one engine on one VM differ by 20% and more.
+CHURN_REPS = 5
 # Operations slower than this are listed one by one (`slow_ops`), so a stall shows next to the p50s.
 SLOW_OP_MS = 50.0
 MAX_SLOW_OPS = 100
@@ -266,14 +271,16 @@ def bench_concurrent_churn(
         )
         return res
 
-    rows: list[dict[str, Any]] = []
-    # 1. UltrafineMem0VectorStore, persisted like every competitor here, under each public
-    # `fsync_policy`. `every_op` is a full barrier per write (stricter than every competitor);
-    # `batched` matches what the competitors guarantee (kill -9 safe, bench/durability_probe.py).
-    for policy in ("every_op", "group_commit", "batched", "none"):
-        label = f"UltrafineMem0VectorStore ({policy})"
-        durability = DURABILITY[f"ultrafine {policy}"]
-        uf_dir = tmp_dir / f"mem0_uf_{policy}"
+    # A new path per run: Chroma caches its open database by path for the life of the process.
+    def fresh_dir() -> Path:
+        return Path(tempfile.mkdtemp(prefix="churn_", dir=tmp_dir))
+
+    # One build-run-drop per engine; each run starts from an empty store. ultrafine is persisted like
+    # every competitor here, under each public `fsync_policy`. `every_op` is a full barrier per write
+    # (stricter than every competitor); `batched` matches what the competitors guarantee (kill -9
+    # safe, bench/durability_probe.py).
+    def ultrafine(policy: str) -> dict[str, Any]:
+        uf_dir = fresh_dir()
         uf = UltrafineMem0VectorStore(
             collection_name="mem0_churn",
             embedding_model_dims=dim,
@@ -281,40 +288,51 @@ def bench_concurrent_churn(
             path=str(uf_dir),
             fsync_policy=policy,
         )
-        rows.append(run_churn_for(label, uf))
-        rows[-1]["durability"] = durability
-        rows[-1]["fsync_policy"] = policy
+        row = run_churn_for(f"UltrafineMem0VectorStore ({policy})", uf)
+        row["durability"] = DURABILITY[f"ultrafine {policy}"]
+        row["fsync_policy"] = policy
         del uf
         shutil.rmtree(uf_dir, ignore_errors=True)
-    if only_ultrafine:
-        gc.collect()
-        return rows
+        return row
 
-    # 2. Mem0 ChromaDB
-    ch_dir = tmp_dir / "mem0_ch"
-    ch = Mem0Chroma(collection_name="mem0_churn", path=str(ch_dir))
-    rows.append(run_churn_for("Mem0 ChromaDB", ch))
-    rows[-1]["durability"] = DURABILITY["chroma"]
-    del ch
-    shutil.rmtree(ch_dir, ignore_errors=True)
+    def chroma() -> dict[str, Any]:
+        ch_dir = fresh_dir()
+        ch = Mem0Chroma(collection_name="mem0_churn", path=str(ch_dir))
+        row = run_churn_for("Mem0 ChromaDB", ch)
+        row["durability"] = DURABILITY["chroma"]
+        del ch
+        shutil.rmtree(ch_dir, ignore_errors=True)
+        return row
 
-    # 3. Mem0 Qdrant (HTTP localhost server)
-    qd = Mem0Qdrant(collection_name="mem0_churn_qd", embedding_model_dims=dim, client=q_client)
-    rows.append(run_churn_for("Mem0 Qdrant (server)", qd))
-    rows[-1]["durability"] = DURABILITY["qdrant"]
-    q_client.delete_collection("mem0_churn_qd")
-    del qd
+    # HTTP localhost server.
+    def qdrant() -> dict[str, Any]:
+        qd = Mem0Qdrant(collection_name="mem0_churn_qd", embedding_model_dims=dim, client=q_client)
+        row = run_churn_for("Mem0 Qdrant (server)", qd)
+        row["durability"] = DURABILITY["qdrant"]
+        q_client.delete_collection("mem0_churn_qd")
+        return row
 
-    # 4. Mem0 FAISS (mutex-guarded because mem0.FAISS mutates non-threadsafe C++ index + dict)
-    fa_dir = tmp_dir / "mem0_fa"
-    fa = Mem0FAISS(collection_name="mem0_churn", path=str(fa_dir), embedding_model_dims=dim, distance_strategy="cosine", normalize_L2=True)
-    rows.append(run_churn_for("Mem0 FAISS (mutex O(N) rebuild)", fa, op_lock=threading.Lock()))
-    rows[-1]["durability"] = DURABILITY["faiss"]
-    del fa
-    shutil.rmtree(fa_dir, ignore_errors=True)
+    # Mutex-guarded because mem0.FAISS mutates a non-threadsafe C++ index and a dict.
+    def faiss() -> dict[str, Any]:
+        fa_dir = fresh_dir()
+        fa = Mem0FAISS(collection_name="mem0_churn", path=str(fa_dir), embedding_model_dims=dim, distance_strategy="cosine", normalize_L2=True)
+        row = run_churn_for("Mem0 FAISS (mutex O(N) rebuild)", fa, op_lock=threading.Lock())
+        row["durability"] = DURABILITY["faiss"]
+        del fa
+        shutil.rmtree(fa_dir, ignore_errors=True)
+        return row
 
-    gc.collect()
-    return rows
+    runs = [partial(ultrafine, p) for p in ("every_op", "group_commit", "batched", "none")]
+    if not only_ultrafine:
+        runs += [chroma, qdrant, faiss]
+    reps: list[list[dict[str, Any]]] = [[] for _ in runs]
+    rng = random.Random(0)
+    for rep in range(CHURN_REPS):
+        print(f"  -- repeat {rep + 1} of {CHURN_REPS}", flush=True)
+        for i in rng.sample(range(len(runs)), len(runs)):
+            reps[i].append(runs[i]())
+            gc.collect()
+    return [metrics.median_run(r) for r in reps]
 
 
 def bench_score_normalization(D_1k: np.ndarray, q: np.ndarray) -> dict[str, Any]:

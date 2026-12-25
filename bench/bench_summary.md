@@ -10,8 +10,8 @@
 | Machine | Arch | CPU | Cores | RAM | OS | Cache | Runs | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Neoverse-V2 (8c, aarch64) | aarch64 | Neoverse-V2 | 8 | 31 GB | Linux 7.0 | L2 16 MiB (8 instances), L3 80 MiB (1 instance) | R1@09e75ed47e | Fleet `v041`, published 0.4.1 wheel and crates, bench code `09e75ed`, c4a-standard-8 (Axion, Neoverse V2, 8 cores), europe-west1-b. Passes t = 8, 4, 1. - 0 `!! FAILED` steps; 14/14 `[cores] budget ... -> ok` lines. - Against the 0.4.0 run, 31 of 36 competitor rows of `batch_competitors` on 8 threads are within 5%; FAISS Flat with the 1% filter is 16% slower at 1 thread. |
-| AMD EPYC 9B45 (4c, x86_64) | x86_64 | AMD EPYC 9B45 | 4 | 30 GB | Linux 7.0 | L2 4 MiB (4 instances), L3 32 MiB (1 instance) | R2@09e75ed47e | Fleet `v041`, published 0.4.1 wheel and crates, bench code `09e75ed`, c4d-standard-8 with `--threads-per-core=1` (AMD EPYC 9B45, 4 cores), europe-west4-a. Passes t = 4, 1. - 0 `!! FAILED` steps; 12/12 `[cores] budget ... -> ok` lines. - Slower VM than in the 0.4.0 run: one unfiltered query on 4 threads takes 18% to 29% longer in FAISS Flat, Qdrant exact and Qdrant Edge exact. - arXiv 100k on 4 threads (2.21 ms) is barely faster than on 1 (2.26 ms). In the side-by-side run of 0.4.0 and 0.4.1 on another c4d VM the same day, 0.4.1 took 1.33 ms on 4 threads (`bench/report-0.4.1.md`). - One query on 4 threads against 1, `standalone_pareto`: ultrafine 0.89x to 1.17x, FAISS Flat 0.53x to 1.03x, with 3.7 to 4.0 cores busy. In the three earlier c4d runs ultrafine gained 1.4x to 1.9x and FAISS Flat 0.6x to 1.3x. The cause was not measured; busy threads without a gain point to memory. A batch of 256 is not affected (915 QPS). |
-| INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.30GHz (4c, x86_64) | x86_64 | INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.30GHz | 4 | 29 GB | Linux 7.0 | L2 8 MiB (4 instances), L3 260 MiB (1 instance) | R3@09e75ed47e | Fleet `v041`, published 0.4.1 wheel and crates, bench code `09e75ed`, c4-standard-8 with `--threads-per-core=1` (Intel Xeon Platinum 8581C, 4 cores), europe-west4-a. Passes t = 4, 1. - 0 `!! FAILED` steps; 12/12 `[cores] budget ... -> ok` lines. - Slower VM than in the 0.4.0 run: in `batch_competitors` on all cores the other engines take 5% to 33% longer. - FAISS SQ8 at 1 core takes 75% to 77% longer than in the 0.4.0 run on SIFT 1M and on 100k x 1536. Not explained. |
+| AMD EPYC 9B45 (4c, x86_64) | x86_64 | AMD EPYC 9B45 | 4 | 30 GB | Linux 7.0 | L2 4 MiB (4 instances), L3 32 MiB (1 instance) | R2@09e75ed47e | Fleet `v041`, published 0.4.1 wheel and crates, bench code `09e75ed`, c4d-standard-8 with `--threads-per-core=1` (AMD EPYC 9B45, 4 cores), europe-west4-a. Passes t = 4, 1. - 0 `!! FAILED` steps; 12/12 `[cores] budget ... -> ok` lines. - Slower VM than in the 0.4.0 run: one unfiltered query on 4 threads takes 18% to 29% longer in FAISS Flat, Qdrant exact and Qdrant Edge exact. - arXiv 100k on 4 threads (2.21 ms) is barely faster than on 1 (2.26 ms). In the side-by-side run of 0.4.0 and 0.4.1 on another c4d VM the same day, 0.4.1 took 1.33 ms on 4 threads (`bench/report-0.4.1.md`). - One query on 4 threads against 1, `standalone_pareto`: ultrafine 0.89x to 1.17x, FAISS Flat 0.53x to 1.03x, with 3.7 to 4.0 cores busy. In the three earlier c4d runs ultrafine gained 1.4x to 1.9x and FAISS Flat 0.6x to 1.3x. The cause was not measured; busy threads without a gain point to memory. A batch of 256 is not affected (915 QPS). - ExSet against FP32 is too low on this machine: the grader's `gemv` rounded a row's score by its position in the answer, so some correct answers failed. The JSON files keep the values as graded. The true ExSet is at least `1 - k * (1 - recall)`. ultrafine on arXiv 1M, regraded: 0.996 without a filter and 0.992 at the 1% filter (256 queries), 0.995 (200 queries). |
+| INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.30GHz (4c, x86_64) | x86_64 | INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.30GHz | 4 | 29 GB | Linux 7.0 | L2 8 MiB (4 instances), L3 260 MiB (1 instance) | R3@09e75ed47e | Fleet `v041`, published 0.4.1 wheel and crates, bench code `09e75ed`, c4-standard-8 with `--threads-per-core=1` (Intel Xeon Platinum 8581C, 4 cores), europe-west4-a. Passes t = 4, 1. - 0 `!! FAILED` steps; 12/12 `[cores] budget ... -> ok` lines. - Slower VM than in the 0.4.0 run: in `batch_competitors` on all cores the other engines take 5% to 33% longer. - FAISS SQ8 at 1 core takes 75% to 77% longer than in the 0.4.0 run on SIFT 1M and on 100k x 1536. Not explained. - ExSet against FP32 is too low on this machine: the grader's `gemv` rounded a row's score by its position in the answer, so some correct answers failed. The JSON files keep the values as graded. The true ExSet is at least `1 - k * (1 - recall)`. ultrafine on arXiv 1M, regraded: 0.996 without a filter and 0.992 at the 1% filter (256 queries), 0.995 (200 queries). |
 
 ## Neoverse-V2 (8c, aarch64) (aarch64, 8 cores, 31 GB, Linux 7.0)
 
@@ -524,15 +524,15 @@ zvec_ram opens lazily: its first query copies the vectors into private memory (�
 
 #### Memory Store Integration — Concurrent Churn
 
-| Engine | Ops/s | Ops / s window | Durability | Search p50 | Insert p50 | Update p50 | Delete p50 | Search p99 | Write p99 (worst op) | Max ms | Ops >50 ms | Ckpt + compact | Err/Resurr |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Mem0 ChromaDB | 73 | 226 / 3.1 | no full barrier per write (1.15 ms): kill -9 safe | 133.39 | 89.62 | 41.23 | 59.91 | 396.5 | 149.2 | 417 | 180 | — | 0/0 |
-| Mem0 FAISS (mutex O(N) rebuild) | 19 | 66 / 3.2 | none (in-memory; save writes a snapshot) | 500.02 | 230.73 | 351.24 | 532.89 | 549.1 | 549.3 | 549 | 61 | — | 0/0 |
-| Mem0 Qdrant (server) | 2,387 | 7168 / 3.0 | page cache per write, WAL flushed every 5 s: kill -9 safe | 1.98 | 4.16 | 4.68 | 4.41 | 4.2 | 10.4 | 18 | 0 | — | 0/0 |
-| UltrafineMem0VectorStore (batched) | 8,721 | 26171 / 3.0 | page cache per write, barrier every 64 ops / flush: kill -9 safe | 0.87 | 0.58 | 0.76 | 0.78 | 1.4 | 2.8 | 117 | 16 | 4 | 0/0 |
-| UltrafineMem0VectorStore (every_op) | 1,694 | 5091 / 3.0 | full barrier per write (sync_data: F_FULLFSYNC on macOS, fdatasync on Linux): power-loss safe | 0.35 | 8.13 | 9.20 | 9.17 | 0.5 | 12.4 | 51 | 5 | 1 | 0/0 |
-| UltrafineMem0VectorStore (group_commit) | 5,357 | 16079 / 3.0 | barrier per write, shared by concurrent writers, outside the store lock: power-loss safe for acked writes | 0.42 | 2.23 | 2.24 | 2.46 | 0.8 | 5.1 | 117 | 8 | 2 | 0/0 |
-| UltrafineMem0VectorStore (none) | 8,303 | 24916 / 3.0 | WAL appended per write, never synced by the store: no power-loss guarantee | 0.99 | 0.57 | 0.74 | 0.81 | 1.6 | 1.4 | 110 | 16 | 4 | 0/0 |
+| Engine | Ops/s | Ops/s range (runs) | Ops / s window | Durability | Search p50 | Insert p50 | Update p50 | Delete p50 | Search p99 | Write p99 (worst op) | Max ms | Ops >50 ms | Ckpt + compact | Err/Resurr |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Mem0 ChromaDB | 73 | — | 226 / 3.1 | no full barrier per write (1.15 ms): kill -9 safe | 133.39 | 89.62 | 41.23 | 59.91 | 396.5 | 149.2 | 417 | 180 | — | 0/0 |
+| Mem0 FAISS (mutex O(N) rebuild) | 19 | — | 66 / 3.2 | none (in-memory; save writes a snapshot) | 500.02 | 230.73 | 351.24 | 532.89 | 549.1 | 549.3 | 549 | 61 | — | 0/0 |
+| Mem0 Qdrant (server) | 2,387 | — | 7168 / 3.0 | page cache per write, WAL flushed every 5 s: kill -9 safe | 1.98 | 4.16 | 4.68 | 4.41 | 4.2 | 10.4 | 18 | 0 | — | 0/0 |
+| UltrafineMem0VectorStore (batched) | 8,721 | — | 26171 / 3.0 | page cache per write, barrier every 64 ops / flush: kill -9 safe | 0.87 | 0.58 | 0.76 | 0.78 | 1.4 | 2.8 | 117 | 16 | 4 | 0/0 |
+| UltrafineMem0VectorStore (every_op) | 1,694 | — | 5091 / 3.0 | full barrier per write (sync_data: F_FULLFSYNC on macOS, fdatasync on Linux): power-loss safe | 0.35 | 8.13 | 9.20 | 9.17 | 0.5 | 12.4 | 51 | 5 | 1 | 0/0 |
+| UltrafineMem0VectorStore (group_commit) | 5,357 | — | 16079 / 3.0 | barrier per write, shared by concurrent writers, outside the store lock: power-loss safe for acked writes | 0.42 | 2.23 | 2.24 | 2.46 | 0.8 | 5.1 | 117 | 8 | 2 | 0/0 |
+| UltrafineMem0VectorStore (none) | 8,303 | — | 24916 / 3.0 | WAL appended per write, never synced by the store: no power-loss guarantee | 0.99 | 0.57 | 0.74 | 0.81 | 1.6 | 1.4 | 110 | 16 | 4 | 0/0 |
 
 Mem0 Qdrant (server) flushes its WAL every 5 s and the window is 3.0 s, so its times may include no flush.
 
@@ -977,15 +977,15 @@ zvec_ram opens lazily: its first query copies the vectors into private memory (�
 
 #### Memory Store Integration — Concurrent Churn
 
-| Engine | Ops/s | Ops / s window | Durability | Search p50 | Insert p50 | Update p50 | Delete p50 | Search p99 | Write p99 (worst op) | Max ms | Ops >50 ms | Ckpt + compact | Err/Resurr |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Mem0 ChromaDB | 115 | 348 / 3.0 | no full barrier per write (1.15 ms): kill -9 safe | 38.83 | 31.36 | 23.05 | 9.85 | 104.6 | 61.8 | 349 | 72 | — | 0/0 |
-| Mem0 FAISS (mutex O(N) rebuild) | 23 | 72 / 3.2 | none (in-memory; save writes a snapshot) | 61.12 | 70.68 | 299.58 | 69.51 | 353.3 | 502.5 | 507 | 52 | — | 0/0 |
-| Mem0 Qdrant (server) | 1,584 | 4755 / 3.0 | page cache per write, WAL flushed every 5 s: kill -9 safe | 1.29 | 1.92 | 3.10 | 2.91 | 7.1 | 14.1 | 21 | 0 | — | 0/0 |
-| UltrafineMem0VectorStore (batched) | 12,467 | 37404 / 3.0 | page cache per write, barrier every 64 ops / flush: kill -9 safe | 0.38 | 0.14 | 0.10 | 0.10 | 0.9 | 2.1 | 101 | 8 | 5 | 0/0 |
-| UltrafineMem0VectorStore (every_op) | 1,749 | 5250 / 3.0 | full barrier per write (sync_data: F_FULLFSYNC on macOS, fdatasync on Linux): power-loss safe | 0.20 | 3.87 | 4.40 | 4.30 | 0.5 | 8.6 | 43 | 0 | 1 | 0/0 |
-| UltrafineMem0VectorStore (group_commit) | 3,642 | 10929 / 3.0 | barrier per write, shared by concurrent writers, outside the store lock: power-loss safe for acked writes | 0.31 | 2.03 | 1.54 | 1.32 | 0.6 | 3.3 | 104 | 4 | 2 | 0/0 |
-| UltrafineMem0VectorStore (none) | 9,044 | 27135 / 3.0 | WAL appended per write, never synced by the store: no power-loss guarantee | 0.50 | 0.13 | 0.08 | 0.10 | 2.0 | 0.3 | 107 | 6 | 4 | 0/0 |
+| Engine | Ops/s | Ops/s range (runs) | Ops / s window | Durability | Search p50 | Insert p50 | Update p50 | Delete p50 | Search p99 | Write p99 (worst op) | Max ms | Ops >50 ms | Ckpt + compact | Err/Resurr |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Mem0 ChromaDB | 115 | — | 348 / 3.0 | no full barrier per write (1.15 ms): kill -9 safe | 38.83 | 31.36 | 23.05 | 9.85 | 104.6 | 61.8 | 349 | 72 | — | 0/0 |
+| Mem0 FAISS (mutex O(N) rebuild) | 23 | — | 72 / 3.2 | none (in-memory; save writes a snapshot) | 61.12 | 70.68 | 299.58 | 69.51 | 353.3 | 502.5 | 507 | 52 | — | 0/0 |
+| Mem0 Qdrant (server) | 1,584 | — | 4755 / 3.0 | page cache per write, WAL flushed every 5 s: kill -9 safe | 1.29 | 1.92 | 3.10 | 2.91 | 7.1 | 14.1 | 21 | 0 | — | 0/0 |
+| UltrafineMem0VectorStore (batched) | 12,467 | — | 37404 / 3.0 | page cache per write, barrier every 64 ops / flush: kill -9 safe | 0.38 | 0.14 | 0.10 | 0.10 | 0.9 | 2.1 | 101 | 8 | 5 | 0/0 |
+| UltrafineMem0VectorStore (every_op) | 1,749 | — | 5250 / 3.0 | full barrier per write (sync_data: F_FULLFSYNC on macOS, fdatasync on Linux): power-loss safe | 0.20 | 3.87 | 4.40 | 4.30 | 0.5 | 8.6 | 43 | 0 | 1 | 0/0 |
+| UltrafineMem0VectorStore (group_commit) | 3,642 | — | 10929 / 3.0 | barrier per write, shared by concurrent writers, outside the store lock: power-loss safe for acked writes | 0.31 | 2.03 | 1.54 | 1.32 | 0.6 | 3.3 | 104 | 4 | 2 | 0/0 |
+| UltrafineMem0VectorStore (none) | 9,044 | — | 27135 / 3.0 | WAL appended per write, never synced by the store: no power-loss guarantee | 0.50 | 0.13 | 0.08 | 0.10 | 2.0 | 0.3 | 107 | 6 | 4 | 0/0 |
 
 Mem0 Qdrant (server) flushes its WAL every 5 s and the window is 3.0 s, so its times may include no flush.
 
@@ -1417,15 +1417,15 @@ zvec_ram opens lazily: its first query copies the vectors into private memory (�
 
 #### Memory Store Integration — Concurrent Churn
 
-| Engine | Ops/s | Ops / s window | Durability | Search p50 | Insert p50 | Update p50 | Delete p50 | Search p99 | Write p99 (worst op) | Max ms | Ops >50 ms | Ckpt + compact | Err/Resurr |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Mem0 ChromaDB | 97 | 294 / 3.0 | no full barrier per write (1.15 ms): kill -9 safe | 52.64 | 36.48 | 26.39 | 10.19 | 115.2 | 62.3 | 123 | 84 | — | 0/0 |
-| Mem0 FAISS (mutex O(N) rebuild) | 20 | 64 / 3.1 | none (in-memory; save writes a snapshot) | 12.13 | 243.77 | 275.54 | 197.65 | 648.7 | 651.4 | 661 | 44 | — | 0/0 |
-| Mem0 Qdrant (server) | 1,509 | 4530 / 3.0 | page cache per write, WAL flushed every 5 s: kill -9 safe | 1.79 | 2.07 | 3.18 | 3.13 | 6.1 | 13.0 | 17 | 0 | — | 0/0 |
-| UltrafineMem0VectorStore (batched) | 6,396 | 19191 / 3.0 | page cache per write, barrier every 64 ops / flush: kill -9 safe | 0.69 | 0.34 | 0.28 | 0.31 | 1.4 | 2.3 | 127 | 4 | 3 | 0/0 |
-| UltrafineMem0VectorStore (every_op) | 1,885 | 5658 / 3.0 | full barrier per write (sync_data: F_FULLFSYNC on macOS, fdatasync on Linux): power-loss safe | 0.40 | 2.95 | 4.10 | 4.08 | 0.5 | 5.7 | 51 | 4 | 1 | 0/0 |
-| UltrafineMem0VectorStore (group_commit) | 3,002 | 9009 / 3.0 | barrier per write, shared by concurrent writers, outside the store lock: power-loss safe for acked writes | 0.59 | 1.48 | 2.26 | 1.43 | 1.0 | 3.4 | 120 | 5 | 2 | 0/0 |
-| UltrafineMem0VectorStore (none) | 6,160 | 18485 / 3.0 | WAL appended per write, never synced by the store: no power-loss guarantee | 0.72 | 0.34 | 0.29 | 0.33 | 1.4 | 0.5 | 121 | 4 | 3 | 0/0 |
+| Engine | Ops/s | Ops/s range (runs) | Ops / s window | Durability | Search p50 | Insert p50 | Update p50 | Delete p50 | Search p99 | Write p99 (worst op) | Max ms | Ops >50 ms | Ckpt + compact | Err/Resurr |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Mem0 ChromaDB | 97 | — | 294 / 3.0 | no full barrier per write (1.15 ms): kill -9 safe | 52.64 | 36.48 | 26.39 | 10.19 | 115.2 | 62.3 | 123 | 84 | — | 0/0 |
+| Mem0 FAISS (mutex O(N) rebuild) | 20 | — | 64 / 3.1 | none (in-memory; save writes a snapshot) | 12.13 | 243.77 | 275.54 | 197.65 | 648.7 | 651.4 | 661 | 44 | — | 0/0 |
+| Mem0 Qdrant (server) | 1,509 | — | 4530 / 3.0 | page cache per write, WAL flushed every 5 s: kill -9 safe | 1.79 | 2.07 | 3.18 | 3.13 | 6.1 | 13.0 | 17 | 0 | — | 0/0 |
+| UltrafineMem0VectorStore (batched) | 6,396 | — | 19191 / 3.0 | page cache per write, barrier every 64 ops / flush: kill -9 safe | 0.69 | 0.34 | 0.28 | 0.31 | 1.4 | 2.3 | 127 | 4 | 3 | 0/0 |
+| UltrafineMem0VectorStore (every_op) | 1,885 | — | 5658 / 3.0 | full barrier per write (sync_data: F_FULLFSYNC on macOS, fdatasync on Linux): power-loss safe | 0.40 | 2.95 | 4.10 | 4.08 | 0.5 | 5.7 | 51 | 4 | 1 | 0/0 |
+| UltrafineMem0VectorStore (group_commit) | 3,002 | — | 9009 / 3.0 | barrier per write, shared by concurrent writers, outside the store lock: power-loss safe for acked writes | 0.59 | 1.48 | 2.26 | 1.43 | 1.0 | 3.4 | 120 | 5 | 2 | 0/0 |
+| UltrafineMem0VectorStore (none) | 6,160 | — | 18485 / 3.0 | WAL appended per write, never synced by the store: no power-loss guarantee | 0.72 | 0.34 | 0.29 | 0.33 | 1.4 | 0.5 | 121 | 4 | 3 | 0/0 |
 
 Mem0 Qdrant (server) flushes its WAL every 5 s and the window is 3.0 s, so its times may include no flush.
 

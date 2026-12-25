@@ -246,8 +246,9 @@ print(f'type completeness: {len(symbols)} symbols known')"#;
     run_cmd(root, py, &["-c", script], &[]);
 }
 
-/// mypy and unit tests for `bench/invariance`, resolved against `bench/.venv` (mypy itself runs
-/// from `.venv-test`; bench/pyproject.toml does not list it). Skipped when `bench/.venv` is absent.
+/// mypy for `bench/invariance` and the unit tests of `bench/invariance` and `bench/harness`,
+/// resolved against `bench/.venv` (mypy itself runs from `.venv-test`; bench/pyproject.toml does
+/// not list it). Skipped when `bench/.venv` is absent.
 fn bench_invariance(root: &Path, venv: &Path) {
     let bench_py = root.join("bench/.venv/bin/python");
     if !bench_py.exists() {
@@ -279,6 +280,7 @@ fn bench_invariance(root: &Path, venv: &Path) {
             "-p",
             "no:cacheprovider",
             "bench/invariance",
+            "bench/harness",
         ],
         &[],
     );

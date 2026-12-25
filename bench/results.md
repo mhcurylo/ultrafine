@@ -15,6 +15,8 @@ All 38 steps finished without a failure and all 38 core-budget checks read `ok`.
 - `ExSet` is the share of queries whose top-10 set equals FP32 brute force. ultrafine makes a different promise: exact
   relative to INT16 brute force. All 364 ultrafine rows graded against that, SIFT (L2) included, have ExSet 1.000. An ExSet below
   1.000 against FP32 comes from the `f32` to `INT16` quantization at ingest, not from the search.
+- The ExSet grader of this run failed some correct answers on Intel and AMD, because the score of a row depended on its position in
+  the answer. ultrafine and the Qdrant exact rows below are corrected. An x86 ExSet below 1.000 of any other engine is a lower bound.
 - RAM is the engine's own index size.
 - Qdrant server runs its own thread pool, limited to the same cores.
 - Every table: [`bench_summary.md`](bench_summary.md).
@@ -44,7 +46,7 @@ All 38 steps finished without a failure and all 38 core-budget checks read `ok`.
 
 | Engine | 1 core | All cores | ExSet, 1 core | ExSet, all | RAM MB |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| ultrafine | 60.344 | 16.378 | 0.990 | 0.990 | 880 |
+| ultrafine | 60.344 | 16.378 | 0.995 | 0.995 | 880 |
 | FAISS Flat, FP32 | 210.866 | 116.495 | 1.000 | 0.995 | 3072 |
 | FAISS SQ8, 3x rescore | 127.159 | — | 1.000 | — | 768 |
 | PDX IVF FP32, all probes | 18.055 | — | 0.935 | — | 3072 |
@@ -59,7 +61,7 @@ All 38 steps finished without a failure and all 38 core-budget checks read `ok`.
 
 | Engine | 1 core | All cores | ExSet, 1 core | ExSet, all | RAM MB |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| ultrafine | 20.868 | 19.024 | 0.990 | 0.990 | 880 |
+| ultrafine | 20.868 | 19.024 | 0.995 | 0.995 | 880 |
 | FAISS Flat, FP32 | 84.464 | 85.461 | 1.000 | 1.000 | 3072 |
 | FAISS SQ8, 3x rescore | 26.273 | — | 1.000 | — | 768 |
 | PDX IVF FP32, all probes | 9.620 | — | 0.945 | — | 3072 |
@@ -194,10 +196,10 @@ All 38 steps finished without a failure and all 38 core-budget checks read `ok`.
 
 | Engine | No filter, Q=8 | Q=256 | ExSet, Q=256 | 1% filter, Q=8 | Q=256 | ExSet, Q=256 |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| ultrafine | 3.221 | 2.333 | 0.992 | 0.233 | 0.089 | 0.980 |
+| ultrafine | 3.221 | 2.333 | 0.996 | 0.233 | 0.089 | 0.992 |
 | FAISS Flat, FP32 | 23.179 | 11.087 | 0.996 | 1.070 | 1.060 | 1.000 |
-| Qdrant server exact | 30.206 | 21.546 | 0.996 | 0.749 | 0.603 | 1.000 |
-| Qdrant Edge exact | 22.986 | 16.821 | 0.996 | 0.234 | 0.190 | 1.000 |
+| Qdrant server exact | 30.206 | 21.546 | 1.000 | 0.749 | 0.603 | 1.000 |
+| Qdrant Edge exact | 22.986 | 16.821 | 1.000 | 0.234 | 0.190 | 1.000 |
 | FAISS HNSW, ef 128 | 0.264 | 0.219 | 0.910 | 0.251 | 0.226 | 0.027 |
 | Qdrant server HNSW+INT8, 3x | 1.332 | 1.089 | 0.984 | 0.691 | 0.628 | 0.996 |
 | Qdrant Edge HNSW+INT8, 3x | 0.742 | 0.716 | 0.980 | 0.121 | 0.092 | 1.000 |
@@ -210,7 +212,7 @@ All 38 steps finished without a failure and all 38 core-budget checks read `ok`.
 
 | Engine | No filter, Q=8 | Q=256 | ExSet, Q=256 | 1% filter, Q=8 | Q=256 | ExSet, Q=256 |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| ultrafine | 2.622 | 1.093 | 0.992 | 0.250 | 0.085 | 0.980 |
+| ultrafine | 2.622 | 1.093 | 0.996 | 0.250 | 0.085 | 0.992 |
 | FAISS Flat, FP32 | 13.981 | 7.379 | 1.000 | 1.043 | 0.999 | 1.000 |
 | Qdrant server exact | 15.284 | 12.669 | 1.000 | 0.636 | 0.499 | 1.000 |
 | Qdrant Edge exact | 12.457 | 10.436 | 0.996 | 0.179 | 0.135 | 1.000 |
@@ -446,6 +448,9 @@ Qdrant flushes its WAL every 5 s, so its times may include no flush:
 | Mem0 ChromaDB | 97 / 115 / 73 | 123 / 349 / 417 |
 | Mem0 Qdrant (server) | 1,509 / 1,584 / 2,387 | 17 / 21 / 18 |
 | Mem0 FAISS (mutex O(N) rebuild) | 20 / 23 / 19 | 661 / 507 / 549 |
+
+Each store ran once, in the order shown, so small gaps are not results. In 8 shuffled repeats on fresh VMs `none` and `batched`
+were within 1% on Intel and arm; on AMD `none` was 7% slower than `batched`.
 
 ## 9. Exact work per query
 
