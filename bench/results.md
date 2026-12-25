@@ -23,8 +23,8 @@ All 38 steps finished without a failure and all 38 core-budget checks read `ok`.
 
 - Without a filter, ultrafine is faster than the FP32 exact scans of FAISS Flat, Qdrant and pgvector. On arXiv 1M with
   all cores it is 3.6x (Qdrant Edge, AMD) to 10x (Qdrant server, arm) faster for one query at a time (section 2), and 4.5x to 7.1x
-  faster than FAISS Flat alone (section 1). In batches of 8 it is 4.8x to 30x faster, in batches of 256 2.2x to 17x. It uses 29% of the RAM of FAISS Flat. pgvector was measured at 100k
-  only.
+  faster than FAISS Flat alone (section 1). In batches of 8 it is 4.8x to 30x faster, in batches of 256 2.2x to 17x.
+  It uses 29% of the RAM of FAISS Flat. pgvector was measured at 100k only.
 - HNSW indexes are much faster on arXiv 1M without a filter: from 3.4x (Qdrant server, arm, all cores) to 154x (zvec, Intel,
   one core).
 - With a 1% filter over scattered rows (every 100th) at 1M, Qdrant Edge is faster than ultrafine for one query at a time, exact mode
