@@ -408,7 +408,8 @@ mod tests {
         }
     }
 
-    /// Bytes that the inner writer refused are hashed once, when they are offered again.
+    /// Bytes that the inner writer refused are hashed once, when they are offered again, and all
+    /// four CRC bytes follow the body.
     #[test]
     fn crc_writer_hashes_what_the_inner_writer_accepted() {
         let body = b"0123456789";
@@ -416,7 +417,7 @@ mod tests {
         w.write_all(body).unwrap();
         w.flush().unwrap();
         let got = w.into_inner().map_err(drop).unwrap().finish().unwrap().0;
-        assert_eq!(got[..10], body[..]);
-        assert_eq!(got[10..13], crc32fast::hash(body).to_le_bytes()[..3]);
+        let crc = crc32fast::hash(body).to_le_bytes();
+        assert_eq!(got, [&body[..], &crc].concat());
     }
 }

@@ -36,7 +36,7 @@ impl MetaDelta {
 }
 
 /// Delta layer shards, by slot: a write to a shared layer copies one shard.
-const META_SHARDS: usize = 64;
+pub(super) const META_SHARDS: usize = 64;
 
 fn meta_shard(slot: u32) -> usize {
     slot as usize % META_SHARDS
@@ -145,6 +145,12 @@ impl MetaLayers {
 
     pub fn new() -> Self {
         Self::from_main(MetadataIndex::new())
+    }
+
+    /// The active Delta shard that holds `slot`.
+    #[cfg(test)]
+    pub(super) fn active_shard(&self, slot: u32) -> &MetadataIndex {
+        &self.active.get(slot).idx
     }
 
     pub fn has_fields(&self) -> bool {

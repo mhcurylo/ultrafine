@@ -303,18 +303,23 @@ mod tests {
         }
     }
 
-    /// The documented rule, value by value, on both sides of the norm where the loop changes.
+    /// The documented rule, value by value: on both sides of the norm where the loop changes, and
+    /// near `2^-511`, where the flush decides codes.
     #[test]
     fn codes_follow_the_documented_rule_at_every_norm() {
         let dim = 96;
         let base = vectors(40, dim);
-        for exp in [-160, -140, -101, -100, -99, -60, 0, 19] {
+        let mut flushed = 0;
+        for exp in [-507, -505, -500, -160, -140, -101, -100, -99, -60, 0, 19] {
             let scale = f64::from_bits(((1023 + exp) as u64) << 52);
             for row in &base {
                 let mut v: Vec<f64> = row.iter().map(|&x| f64::from(x) * scale / 16.0).collect();
                 v[0] = f64::from_bits(1);
                 v[1] = f64::from_bits(511 << 52);
-                v[2] = f64::from(f32::from_bits(1));
+                if exp >= -160 {
+                    // Alone it would set the norm of the smaller rows.
+                    v[2] = f64::from(f32::from_bits(1));
+                }
                 let norm = v
                     .iter()
                     .map(|&x| flush_tiny_f64(x) * flush_tiny_f64(x))
@@ -325,12 +330,19 @@ mod tests {
                     .map(|&x| (flush_tiny_f64(x) / norm).clamp(-1.0, 1.0) * S_REF as f64)
                     .map(|y| y.round_ties_even() as i16)
                     .collect();
+                let unflushed = |x: f64| (x / norm * S_REF as f64).round_ties_even() as i16;
+                flushed += v
+                    .iter()
+                    .zip(&want)
+                    .filter(|&(&x, &w)| w != unflushed(x))
+                    .count();
                 let mut got = vec![7i16; dim + 32];
                 prepare_unit_f64_into(&v, &mut got).unwrap();
                 assert_eq!(got[..dim], want[..], "norm {norm:e}");
                 assert_eq!(got[dim..], [0; 32]);
             }
         }
+        assert!(flushed > 100, "the flush decides only {flushed} codes");
     }
 
     #[test]

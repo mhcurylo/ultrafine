@@ -156,13 +156,16 @@ fn backup_from_a_read_only_handle_detects_a_truncated_wal() {
 }
 
 /// Directories made for a store are synced through their parents; a parent this process may write
-/// but not read is skipped, and a relative path starts at the working directory.
+/// but not read is skipped, and a relative path starts at the working directory. Any other sync
+/// failure is an error.
 #[cfg(unix)]
 #[test]
 fn new_directories_below_an_unreadable_parent_and_the_working_directory() {
     use std::os::unix::fs::PermissionsExt;
+    use ultrafine_vec::disk::durable::{IoStep, inject_sync_failure, trace_io_steps};
     use ultrafine_vec::disk::manifest::create_dir_synced;
 
+    trace_io_steps();
     let tmp = TempDir::new().unwrap();
     let parent = tmp.path().join("p");
     fs::create_dir(&parent).unwrap();
@@ -171,6 +174,10 @@ fn new_directories_below_an_unreadable_parent_and_the_working_directory() {
     fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
     made.unwrap();
     assert!(parent.join("a/b").is_dir());
+    assert_eq!(
+        trace_io_steps().last(),
+        Some(&IoStep::SyncDir(parent.join("a")))
+    );
 
     // A name free in the working directory, removed when `free` drops.
     let free = tempfile::Builder::new().tempdir_in(".").unwrap();
@@ -178,6 +185,10 @@ fn new_directories_below_an_unreadable_parent_and_the_working_directory() {
     fs::remove_dir(&name).unwrap();
     create_dir_synced(&name).unwrap();
     assert!(name.is_dir());
+    assert_eq!(trace_io_steps(), [IoStep::SyncDir(PathBuf::from("."))]);
+
+    inject_sync_failure(Some(0));
+    assert!(is_io(create_dir_synced(&tmp.path().join("c"))));
 }
 
 /// A checksum file that exists and cannot be read is an `Io` error, not corruption.

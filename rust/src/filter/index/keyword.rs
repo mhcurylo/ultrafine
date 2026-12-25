@@ -317,6 +317,12 @@ impl KeywordKeys {
         self.set_base(next);
     }
 
+    /// Entries of the base, gone ones included, and keys of `map`.
+    #[cfg(test)]
+    pub(super) fn held(&self) -> (usize, usize) {
+        (self.base.slots.len(), self.map.len())
+    }
+
     /// Every entry, in no order.
     pub(super) fn entries(&self) -> impl Iterator<Item = (&str, u32)> {
         let map = self.map.iter();

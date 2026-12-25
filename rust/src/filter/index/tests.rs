@@ -7,6 +7,7 @@ use crate::record_payload::Payload;
 
 use crate::filter::FilterExpr;
 
+use super::layers::META_SHARDS;
 use super::*;
 
 fn flat(payloads: &[Option<Payload>]) -> MetadataIndex {
@@ -247,7 +248,7 @@ fn all_of_two_keys_short_ranks_and_operands_without_an_index() {
     );
 }
 
-/// Keyword keys enough for both rebuild rules: a Delta layer keeps its keys in the map however
+/// Keyword keys enough for both rebuild rules: a Delta shard keeps its keys in the map however
 /// many are new, and `settle` moves what a bulk build left pending into the base.
 #[test]
 fn many_new_keywords_in_a_delta_and_at_the_end_of_a_bulk_build() {
@@ -257,24 +258,29 @@ fn many_new_keywords_in_a_delta_and_at_the_end_of_a_bulk_build() {
         assert_eq!(plan.definite.iter().collect::<Vec<_>>(), [s as u32]);
         assert!(plan.uncertain.is_empty());
     };
+    // Slots a multiple of the shard count apart share one shard.
+    let slot = |i: usize| i * META_SHARDS;
     let mut l = MetaLayers::from_main(flat(&[Some(value(0))]));
     let reader = l.clone();
-    for s in 1..5000 {
-        l.insert_slot(s, &value(s));
+    for i in 1..5000 {
+        l.insert_slot(slot(i), &value(slot(i)));
     }
-    for s in [0, 1, 4095, 4096, 4097, 4999] {
-        finds(&|e| l.evaluate(e), s);
+    assert_eq!(l.active_shard(0).keywords_held("tag"), (0, 4999));
+    for i in [0, 1, 4095, 4096, 4097, 4999] {
+        finds(&|e| l.evaluate(e), slot(i));
     }
     drop(reader);
 
-    // Rebuilds come at 4097 new keys, then at one eighth of all keys: 47,500 leaves 4,689 pending.
+    // Rebuilds come at 4097 new keys, then at one eighth of all keys: 47,500 leaves 4,688 pending.
     let mut m = MetadataIndex::new();
     m.create_empty_field("tag".into(), FieldIndexType::Keyword);
     for s in 0..47_500 {
         m.insert_slot(s, &value(s));
     }
+    assert_eq!(m.keywords_held("tag"), (42_812, 4688));
     m.settle_field("tag");
-    for s in [0, 4097, 42_810, 42_811, 47_499] {
+    assert_eq!(m.keywords_held("tag"), (47_500, 0));
+    for s in [0, 4097, 42_811, 42_812, 47_499] {
         finds(&|e| m.evaluate(e), s);
     }
 }

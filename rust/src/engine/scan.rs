@@ -950,3 +950,92 @@ impl VerifiedIndex {
         accs.into_iter().map(|a| a.finalize(m)).collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::metric::Identity;
+    use super::super::query::ERR_DOCS;
+    use super::*;
+    use crate::threads::INLINE;
+    use crate::{Metric, SearchOptions, UpsertRecord, VerifiedStore};
+
+    /// Whether the batch kernel of this machine finds each tile's largest centre.
+    fn batch_kernel_has_tops() -> bool {
+        #[cfg(target_arch = "aarch64")]
+        return SimdTier::detect().kind() == crate::simd::TierKind::NeonI8mm;
+        #[cfg(target_arch = "x86_64")]
+        return SimdTier::detect().kind() == crate::simd::TierKind::Avx512Vnni;
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+        false
+    }
+
+    /// Unfiltered searches drop most tiles of a store whose nearest docs come first: dropped
+    /// tiles need no error bounds. Results do not show this.
+    #[test]
+    fn unfiltered_searches_drop_tiles() {
+        const N: usize = 4096;
+        const DIM: usize = 64;
+        let mut x = 3u64;
+        let mut noise = || {
+            x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (x >> 40) as f32 / (1u64 << 24) as f32 - 0.5
+        };
+        let recs: Vec<_> = (0..N)
+            .map(|i| {
+                let near = if i < STREAM_BATCH_DOCS { 1.0 } else { -1.0 };
+                UpsertRecord::new((0..DIM).map(|_| near + noise()).collect::<Vec<f32>>())
+            })
+            .collect();
+        let qs: Vec<Vec<f32>> = (0..MAX_BATCH_Q)
+            .map(|_| (0..DIM).map(|_| 1.0 + noise()).collect())
+            .collect();
+        let opts = SearchOptions::default().with_k(5).with_threads(INLINE);
+        for metric in [Metric::Cosine, Metric::Dot, Metric::L2] {
+            let s = VerifiedStore::in_memory(Some(DIM), metric).unwrap();
+            s.upsert(recs.clone()).unwrap();
+            ERR_DOCS.set(0);
+            s.search(&qs[0], &opts).unwrap();
+            let n = ERR_DOCS.replace(0);
+            assert!(0 < n && n < N / 4, "{metric:?}: bounds of {n} docs");
+            s.search_batch(&qs.concat(), DIM, &opts).unwrap();
+            let n = ERR_DOCS.replace(0);
+            if batch_kernel_has_tops() {
+                let all = N * qs.len();
+                assert!(0 < n && n < all / 4, "{metric:?} batch: bounds of {n} docs");
+            } else {
+                assert_eq!(n, 0, "{metric:?} batch");
+            }
+        }
+    }
+
+    /// The bench switch keeps a single query with an id list on one thread, and no other.
+    #[test]
+    fn the_inline_switch_applies_to_id_lists_only() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let index = VerifiedIndex::from_i16_in_memory(4, vec![1; 4]).unwrap();
+        let ids = RoaringBitmap::from_iter([0]);
+        let bitmap = ScanMask::Bitmap {
+            bitmap: &ids,
+            base: 0,
+            count: 1,
+        };
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build();
+        let fans_out = |mask| {
+            let seg = Seg {
+                index: &index,
+                mask,
+                maps: &[Identity],
+                pos_base: 0,
+                doc_base: 0,
+            };
+            single_chunk_size(&[seg], None, SCAN_PAR_MIN_DOCS).is_some()
+        };
+        pool.unwrap().install(|| {
+            let got = || [ScanMask::All, ScanMask::Slots(&[0]), bitmap].map(fans_out);
+            assert_eq!(got(), [true; 3]);
+            SCAN_FILTERED_INLINE.store(true, Relaxed);
+            assert_eq!(got(), [true, false, false]);
+            SCAN_FILTERED_INLINE.store(false, Relaxed);
+        });
+    }
+}

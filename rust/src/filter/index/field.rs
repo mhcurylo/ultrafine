@@ -839,6 +839,15 @@ impl MetadataIndex {
         }
     }
 
+    /// [`KeywordKeys::held`] of the string values of keyword field `field`.
+    #[cfg(test)]
+    pub(super) fn keywords_held(&self, field: &str) -> (usize, usize) {
+        match &self.fields[field].data {
+            FieldIndexData::Keyword { scalar, .. } => scalar.held(),
+            other => panic!("{field} is {other:?}"),
+        }
+    }
+
     /// The children of an `And` as terms: two or more range leaves on one ordered field become
     /// one two-sided range (`gte a AND lt b` walks the keys in `[a, b)` once, instead of
     /// building `[a, +inf)` and `(-inf, b)` and intersecting them). Exact: an ordered index

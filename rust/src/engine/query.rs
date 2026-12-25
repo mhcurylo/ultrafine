@@ -237,6 +237,8 @@ impl VerifiedIndex {
     /// Stage-1 error bounds of docs `doc..doc + out.len()`.
     #[inline(always)]
     pub(crate) fn stage1_errs(&self, prepared: &PreparedQuery, doc: usize, out: &mut [u64]) {
+        #[cfg(test)]
+        ERR_DOCS.set(ERR_DOCS.get() + out.len());
         let d_hat = &self.d_hat_l2[doc..][..out.len()];
         let r = &self.r_l2[doc..][..out.len()];
         for ((o, &h), &r) in out.iter_mut().zip(d_hat).zip(r) {
@@ -419,6 +421,12 @@ impl VerifiedIndex {
             .map(|q| self.pad_float_query(q))
             .collect()
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Docs whose error bounds [`VerifiedIndex::stage1_errs`] computed on this thread.
+    pub(super) static ERR_DOCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]

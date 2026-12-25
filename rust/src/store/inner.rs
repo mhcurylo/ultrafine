@@ -414,7 +414,11 @@ impl StoreInner {
 
     pub(super) fn check_slot_capacity(&self, add: usize) -> Result<()> {
         // Slots are u32 throughout (id index, payload and expiry bitmaps).
-        if self.slot_to_id.len().saturating_add(add) > u32::MAX as usize {
+        #[cfg(not(test))]
+        let max = u32::MAX as usize;
+        #[cfg(test)]
+        let max = tests::MAX_SLOTS.get();
+        if self.slot_to_id.len().saturating_add(add) > max {
             return Err(UltrafineError::InvalidParameter(
                 "store is full: at most 2^32 - 1 slots (compact to reclaim deleted ones)".into(),
             ));
@@ -1016,7 +1020,14 @@ impl StoreInner {
 
 #[cfg(test)]
 mod tests {
-    use crate::{Metric, UltrafineError, VerifiedStore};
+    use crate::record_id::RecordId;
+    use crate::{ExactRecord, Metric, UltrafineError, UpsertRecord, VerifiedStore};
+
+    thread_local! {
+        /// The most slots a store written by this thread takes.
+        pub(super) static MAX_SLOTS: std::cell::Cell<usize> =
+            const { std::cell::Cell::new(u32::MAX as usize) };
+    }
 
     /// Slots are `u32`: a store takes 2^32 - 1 of them and refuses one more.
     #[test]
@@ -1030,5 +1041,43 @@ mod tests {
                 Err(UltrafineError::InvalidParameter(_))
             ));
         }
+    }
+
+    /// Every write that takes a slot is refused by a full store before it is logged or applied.
+    #[test]
+    fn a_full_store_refuses_every_write_that_takes_a_slot() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let s = VerifiedStore::options()
+            .dim(2)
+            .metric(Metric::Cosine)
+            .create(tmp.path().join("s"))
+            .unwrap();
+        let rec = |id: u64| UpsertRecord::new(vec![1.0f32, id as f32]).with_id(RecordId::from(id));
+        s.upsert(vec![rec(1), rec(2)]).unwrap();
+        let page = s.list_page(None, 1, None, true).unwrap();
+        let exact = page.vectors.unwrap().remove(0);
+        let state = || (s.last_seq(), s.state_hash(None).unwrap());
+        let before = state();
+
+        MAX_SLOTS.set(2);
+        let refused = [
+            s.upsert(vec![rec(3)]).map(drop),
+            s.replace_documents(&["d"], vec![rec(3).with_doc_id("d")])
+                .map(drop),
+            s.upsert_exact(vec![ExactRecord::new(RecordId::from(3), exact)])
+                .map(drop),
+            s.update_vector(RecordId::from(1), &[0.0f32, 1.0]).map(drop),
+        ];
+        for (i, r) in refused.into_iter().enumerate() {
+            assert!(
+                matches!(r, Err(UltrafineError::InvalidParameter(_))),
+                "{i}: {r:?}"
+            );
+        }
+        assert_eq!(state(), before);
+
+        MAX_SLOTS.set(3);
+        s.upsert(vec![rec(3)]).unwrap();
+        assert_eq!(s.len(), 3);
     }
 }
