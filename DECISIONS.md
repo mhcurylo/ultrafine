@@ -1269,3 +1269,10 @@ Amends D-156, which rejected cosine, and D-173, which left it out for `Q=1`.
 **Rejected:** No hints: p50 of a cold store doubles on c4d and it reads 10x the bytes. `posix_fadvise` instead: gains less, 1.03x / 1.05x / 1.10x at 1M docs.
 **Not measured:** L2 and Dot at 1M docs; network disks slower than Hyperdisk Balanced.
 **Refs:** `MappedRows` and `after_exact_reads` in `rust/src/engine/exact.rs`; D-175.
+
+## D-177 REJECTED: Per-slot versions and searches with `at_seq`; the Intel runs of D-148 are done (2026-12-25)
+Closes D-064. Closes D-148.
+**Decision:** Slots get no `born_seq` / `died_seq`, and no search takes `at_seq`. Bookkeeping: D-108 and D-130 decided this without closing D-064. D-148 needs no more work.
+**Why:** D-108 replaced the per-slot design with retained versions, and D-130 replaced those with `store.view()`, held by the caller. The kill tests D-148 extended all ran on `c4`: D-144's in D-163, D-146's in D-160, D-147's in D-168. All three ideas were killed.
+**Revive if:** D-130's condition holds: a caller needs a past `seq` it did not hold a view of, and `open_readonly_at` does not serve it.
+**Refs:** D-103, D-108, D-130, D-160, D-163, D-168.
