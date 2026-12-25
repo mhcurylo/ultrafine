@@ -300,3 +300,30 @@ fn cleanup_unnamed(dir: &Path, manifest: &Manifest, at_open: bool) -> Result<()>
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use io::ErrorKind;
+
+    /// A file system that cannot sync a directory, or a directory this process may not open, is
+    /// skipped. Any other error is a failed sync.
+    #[test]
+    fn a_refused_directory_sync_is_not_a_failed_one() {
+        let refused = |kind: ErrorKind| dir_sync_refused(&kind.into());
+        for kind in [
+            ErrorKind::InvalidInput,
+            ErrorKind::Unsupported,
+            ErrorKind::PermissionDenied,
+        ] {
+            assert!(refused(kind), "{kind}");
+        }
+        for kind in [
+            ErrorKind::StorageFull,
+            ErrorKind::NotFound,
+            ErrorKind::Other,
+        ] {
+            assert!(!refused(kind), "{kind}");
+        }
+    }
+}

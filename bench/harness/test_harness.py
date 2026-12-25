@@ -20,6 +20,18 @@ def test_exset_does_not_depend_on_the_order_of_a_correct_answer(metric: str, dim
         assert metrics.exset_tie_safe(D, Q, shuffled, gt, metric=metric) == 1.0
 
 
+@pytest.mark.parametrize("metric", ["ip", "l2"])
+@pytest.mark.parametrize("dim", [96, 768, 1001])
+def test_a_row_scores_the_same_alone_and_among_others(metric: str, dim: int) -> None:
+    rng = np.random.default_rng(7)
+    D = rng.standard_normal((500, dim), dtype=np.float32)
+    q = rng.standard_normal(dim, dtype=np.float32)
+    alone = [metrics.row_scores(D, q, [i], metric)[0] for i in range(len(D))]
+    for at in range(0, len(D), 10):
+        ids = range(at, at + 10)
+        assert metrics.row_scores(D, q, ids, metric).tolist() == alone[at : at + 10]
+
+
 def test_exset_fails_a_wrong_row_and_passes_a_tie() -> None:
     D = np.asarray([[4, 0], [3, 0], [2, 0], [2, 0], [1, 0]], dtype=np.float32)
     Q = np.asarray([[1, 0]], dtype=np.float32)

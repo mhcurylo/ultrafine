@@ -224,13 +224,13 @@ fn a_file_name_that_is_not_utf8_is_left_alone() {
 fn a_backup_to_another_file_system_copies() {
     use std::os::unix::fs::MetadataExt;
     let (_tmp, src, _file, s) = fixture();
-    let Ok(other) = tempfile::Builder::new().tempdir_in("/dev/shm") else {
-        return;
-    };
+    let other = tempfile::Builder::new().tempdir_in("/dev/shm").unwrap();
     let dev = |p: &Path| fs::metadata(p).unwrap().dev();
-    if dev(other.path()) == dev(&src) {
-        return;
-    }
+    assert_ne!(
+        dev(other.path()),
+        dev(&src),
+        "the store is on /dev/shm: set TMPDIR to another file system"
+    );
     let dst = other.path().join("b");
     s.backup(&dst).unwrap();
     let copy = open(&dst);

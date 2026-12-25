@@ -116,14 +116,26 @@ def _int16_ref_l2(D: F32, Q: F32, k: int, rows: I64 | None) -> I64:
     return np.asarray([[row for _, row in b] for b in best], dtype=np.int64)
 
 
+def row_scores(D: F32, q: F32, ids: Sequence[int], metric: str) -> np.ndarray:
+    """f64 scores of rows `ids` of `D` for `q`: squared distances for "l2", else dot products. A
+    row's score does not depend on the rows scored with it: `einsum` sums each row alone, while
+    BLAS `gemv` (`sub @ q64`) can round a row differently by its position in `sub`."""
+    q64 = np.asarray(q, dtype=np.float64)
+    sub = np.asarray(D[np.asarray(ids)], dtype=np.float64)
+    if metric == "l2":
+        diff = sub - q64
+        d2: np.ndarray = np.einsum("ij,ij->i", diff, diff)
+        return d2
+    ip: np.ndarray = np.einsum("ij,j->i", sub, q64)
+    return ip
+
+
 def exset_tie_safe(
     D: F32, Q: F32, preds: Sequence[Sequence[int]], gt: I64, allowed: I64 | None = None, metric: str = "ip"
 ) -> float:
     """Share of queries whose prediction has k distinct allowed rows whose sorted f64 score
     multiset equals `gt`'s. Any tie-break at rank k passes; dropping a strict winner (> k-th
-    score) for extra tied rows fails. Zero epsilon, so a row's score must not depend on the rows
-    scored with it: `einsum` sums each row alone, while BLAS `gemv` (`sub @ q64`) can round a row
-    differently by its position in `sub`."""
+    score) for extra tied rows fails. Zero epsilon, which :func:`row_scores` allows."""
     ok = 0
     allow = None if allowed is None else set(np.asarray(allowed).tolist())
     n_docs = len(D)
@@ -136,18 +148,8 @@ def exset_tie_safe(
             or (allow is not None and not allow.issuperset(p))
         ):
             continue
-        q64 = np.asarray(q, dtype=np.float64)
-
-        def sc(ids: Sequence[int]) -> np.ndarray:
-            sub = np.asarray(D[np.asarray(ids)], dtype=np.float64)
-            if metric == "l2":
-                diff = sub - q64
-                d2: np.ndarray = np.einsum("ij,ij->i", diff, diff)
-                return d2
-            ip: np.ndarray = np.einsum("ij,j->i", sub, q64)
-            return ip
-
-        ok += bool(np.array_equal(np.sort(sc(p)), np.sort(sc([int(x) for x in g]))))
+        got, want = (row_scores(D, q, ids, metric) for ids in (p, [int(x) for x in g]))
+        ok += bool(np.array_equal(np.sort(got), np.sort(want)))
     return ok / len(gt)
 
 
