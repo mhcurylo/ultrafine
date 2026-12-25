@@ -465,6 +465,51 @@ pub(super) unsafe fn score_tiles_tracked_avx2(
     }
 }
 
+/// The centres of whole tiles into `out` and the largest centre of each tile into `tops`.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[allow(clippy::too_many_arguments)]
+pub(super) unsafe fn score_tiles_values_avx2(
+    n_blocks: usize,
+    tile_codes: &[i8],
+    tile_zps: &[i16],
+    tile_steps: &[u16],
+    q_quads: &[i32],
+    q_scales: &[i32],
+    qhat_sums: &[i32],
+    bias_128: &[i32],
+    out: &mut [[i64; TILE_DOCS]],
+    tops: &mut [i64],
+) {
+    use core::arch::x86_64::{
+        _mm_cvtsi128_si64, _mm256_blendv_epi8, _mm256_castsi256_si128, _mm256_cmpgt_epi64,
+        _mm256_loadu_si256, _mm256_permute4x64_epi64, _mm256_unpackhi_epi64,
+    };
+    let (cs, ms) = (n_blocks * TILE_BLOCK_BYTES, n_blocks * TILE_DOCS);
+    for ((t, vals), top) in out.iter_mut().enumerate().zip(tops) {
+        unsafe {
+            score_tile_sdot_avx2(
+                n_blocks,
+                &tile_codes[t * cs..(t + 1) * cs],
+                &tile_zps[t * ms..(t + 1) * ms],
+                &tile_steps[t * ms..(t + 1) * ms],
+                q_quads,
+                q_scales,
+                qhat_sums,
+                bias_128,
+                vals,
+            );
+            // Without a branch: which lane is the largest is unpredictable.
+            let max = |a, b| _mm256_blendv_epi8(b, a, _mm256_cmpgt_epi64(a, b));
+            let at = |i: usize| _mm256_loadu_si256(vals.as_ptr().add(i).cast());
+            let m = max(max(at(0), at(4)), max(at(8), at(12)));
+            let m = max(m, _mm256_permute4x64_epi64::<0b01_00_11_10>(m));
+            let m = max(m, _mm256_unpackhi_epi64(m, m));
+            *top = _mm_cvtsi128_si64(_mm256_castsi256_si128(m));
+        }
+    }
+}
+
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[allow(clippy::too_many_arguments)]

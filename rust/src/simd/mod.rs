@@ -53,10 +53,12 @@ use avx2::score_filtered_tracked_avx2;
 #[cfg(target_arch = "x86_64")]
 #[cfg(feature = "__internals")]
 use avx2::score_subtile4_sdot_avx2;
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", feature = "__internals"))]
 use avx2::score_tile_sdot_avx2;
 #[cfg(target_arch = "x86_64")]
 use avx2::score_tiles_tracked_avx2;
+#[cfg(target_arch = "x86_64")]
+use avx2::score_tiles_values_avx2;
 #[cfg(target_arch = "aarch64")]
 use neon::dot_i16_i16_neon;
 #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
@@ -846,20 +848,22 @@ pub(crate) fn score_tiles_values_with_tier(
         }
         return;
     }
+    #[cfg(target_arch = "x86_64")]
+    if tier != SimdTier(TierKind::Scalar) {
+        // SAFETY: every other x86 tier is only minted after AVX2 is detected; lengths are
+        // asserted above.
+        unsafe {
+            score_tiles_values_avx2(
+                n_blocks, codes, zps, steps, q_quads, q_scales, qhat_sums, bias_128, tiles, tops,
+            );
+        }
+        return;
+    }
     for ((t, vals), top) in tiles.iter_mut().enumerate().zip(tops) {
         let (tc, tz, ts) = (&codes[t * cs..], &zps[t * ms..], &steps[t * ms..]);
-        match tier.kind() {
-            #[cfg(target_arch = "x86_64")]
-            // SAFETY: tiers come from `SimdTier::detect()`; lengths are asserted above.
-            TierKind::Avx512Vnni | TierKind::Avx512 | TierKind::Avx2 => unsafe {
-                score_tile_sdot_avx2(
-                    n_blocks, tc, tz, ts, q_quads, q_scales, qhat_sums, bias_128, vals,
-                );
-            },
-            _ => score_tile_sdot_scalar(
-                n_blocks, tc, tz, ts, q_i8, q_scales, qhat_sums, bias_128, vals,
-            ),
-        }
+        score_tile_sdot_scalar(
+            n_blocks, tc, tz, ts, q_i8, q_scales, qhat_sums, bias_128, vals,
+        );
         if TOPS_FROM_VALUES {
             *top = tile_top(vals);
         }
