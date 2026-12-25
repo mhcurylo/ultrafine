@@ -388,8 +388,7 @@ impl VerifiedIndex {
             let mut dead_scratch = [false; STREAM_BATCH_DOCS];
             let mut id_buf = [0usize; STREAM_BATCH_DOCS + 4];
             let e_max_i64 = i64::try_from(e_max).unwrap_or(i64::MAX);
-            // One cosine query spends too little after the kernel for the tile test to pay.
-            let tile_reject = M::TILE_REJECT && !M::IDENTITY && e_max_i64 < E_MAX_LIMIT;
+            let tile_reject = M::TILE_REJECT && e_max_i64 < E_MAX_LIMIT;
             let mut pos = start;
             while pos < end {
                 if let Some(shared) = shared {

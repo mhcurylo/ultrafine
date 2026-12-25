@@ -20,6 +20,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
   Over 8,192 rows of SIFT on 4 threads the change is between -3% and +13%.
 - **One L2 or Dot query without a filter on AVX-512 VNNI CPUs:** about 1.1x on SIFT with 1 thread, at 8,192 and 1M rows. arXiv is within 2% of `0.4.1`.
+- **One cosine query without a filter:** the same skip, on every CPU. Compared with the same build without it, 1M rows and 1 thread: 1.10x to 1.20x on SIFT and 1.02x to 1.05x on arXiv on the three machines above.
+- **One L2 or Dot query without a filter on x86 CPUs with AVX2 but no AVX-512 VNNI:** 1.09x to 1.25x on 100,000 rows of SIFT with 1 thread. arXiv gains up to 3%.
 
 ## [0.4.1] - 2026-12-24
 
