@@ -1276,3 +1276,26 @@ Closes D-064. Closes D-148.
 **Why:** D-108 replaced the per-slot design with retained versions, and D-130 replaced those with `store.view()`, held by the caller. The kill tests D-148 extended all ran on `c4`: D-144's in D-163, D-146's in D-160, D-147's in D-168. All three ideas were killed.
 **Revive if:** D-130's condition holds: a caller needs a past `seq` it did not hold a view of, and `open_readonly_at` does not serve it.
 **Refs:** D-103, D-108, D-130, D-160, D-163, D-168.
+
+## D-178 IMPLEMENTED: Review of four performance kills: all four stand, two for other reasons than recorded (2026-12-25)
+Closes D-171. Amends D-020, D-158 and D-170.
+**Decision:** D-020, D-158, D-165 and D-170 stay killed. The bit split of D-158 gets a new proposal, D-179.
+- **D-020 stands, its reason for x86 batches does not.** "The shared epilogue dominates, so no hoist can win" was wrong on AVX-512: D-154 changed the epilogue and gained 15% to 79% at `Q=8`. On AVX2 the kill holds by measurement: 0.81x for the rewrite (D-099), 0% for `i32` (D-154).
+- **D-165 stands.** No new run. Why it is slower from memory on Zen 5 is still not known.
+- **D-170 stands, because of AMD and not the c4 cell that decided it.** `row-major` against the faster of `539b22f` and `539b22f` with aligned arrays, arXiv × 768, 5 alternating rounds, two builds. c4d loses `Q=1` at 1T in both builds: 0.97x / 0.97x at 100k, 0.95x / 0.97x at 1M (limit 0.98x; one VM, rounds 0.90x to 1.07x). On c4 every cell passes as the median of three VMs, but the VMs differ: arXiv 1M `Q=8` 1T is 1.13x to 1.16x on two that read 9 GiB/s on one thread, and 0.86x on one that reads 17 GiB/s. All three report a Xeon 8581C. So the 0.84x and the 1.18x in D-170 can both be right. Against `da0916c`, which has the batch tile skip, `Q=8` is 0.87x to 1.06x on c4 and 0.89x to 1.12x on c4d, so the layout is not proposed again for unfiltered search.
+- **D-158 stands by its rule, narrowly, and its reason does not hold on servers.** A kernel without `vsub`, arXiv 1M, `Q=1`, 1T, had to be 1.20x faster than both the engine and the same scan without the split, on c4 and on c4a. c4 gives 1.35x to 1.87x on two VMs, c4a 1.18x to 1.20x (1.198x at best). "Compute-bound against DRAM" came from one thread of an M5.
+**Lesson:** Two c4 VMs with the same CPU name can differ by 1.8x in memory speed and reverse a result. Record memory bandwidth with every c4 run, and do not decide on one c4 VM.
+**Refs:** branch [`row-major`](https://github.com/mhcurylo/ultrafine/tree/row-major) at `328bb11`, branch [`bitsplit-probe`](https://github.com/mhcurylo/ultrafine/tree/bitsplit-probe) at `2d55822`, `.claude/skills/kill-test/SKILL.md`; D-099, D-154, D-157, D-173, D-174.
+
+## D-179 PROPOSED: Retry the 4+4 bit split for unfiltered single queries, batches first (2026-12-25)
+Concerns D-158.
+**Decision:** Scan the high 4 bits of every INT8 code, and read the low 4 bits only for docs that can still reach the top `k`. First extend the probe to `Q=8` and to all cores. Build it in the engine only if that passes.
+**Why:** `bitsplit-probe` against the same scan without the split / against the engine at `da0916c`, arXiv × 768, cosine, `Q=1`, 1T, p50, each arm at its best prefetch distance, range over two builds:
+- 1M: c4 with slow memory (9 GiB/s) 1.51x to 1.52x / 1.86x to 1.87x; c4 with fast memory (17 GiB/s) 1.45x to 1.48x / 1.35x to 1.37x; c4d 1.34x to 1.37x / 1.40x to 1.43x; c4a 1.20x / 1.18x to 1.19x.
+- 100k: c4 1.39x to 1.44x / 1.42x to 1.47x; c4d 1.09x to 1.11x / 1.26x to 1.29x; c4a 1.07x to 1.14x / 1.09x to 1.10x.
+
+3.6% of the docs need the low bits at 1M, 9.4% at 100k. The top 10 equals the engine's for all 48 queries.
+**Kill test:** arXiv and DBpedia, 100k and 1M where available, 1T and all cores, on c4 (three VMs, with their memory bandwidth), c4d and c4a. Stop if `Q=8` is more than 10% slower than the engine on any machine, if any `Q=1` cell is more than 2% slower, or if `Q=1` at 1M gains less than 20% on c4 or c4d at all cores.
+**Open:** The probe has one dataset, one metric and one thread, and its bounds are floats: the engine needs an integer bound for the high-bit pass, proved in Lean. Batches may lose, because they read both halves or skip less. The split needs a new file layout or a conversion on load. On an M5 with 1T it is slower (0.88x at 100k). x86 without AVX-512 VNNI was not measured.
+**Rejected:** Shipping it on x86 alone for `Q=1`, next to the tiles: two copies of the codes in memory.
+**Refs:** `rust/examples/bitsplit_probe.rs` on branch [`bitsplit-probe`](https://github.com/mhcurylo/ultrafine/tree/bitsplit-probe) at `2d55822`; D-151, D-158, D-174, D-178.
