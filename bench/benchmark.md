@@ -85,6 +85,11 @@ one thread each fill the budget (ultrafine and FAISS Flat, `threads=1`).
   splits tables by track, prints Active Cores, and refuses (`--allow-mixed` renders under a banner)
   mixed commits or dirty runs, a mixed table, an `nt_q1` row of an engine without intra-query
   parallelism, a row in no track, a row whose mean cores exceed 1.05 N, and `threads=1` callers below 0.7 N.
+- `report.py` prints engine and machine names. `--anonymize all` replaces them for a blind review, leaves out run notes, commits
+  and directory names, and writes the names to `--key`; do not commit that file.
+- `report.py` gives the p99 of a batch only from 100 timed batches up. An unfiltered Q=256 batch at 1M rows takes 0.3 to 5 s, so
+  100 of them would take up to 9 minutes per row; such rows have the number of batches, p50 and the slowest batch (`max_ms`).
+- `report.py` warns above a Pareto section when an exact scan gains less than 1.2x from 1 core to the budget.
 - Callers (`nt_concurrent`): `run.py --callers cores` (the cloud default in `run_stage4.sh`) times
   Q=1 again from as many Python threads as the core budget, sharing one engine handle inside the
   same pinned budget, the way an application's threads call a library. Rows read `threads` as

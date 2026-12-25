@@ -287,7 +287,7 @@ def measure(eng: Engine[Any], ref: Reference, flt: Filter = NO_FILTER, batches: 
         mpq, qps, prep_share = rates(lats, prep, wall, len(Q) * reps, c)
         t = Timing(
             q=q, n_timed=len(Q), passes=reps, n_graded=nd,
-            mean_ms=st["mean_ms"], p50_ms=st["p50_ms"], p95_ms=st["p95_ms"], p99_ms=st["p99_ms"],
+            mean_ms=st["mean_ms"], p50_ms=st["p50_ms"], p95_ms=st["p95_ms"], p99_ms=st["p99_ms"], max_ms=st["max_ms"],
             ms_per_query=mpq, qps=qps, prep_share=prep_share,
             cores_used=cpu / wall if wall > 0 else 0.0, callers=c, cores_peak=peak, track=track, requested_cores=cores,
             exact_set_fp32=metrics.exset_tie_safe(ref.ds.D, ref.qs.distinct, graded, gt, flt.allowed, ref.kind),

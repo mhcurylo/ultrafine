@@ -332,12 +332,21 @@ def check12(g: Gate) -> Check:
     pick_rc, pick_out, _ = report(a, b, c, allow=True, extra=("--commit", "aaaa"))
     sel_ok = (latest_rc == 0 and "Runs ingested:** 1" in latest and "bbbbbbbbbb" in latest_out
               and pick_rc == 0 and "Selected 2 run(s) at commit aaaaaaaaaa" in pick_out)
-    ok = (clean_rc == 0 and "MIXED/DIRTY" not in clean and mixed_rc != 0 and "refusing" in mixed_err
+    # Names are plain by default; `--anonymize all` leaves none, `faiss_mmap` and the run's notes included.
+    n = mk("20261218T030000Z-x86-c4d-aaaaaaaaaa", "a" * 40, False, "Fri Dec 18 03:00:00 UTC 2026")
+    (n / "comments.md").write_text("ultrafine and FAISS Flat on c4d-standard-8\n")
+    (n / "t4" / "v2_standalone_systems.json").write_text(json.dumps(
+        {"cold_start_mmap": [{"corpus": "c", "engine": e} for e in ("faiss_mmap", "zvec_ram", "ultrafine_store_mmap")]}))
+    _, _, plain = report(n)
+    blind_rc, _, blind = report(n, extra=("--all", "--anonymize", "all"))
+    leaks = [w for w in ("faiss", "zvec", "ultrafine", "c4d", "aaaaaaaaaa") if w in blind.lower()]
+    anon_ok = blind_rc == 0 and not leaks and "Engine-" in blind and "faiss_mmap" in plain and "c4d-standard-8" in plain
+    ok = (anon_ok and clean_rc == 0 and "MIXED/DIRTY" not in clean and mixed_rc != 0 and "refusing" in mixed_err
           and dirty_rc != 0 and "dirty tree" in dirty_err and allow_rc == 0 and "MIXED/DIRTY RUNS" in allowed and "(!)" in allowed
           and sel_ok)
     return ok, (f"clean rc={clean_rc}; --all mixed rc={mixed_rc}; dirty rc={dirty_rc}; --all --allow-mixed rc={allow_rc} "
                 f"banner={'MIXED/DIRTY RUNS' in allowed} row tags={'(!)' in allowed}; "
-                f"default picks latest commit only rc={latest_rc}; --commit aaaa rc={pick_rc} selection={sel_ok}")
+                f"default picks latest commit only rc={latest_rc}; --commit aaaa rc={pick_rc} selection={sel_ok}; plain by default and blind on request={anon_ok} leaks={leaks}")
 
 
 def check13(g: Gate) -> Check:

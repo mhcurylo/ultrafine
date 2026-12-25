@@ -17,7 +17,7 @@ All 38 steps finished without a failure and all 38 core-budget checks read `ok`.
   1.000 against FP32 comes from the `f32` to `INT16` quantization at ingest, not from the search.
 - RAM is the engine's own index size.
 - Qdrant server runs its own thread pool, limited to the same cores.
-- Every table: [`bench_summary.md`](bench_summary.md), with names in [`bench_key.md`](bench_key.md).
+- Every table: [`bench_summary.md`](bench_summary.md).
 
 ## Summary
 
@@ -89,6 +89,9 @@ All 38 steps finished without a failure and all 38 core-budget checks read `ok`.
 - PDX IVF with all probes is 2.2x to 3.3x faster than ultrafine at one core, with ExSet 0.935 to 0.945.
 - From 1 to 4 cores ultrafine gains 1.1x on AMD and 3.7x on Intel; from 1 to 8 cores on arm, 6.4x. On the AMD VM of the
   side-by-side run it was 1.2x.
+- The AMD VM scales poorly for one query on 4 cores: on the four corpora of `standalone_pareto` ultrafine gains 0.89x to 1.17x and
+  FAISS Flat 0.53x to 1.03x, with all cores busy. On the AMD VMs of three earlier runs ultrafine gained 1.4x to 1.9x and FAISS Flat
+  0.6x to 1.3x. Compare engines within the AMD tables, not AMD with other machines.
 
 ## 2. One query at a time with a filter, arXiv 1M x 768, all cores
 
@@ -431,7 +434,8 @@ Reader latency in ms while another thread writes 1,000 records and then compacts
 | `group_commit` | 0.90 / 0.73 / 0.89 | 0.97 / 0.69 / 0.95 | 7.93 / 5.32 / 1.85 | 26.5 / 75.4 / 99.6 |
 | `every_op` | 0.91 / 0.65 / 0.87 | 0.98 / 0.71 / 0.92 | 7.43 / 5.34 / 2.67 | 11.0 / 21.7 / 109.3 |
 
-Mem0 adapter, 3 s of mixed operations (50% filtered search, 20% insert, 20% update, 10% delete). No store returned an error:
+Mem0 adapter, 3 s of mixed operations (50% filtered search, 20% insert, 20% update, 10% delete). No store returned an error.
+Qdrant flushes its WAL every 5 s, so its times may include no flush:
 
 | Store | operations/s | slowest operation, ms |
 | :--- | ---: | ---: |

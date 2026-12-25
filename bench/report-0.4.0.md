@@ -9,8 +9,8 @@ All 38 steps finished without a failure and all 38 core-budget log lines read `o
 | AMD `c4d-standard-8` | EPYC 9B45 | 4 (SMT off) | `runs/2026-12-23T0130Z-x86-c4d-c4545acc4a` |
 | arm `c4a-standard-8` | Axion (Neoverse V2) | 8 | `runs/2026-12-23T0131Z-arm64-c4a-c4545acc4a` |
 
-Every table of the runs: [`bench_summary.md`](bench_summary.md), written by `report.py`, with names in
-[`bench_key.md`](bench_key.md). Rig, store opening and Mem0 tables: [`results.md`](results.md).
+Every table of the runs: [`bench_summary.md`](bench_summary.md), written by `report.py`.
+Rig, store opening and Mem0 tables: [`results.md`](results.md).
 
 ## Findings
 

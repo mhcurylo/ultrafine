@@ -11,7 +11,7 @@ All 94 steps finished without a failure and all 188 core-budget log lines read `
 | AMD `c4d-standard-8` | EPYC 9B45 | 4 (SMT off) | `runs/2026-12-22T0309Z-x86-c4d-a9f5609763` |
 | arm `c4a-standard-8` | Axion (Neoverse V2) | 8 | `runs/2026-12-21T1544Z-arm64-c4a-a9f5609763` |
 
-Full tables: [`bench_summary.md`](bench_summary.md), with engine and machine names in [`bench_key.md`](bench_key.md).
+Full tables: [`bench_summary.md`](bench_summary.md).
 
 ## What can be used
 

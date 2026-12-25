@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Render benchmark run directories (JSON) as one lossless, optionally anonymized Markdown report.
+"""Render benchmark run directories (JSON) as one lossless Markdown report. `--anonymize all` (or
+`target`) replaces engine and machine names for a blind review and writes the names to `--key`.
 
 Run selection: the run with the latest timestamp, plus every other found run with the same ultrafine
 commit and version (`manifest.json`); `--commit PREFIX` starts from the latest run of that commit
@@ -23,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 from collections import defaultdict
 from collections.abc import Iterable
@@ -36,18 +38,18 @@ MONTHS = {m: i for i, m in enumerate(
     ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"], 1
 )}
 
-# (canonical_family_name, regex_pattern, replacement_suffix_fn)
+# (canonical family name, pattern); `Anonymizer.engine` anchors each so that `_` ends a name (`faiss_mmap`).
 COMPETITOR_FAMILIES = [
-    ("FAISS", r"\bfaiss\b"),
-    ("Qdrant", r"\bqdrant(?:\s+\d+(?:\.\d+)*)?\b"),
-    ("PDX", r"\bpdx\b"),
-    ("USearch", r"\busearch\b"),
-    ("pgvector", r"\bpgvector\b"),
-    ("LanceDB", r"\blancedb\b"),
-    ("Chroma", r"\bchroma(?:db)?(?:\s+\d+(?:\.\d+)*)?\b"),
-    ("sqlite-vec", r"\bsqlite-vec\b"),
-    ("rig-core", r"\brig-core\b"),
-    ("zvec", r"\bzvec(?:\s+\d+(?:\.\d+)*)?(?=\b|_)"),
+    ("FAISS", r"faiss"),
+    ("Qdrant", r"qdrant(?:\s+\d+(?:\.\d+)*)?"),
+    ("PDX", r"pdx"),
+    ("USearch", r"usearch"),
+    ("pgvector", r"pgvector"),
+    ("LanceDB", r"lancedb"),
+    ("Chroma", r"chroma(?:db)?(?:\s+\d+(?:\.\d+)*)?"),
+    ("sqlite-vec", r"sqlite-vec"),
+    ("rig-core", r"rig-core"),
+    ("zvec", r"zvec(?:\s+\d+(?:\.\d+)*)?"),
 ]
 
 
@@ -247,6 +249,7 @@ class Anonymizer:
         s = re.sub(r"\bultrafine_store_mmap\b", "System-X_store_mmap", s, flags=re.IGNORECASE)
         s = re.sub(r"\bultrafine_index_mmap\b", "System-X_index_mmap", s, flags=re.IGNORECASE)
         s = re.sub(r"\bultrafine\b", "System-X", s, flags=re.IGNORECASE)
+        s = re.sub(r"\bVerified(Store|Index)\b", r"\1", s)
         if self.mode == "target":
             return s
 
@@ -255,11 +258,16 @@ class Anonymizer:
         s = re.sub(r"\brig-qdrant\b", f"{self._comp_code('Qdrant')} (async)", s, flags=re.IGNORECASE)
         s = re.sub(r"\brig-lancedb\b", f"{self._comp_code('LanceDB')} (async)", s, flags=re.IGNORECASE)
         s = re.sub(r"\bQdrant\s+Edge\b", f"{self._comp_code('Qdrant')} Embedded", s, flags=re.IGNORECASE)
-        for fam, pat in COMPETITOR_FAMILIES:
+        for fam, name_pat in COMPETITOR_FAMILIES:
+            pat = rf"(?<![A-Za-z0-9])(?:{name_pat})(?![A-Za-z0-9])"
             if re.search(pat, s, flags=re.IGNORECASE):
                 code = self._comp_code(fam)
                 s = re.sub(pat, code, s, flags=re.IGNORECASE)
         s = re.sub(r"\bvec0\b", "indexed", s, flags=re.IGNORECASE)
+        # Class names that name their library.
+        s = re.sub(r"\bIndexIDMap2\b", "ID map", s)
+        s = re.sub(r"\bIndexFlat(IP|L2)\b", r"Flat \1", s)
+        s = re.sub(r"\bIDSelector\w*", "ID filter", s)
         return s
 
     def guarantee(self, g: str) -> str:
@@ -378,6 +386,58 @@ def exset_int16(row: dict[str, Any]) -> str:
     return "—" if row.get("ref_kind") == "fp64" else fmt(row.get("exact_set_ref"), 3)
 
 
+MIN_P99_CALLS = 100  # below this the 99th percentile is the slowest call, or interpolated from it
+
+
+def n_calls(row: dict[str, Any]) -> int | None:
+    """Timed calls (blocks of `q` queries) behind a row's percentiles, over all callers; `None` when
+    the row does not record its passes."""
+    if not row.get("passes") or not row.get("n_timed"):
+        return None
+    return int(row["passes"]) * math.ceil(int(row["n_timed"]) / int(row.get("q") or 1))
+
+
+def p99_max(row: dict[str, Any], dec: int = 3) -> list[str]:
+    """Cells `calls, p99, max`. p99 is a dash below `MIN_P99_CALLS`; archived rows have no maximum,
+    except that with one call every percentile is it."""
+    n = n_calls(row)
+    top = row.get("max_ms", row.get("p99_ms") if n == 1 else None)
+    return [fmt(n, 0), "—" if n is not None and n < MIN_P99_CALLS else fmt(row.get("p99_ms"), dec), fmt(top, dec)]
+
+
+MIN_SCALING = 1.2
+
+
+def scaling_warning(one: Iterable[dict[str, Any]], many: Iterable[dict[str, Any]], cores: int, anon: Anonymizer) -> list[str]:
+    """Warning above a Pareto section: exact scans whose p50 for one query gains less than
+    `MIN_SCALING` from 1 to `cores` threads on the same machine. Scans under 1 ms are left out: they
+    are too small to split."""
+    base = {(r.get("suite"), r.get("engine")): r["p50_ms"] for r in one if r.get("p50_ms")}
+    slow = []
+    for r in many:
+        t1 = base.get((r.get("suite"), r.get("engine")))
+        if t1 is None or t1 < 1.0 or not r.get("p50_ms") or not str(r.get("exactness")).startswith("exact"):
+            continue
+        if t1 / r["p50_ms"] < MIN_SCALING:
+            slow.append((str(r["suite"]), anon.engine(str(r["engine"])), t1, r["p50_ms"], active(r)))
+    if not slow:
+        return []
+    return [f"> **Warning: poor scaling on this machine.** From 1 to {cores} threads these exact scans gain less than "
+            f"{MIN_SCALING}x for one query, with their threads busy. Compare engines within this table, not "
+            "with other machines or runs.", ">",
+            *[f"> - {s}, {e}: {a:.3f} -> {b:.3f} ms ({a / b:.2f}x, {c} active cores)" for s, e, a, b, c in sorted(slow)], ""]
+
+
+def omitted_note(skips: Iterable[tuple[str, str]], anon: Anonymizer) -> list[str]:
+    """Footnote naming the engines a run left out of a Pareto section, from its `skipped_ineligible`
+    records `(engine, reason)`."""
+    by_reason: dict[str, set[str]] = defaultdict(set)
+    for eng, reason in skips:
+        by_reason[reason].add(anon.engine(eng))
+    return [line for reason, engs in sorted(by_reason.items())
+            for line in (f"Only in the 1-core tables: {', '.join(sorted(engs))}. Reason: {reason}.", "")]
+
+
 def layout_note(rows: Iterable[dict[str, Any]], anon: Anonymizer, indexed: bool) -> list[str]:
     """Footnote for a section with Qdrant HNSW rows: whether their graph was built with payload
     indexes, which add links to it. Read from the rows' `payload_indexes`; for archived rows without
@@ -455,8 +515,9 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Consolidate latest benchmark runs into Markdown.")
     ap.add_argument("paths", nargs="+", type=Path, help="Run directories or parent directory")
     ap.add_argument("-o", "--out", type=Path, default=Path("bench_summary.md"), help="Output Markdown path")
-    ap.add_argument("--key", type=Path, default=Path("bench_key.md"), help="Separate deanonymization key path")
-    ap.add_argument("--anon", choices=["all", "target", "none"], default="all", help="Anonymization level")
+    ap.add_argument("--key", type=Path, default=Path("bench_key.md"), help="Deanonymization key path, written with --anonymize all or target")
+    ap.add_argument("--anonymize", "--anon", dest="anon", choices=["all", "target", "none"], default="none",
+                    help="Replace machine names and every engine name (all) or only ultrafine's (target); writes --key")
     ap.add_argument("--skip-dirty", action="store_true", help="Exclude runs with dirty=true in manifest.json")
     ap.add_argument("--commit", help="Commit prefix: start from the latest run of this commit instead of the latest run")
     ap.add_argument("--all", action="store_true", help="Take every found run instead of one commit and version")
@@ -537,6 +598,7 @@ def main() -> None:
         lambda: defaultdict(lambda: defaultdict(dict))
     )
 
+    q1_skips: dict[tuple[str, str], set[tuple[str, str]]] = defaultdict(set)  # Pareto engines not run, with reasons
     gil_skips: set[tuple[str, str]] = set()  # (machine, core budget) whose callers cells left out GIL-holding bindings
     k: tuple[Any, ...]
     for idx, r in enumerate(runs, 1):
@@ -563,6 +625,8 @@ def main() -> None:
                 for s in [*doc.get("skipped_ineligible", []), *doc.get("filter_cliff_skipped_ineligible", [])] if isinstance(doc, dict) else []:
                     if s.get("track") == "nt_concurrent" and "GIL" in str(s.get("reason")):
                         gil_skips.add((mid, cb))
+                    if name == "v2_standalone_pareto.json":
+                        q1_skips[(mid, cb)].add((str(s.get("engine")), str(s.get("reason"))))
 
                 if name == "v2_standalone_pareto.json":
                     for row in doc.get("rows", []):
@@ -639,6 +703,13 @@ def main() -> None:
                     for row in sb:
                         data[mid][cb]["mem0_batch"][(row.get("engine"),)] = (rid, row)
 
+    # A run's directory name holds the machine type and the commit.
+    blind = args.anon != "none"
+    if blind:
+        sel_note = "withheld (anonymized)"
+        for r in runs:
+            problems = [p.replace(r["dir"].name, r["rid"]) for p in problems]
+
     # Render consolidated Markdown
     md: list[str] = [
         "# Consolidated Benchmark Summary",
@@ -666,8 +737,11 @@ def main() -> None:
     ]
     for mid, m in machines_meta.items():
         rlist = machine_runs[mid]
-        rtags = ", ".join(f"{r['rid']}@{'/'.join(sorted(r['commits']))}{'(dirty)' if r['dirty'] else ''}" for r in rlist)
-        notes = "; ".join(sorted({r["note"] for r in rlist if r["note"] != "None"})) or "No irregularities noted."
+        rtags = ", ".join(f"{r['rid']}{'' if blind else '@' + '/'.join(sorted(r['commits']))}{'(dirty)' if r['dirty'] else ''}"
+                          for r in rlist)
+        # Free text: names engines, files and machine types.
+        notes = ("Withheld (anonymized)." if blind else
+                 "; ".join(sorted({r["note"] for r in rlist if r["note"] != "None"})) or "No irregularities noted.")
         cpu_disp = m["cpu"] if args.anon == "none" else f"{m['arch']} ({m['cores']} cores)"
         md.append(
             f"| {mid} | {m['arch']} | {cpu_disp} | {m['cores']} | {m['ram_gb']} | {m['os']} | {m['cache']} | {rtags} | {notes} |"
@@ -684,11 +758,18 @@ def main() -> None:
             secs = data[mid][cb]
             md.append(f"### Core Budget: `{cb}`")
             md.append("")
+            if m["cores"].isdigit() and 1 < int(cb[1:]) < int(m["cores"]):
+                md += [f"A scaling check between 1 and all {m['cores']} cores: `run_stage4.sh` times only "
+                       f"{anon.engine('ultrafine')} and {anon.engine('FAISS')} Flat here. The other engines are in the "
+                       "1-core and all-core tables.", ""]
 
             # 1. Standalone Pareto
             if secs.get("pareto"):
                 md.append("#### Standalone Recall / Latency Pareto")
                 md.append("")
+                if cb != "t1":
+                    md.extend(scaling_warning((r for _, r in data[mid].get("t1", {}).get("pareto", {}).values()),
+                                              (r for _, r in secs["pareto"].values()), int(cb[1:]), anon))
                 by_suite: dict[str, list[tuple[str, dict[str, Any]]]] = defaultdict(list)
                 for (_, _, _), pair in secs["pareto"].items():
                     by_suite[str(pair[1].get("suite"))].append(pair)
@@ -719,6 +800,7 @@ def main() -> None:
                             rows, dirty_runs, [track_key(r, cb) for _, r in titems],
                         ))
 
+                md.extend(omitted_note(q1_skips.get((mid, cb), ()), anon))
                 md.extend(layout_note((r for _, r in secs["pareto"].values()), anon, indexed=False))
 
             # 2. Early-termination Head-to-Head
@@ -759,6 +841,8 @@ def main() -> None:
             if secs.get("batch"):
                 md.append("#### Batch Throughput")
                 md.append("")
+                md += [f"Batch p99 is a dash below {MIN_P99_CALLS} timed batches. Batch max is a dash where the run did not "
+                       "record it.", ""]
                 by_df: dict[tuple[str, str], list[tuple[str, dict[str, Any]]]] = defaultdict(list)
                 for (ds, flt, _, _, _), pair in secs["batch"].items():
                     by_df[(str(ds), str(flt))].append(pair)
@@ -774,7 +858,7 @@ def main() -> None:
                                 str(row.get("q")) + ("" if int(row.get("callers", 1)) == 1 else f" x{row.get('callers')} callers"),
                                 str(row.get("batch_mode", "—")),
                                 fmt(row.get("p50_ms"), 3),
-                                fmt(row.get("p99_ms"), 3),
+                                *p99_max(row),
                                 fmt(row.get("ms_per_query"), 3),
                                 fmt(row.get("qps"), 0),
                                 active(row),
@@ -782,7 +866,7 @@ def main() -> None:
                                 exset_int16(row),
                             ]))
                         md.extend(render_table(
-                            ["Engine", "Q", "Batch Mode", "Batch p50 ms", "Batch p99 ms", "ms/q", "QPS", "Active Cores", "ExSet",
+                            ["Engine", "Q", "Batch Mode", "Batch p50 ms", "Timed batches", "Batch p99 ms", "Batch max ms", "ms/q", "QPS", "Active Cores", "ExSet",
                              "ExSet INT16"],
                             rows, dirty_runs, [track_key(r, cb) for _, r in titems],
                         ))
@@ -880,6 +964,10 @@ def main() -> None:
                      "Δ File MB (100q)", "Δ RSS open MB", "Δ RSS queries MB", "Cached %", "Cache"],
                     rows, dirty_runs,
                 ))
+                if any(str(r.get("engine")) == "zvec_ram" for _, r in secs["cold"].values()):
+                    z = anon.engine("zvec_ram")
+                    md += [f"{z} opens lazily: its first query copies the vectors into private memory (Δ Anon). Its time to "
+                           "readiness is Load ms + First Q ms, not Load ms.", ""]
 
             if secs.get("churn_uf") or secs.get("churn_del"):
                 md.append("#### Churn, Compaction & Deletes")
@@ -905,7 +993,7 @@ def main() -> None:
                     drows.append((rid, [
                         anon.engine(str(row.get("engine"))),
                         fmt(row.get("p50_ms"), 2),
-                        fmt(row.get("p99_ms"), 2),
+                        fmt(row.get("p99_ms") if "p95_ms" in row else None, 2),  # one rebuild: no percentiles
                         fmt(row.get("qps"), 1),
                     ]))
                 md.extend(render_table(["Competitor Delete", "p50 ms", "p99 ms", "QPS"], drows, dirty_runs))
@@ -1048,6 +1136,10 @@ def main() -> None:
                      "Search p99", "Write p99 (worst op)", "Max ms", "Ops >50 ms", "Ckpt + compact", "Err/Resurr"],
                     rows, dirty_runs,
                 ))
+                for _, row in secs["mem0_churn"].values():
+                    if "qdrant" in str(row.get("engine")).lower() and float(row.get("window_s") or 5.0) < 5.0:
+                        md += [f"{anon.engine(str(row['engine']))} flushes its WAL every 5 s and the window is "
+                               f"{fmt(row['window_s'], 1)} s, so its times may include no flush.", ""]
 
             if secs.get("mem0_temp"):
                 md.append("#### Memory Store Integration — Temporal Filters")
@@ -1087,7 +1179,7 @@ def main() -> None:
         at = md.index("## Hardware & Run Inventory")
         md[at:at] = ["> **TRACK VIOLATIONS** (rendered with `--allow-mixed`): these rows break a track rule",
                      "> (`harness/capabilities.py`) and are not comparable within their table.", ">",
-                     *[f"> - {p}" for p in TRACK_PROBLEMS], ""]
+                     *[f"> - {anon.engine(p)}" for p in TRACK_PROBLEMS], ""]
     args.out.write_text("\n".join(md).rstrip() + "\n")
     print(f"Wrote consolidated report: {args.out} ({len(runs)} runs, {len(machines_meta)} machine(s))")
 

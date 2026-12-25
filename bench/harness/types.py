@@ -178,6 +178,7 @@ class Timing:
     p50_ms: float
     p95_ms: float
     p99_ms: float
+    max_ms: float
     ms_per_query: float
     qps: float
     prep_share: float

@@ -167,7 +167,7 @@ def measure_band(eng: Engine[Any], ds: Dataset, qs: QuerySet, b: Band, q: int, c
     reads = float(np.mean(eng.reads)) if eng.reads else m if cr == "scan" else float(min(m, cr * K))
     return Timing(
         q=q, n_timed=len(Qt), passes=reps, n_graded=nd,
-        mean_ms=st["mean_ms"], p50_ms=st["p50_ms"], p95_ms=st["p95_ms"], p99_ms=st["p99_ms"],
+        mean_ms=st["mean_ms"], p50_ms=st["p50_ms"], p95_ms=st["p95_ms"], p99_ms=st["p99_ms"], max_ms=st["max_ms"],
         ms_per_query=mpq, qps=qps, prep_share=prep_share,
         cores_used=cpu / wall if wall > 0 else 0.0, callers=callers, cores_peak=peak, track=track,
         requested_cores=cores, exact_set_fp32=exset / nd, recall_fp32=metrics.recall_at_k(graded, gt_fp),
