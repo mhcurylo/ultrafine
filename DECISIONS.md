@@ -1347,3 +1347,11 @@ Closes D-179.
 **Not measured:** Rows with the split in the engine, on real data, with filters, with other metrics, on x86 (where `Q=8` waits for memory and could gain), or on a second c4a VM.
 **Revive if:** batches wait for memory on every supported platform, or single-query speed is to count for more than batches on arm.
 **Refs:** the probe on rows is the local commit `76fa0d8` (`rust/examples/bitsplit_rows.rs`), not pushed; the earlier one is in D-179; D-158, D-180.
+
+## D-185 IMPLEMENTED: The engine keeps reading `index.ufv` version 4, also after another format change (2026-12-26)
+Amends D-181, whose **Revive if** says to drop version 4 when a third version arrives.
+**Decision:** `read_tiles` stays for as long as stores of format version 2 or 3 can be opened. A new version of `index.ufv` is no reason to remove it.
+**Why:** The store version does not say which `index.ufv` versions a store holds. A checkpoint makes a store version 3 and can leave its large `index.ufv` at version 4 until `compact()` rewrites it. Without the reader, such a version 3 store would no longer open. The reader is one function.
+**Rejected:** dropping version 4 at the next format change, as D-181 says.
+**Revive if:** stores of format versions 2 and 3 are no longer opened at all, or a store's version guarantees that no file of version 4 is left in it.
+**Refs:** `read_tiles` in `rust/src/engine/ufv.rs`, `OLDEST_FORMAT_VERSION` in `rust/src/disk/manifest.rs`, `rust/tests/fixtures/store_v0_4_1`, `rust/tests/component_store_lifecycle.rs`; D-181.
