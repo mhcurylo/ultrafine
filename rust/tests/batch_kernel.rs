@@ -248,6 +248,152 @@ fn i16_query_kernel_equals_the_reference() {
     }
 }
 
+/// Values that end where the mapping does, so that an access past the last one is a `SIGBUS`: a
+/// file is mapped past its end.
+#[cfg(unix)]
+struct AtEnd<T> {
+    map: memmap2::MmapMut,
+    at: usize,
+    of: std::marker::PhantomData<T>,
+}
+
+#[cfg(unix)]
+impl<T: Copy> AtEnd<T> {
+    /// A multiple of every page size.
+    const PAGE: usize = 64 * 1024;
+
+    fn new(values: &[T]) -> Self {
+        let len = size_of_val(values);
+        let file_len = len.next_multiple_of(Self::PAGE).max(Self::PAGE);
+        let file = tempfile::tempfile().unwrap();
+        file.set_len(file_len as u64).unwrap();
+        let mut options = memmap2::MmapOptions::new();
+        let map = unsafe { options.len(file_len + Self::PAGE).map_mut(&file).unwrap() };
+        let mut s = Self {
+            map,
+            at: file_len - len,
+            of: std::marker::PhantomData,
+        };
+        s.get_mut(values.len()).copy_from_slice(values);
+        s
+    }
+
+    fn get_mut(&mut self, n: usize) -> &mut [T] {
+        let p = self.map[self.at..].as_mut_ptr().cast::<T>();
+        assert!(p.is_aligned());
+        // SAFETY: `n` values were written there, the last one ending where the file does.
+        unsafe { std::slice::from_raw_parts_mut(p, n) }
+    }
+}
+
+/// No kernel reads or writes past its slices. Hints past them are harmless.
+#[cfg(unix)]
+#[test]
+fn kernels_stay_inside_their_slices() {
+    let mut rng = Lcg(23);
+    let mut bufs = BatchBufs::new();
+    for n_blocks in BLOCKS {
+        for n in [1, 2, 3, 4, 5, 7, 16, 18, 33, MAX_DOCS] {
+            let rows = Rows::random(&mut rng, n, n_blocks);
+            let (codes, metas) = rows.cells();
+            let (mut c, mut m) = (AtEnd::new(codes), AtEnd::new(metas));
+            let (mut r, mut d) = (AtEnd::new(&rows.r_l2), AtEnd::new(&rows.d_hat_l2));
+            let (c, m) = (c.get_mut(codes.len()), m.get_mut(metas.len()));
+            let v = RowCodes::new(n_blocks, c, m, r.get_mut(n), d.get_mut(n));
+            let qs: Vec<Query> = (0..MAX_BATCH_Q)
+                .map(|_| Query::random(&mut rng, n_blocks))
+                .collect();
+            let want: Vec<_> = qs.iter().map(|q| q.scores(&rows)).collect();
+            // Every list ends in the last doc; no hint follows it.
+            let ids: Vec<usize> = (0..n).map(|i| (i * 7 + 6) % n).chain([n - 1]).collect();
+            let ids = &ids[ids.len() - n..];
+            let mut ids = AtEnd::new(ids);
+            let ids = &*ids.get_mut(n);
+            let q16 = vec![-3i16; n_blocks * 32];
+            let (mut q16, mut sums) = (AtEnd::new(&q16), AtEnd::new(&vec![-96i32; n_blocks]));
+            let (q16, sums) = (&*q16.get_mut(n_blocks * 32), &*sums.get_mut(n_blocks));
+            for tier in SimdTier::supported() {
+                let (q, want0) = (&qs[0].row, &want[0]);
+                for start in [0, n / 2, n - 1] {
+                    let len = n - start;
+                    let mut out = AtEnd::new(&vec![(0i64, 0u64); len]);
+                    v.score(tier, q, start, out.get_mut(len));
+                    assert_eq!(out.get_mut(len), &want0[start..], "{tier:?} {n_blocks} {n}");
+                    let mut out = AtEnd::new(&vec![0i64; len]);
+                    v.values(tier, q, start, out.get_mut(len));
+                    let centres = want0[start..].iter().map(|w| w.0);
+                    assert!(out.get_mut(len).iter().copied().eq(centres));
+                }
+                let mut out = AtEnd::new(&vec![0i64; n]);
+                v.gather_values(tier, q, ids, out.get_mut(n));
+                let centres = ids.iter().map(|&i| want0[i].0);
+                assert!(out.get_mut(n).iter().copied().eq(centres));
+                let last = v.value_i16(tier, n - 1, q16, sums);
+                assert_eq!(last, rows.view().value_i16(tier, n - 1, q16, sums));
+                for (nq, max_norm) in (1..=MAX_BATCH_Q).flat_map(|q| MAX_NORMS.map(|m| (q, m))) {
+                    let batch = RowBatch::new(tier, qs[..nq].iter().map(|q| &q.row), max_norm);
+                    for (docs, id) in [
+                        (Docs::From(0), None),
+                        (Docs::From(n / 2), None),
+                        (Docs::Ids(ids), Some(ids)),
+                    ] {
+                        let start = if let Docs::From(s) = docs { s } else { 0 };
+                        let got = batch.score(&v, docs, n - start, &mut bufs);
+                        for (got, want) in got.iter().zip(&want) {
+                            for (j, g) in got[..n - start].iter().enumerate() {
+                                let w = want[id.map_or(start + j, |ids| ids[j])];
+                                assert_eq!(g.0 as i32, w.0 as i32, "{tier:?} {n_blocks} {n} {nq}");
+                                assert_eq!(g.1, w.1, "{tier:?} {n_blocks} {n} {nq}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Scores that reach the bound of [`EpilogueWidth::for_query`]: docs and queries are parallel, and
+/// 64 equal coordinates have a norm of 8 times one. The last bound below `2^31` accumulates in
+/// `i32`, the next in `i64`; both are exact, and so are the tops.
+#[test]
+fn batches_are_exact_on_both_sides_of_the_i32_bound() {
+    let mut bufs = BatchBufs::new();
+    // `64 * 127 * 16 * 16513 < 2^31 < 64 * 127 * 16 * 16514`.
+    let scale = 16;
+    for (x, width) in [(16513i32, EpilogueWidth::I32), (16514, EpilogueWidth::I64)] {
+        let (q_l2, d_l2) = (8 * 127 * scale as u64, 8 * x as u32);
+        assert_eq!(EpilogueWidth::for_query(q_l2, 0, d_l2), width);
+        // `x` and `-x` from different codes, zero points and steps.
+        let doc = |d: usize| {
+            let x = if d.is_multiple_of(3) { -x } else { x };
+            let (code, step) = [(0, 1), (255, 1), (64, 250), (100, 160)][d % 4];
+            let zp = i16::try_from(x - i32::from(code) * step).unwrap();
+            vec![([code; 32], zp, step as u16); 2]
+        };
+        let n = 37;
+        let rows = Rows::new((0..n).map(doc).collect(), vec![0; n], vec![d_l2; n]);
+        let query = |i: usize| {
+            let code = if i.is_multiple_of(2) { 127 } else { -127 };
+            Query::new(vec![([code; 32], scale); 2], q_l2, 0)
+        };
+        let qs: Vec<Query> = (0..MAX_BATCH_Q).map(query).collect();
+        let v = 64 * 127 * i64::from(scale) * i64::from(x);
+        assert_eq!(qs[0].scores(&rows)[..2], [(-v, 0), (v, 0)]);
+        for tier in SimdTier::supported() {
+            for nq in 1..=MAX_BATCH_Q {
+                let batch = RowBatch::new(tier, qs[..nq].iter().map(|q| &q.row), d_l2);
+                let (vals, tops) = batch.values(&rows.view(), Docs::From(0), n, &mut bufs);
+                for ((vals, tops), q) in vals.iter().zip(tops).zip(&qs) {
+                    let want: Vec<i64> = q.scores(&rows).iter().map(|s| s.0).collect();
+                    assert_eq!(vals[..n], want, "{tier:?} {nq} {x}");
+                    assert_eq!(tops[..3], [v; 3], "{tier:?} {nq} {x}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn epilogue_width_is_i32_exactly_when_the_score_bound_fits() {
     let of = EpilogueWidth::for_query;

@@ -95,14 +95,13 @@ impl Rows {
     }
 
     pub fn view(&self) -> RowCodes<'_> {
-        let codes = &self.codes[self.at..][..self.codes_len()];
-        RowCodes::new(
-            self.n_blocks,
-            codes,
-            &self.metas,
-            &self.r_l2,
-            &self.d_hat_l2,
-        )
+        let (codes, metas) = self.cells();
+        RowCodes::new(self.n_blocks, codes, metas, &self.r_l2, &self.d_hat_l2)
+    }
+
+    /// Row codes and metadata.
+    pub fn cells(&self) -> (&[u8], &[i16]) {
+        (&self.codes[self.at..][..self.codes_len()], &self.metas)
     }
 
     fn codes_len(&self) -> usize {

@@ -1,5 +1,6 @@
 //! Persistence roundtrip, and hostile/corrupt file matrix.
 
+use crate::common::ufv4;
 use crate::ids;
 use ids::rid;
 
@@ -228,6 +229,12 @@ fn index_load_reads_version_4() {
     assert_eq!(got[8..12], 5u32.to_le_bytes());
     assert!(got == want);
 
+    let ufv = std::fs::read(fresh.join("index.ufv")).unwrap();
+    assert!(
+        ufv4::to_version_4(&ufv) == old,
+        "the writer other tests use"
+    );
+
     // 3 tiles of 7 blocks: 512 code bytes, 16 zero points and 16 steps each.
     let steps = 44 + 3 * 7 * (512 + 32);
     let mut damaged = old.to_vec();
@@ -295,6 +302,31 @@ fn index_load_accepts_extreme_i16_rows() {
             loaded.search_i16(q, 2, INLINE).unwrap(),
         );
         assert_eq!((a.indices, a.raw_scores_i64), (b.indices, b.raw_scores_i64));
+    }
+}
+
+/// Files with no data behind their length, whose header matches it: more rows than can be allocated
+/// is an error, not an abort. Linux file systems refuse files of this length.
+#[cfg(target_os = "macos")]
+#[test]
+fn index_load_refuses_more_rows_than_fit_in_memory() {
+    let tmp = TempDir::new().unwrap();
+    let idx = VerifiedIndex::from_f32_in_memory(32, &[1.0; 32]).unwrap();
+    idx.save(tmp.path()).unwrap();
+    let ufv = tmp.path().join("index.ufv");
+    let v5 = std::fs::read(&ufv).unwrap();
+    // 144 bytes of codes and metadata and 16 of norms per row, or 36 and 16.
+    for (header, row) in [(ufv4::to_version_4(&v5), 52), (v5, 160)] {
+        let n = (1u64 << 54) / row / 16 * 16;
+        let mut b = header[..44].to_vec();
+        b[20..28].copy_from_slice(&n.to_le_bytes());
+        std::fs::write(&ufv, &b).unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(&ufv).unwrap();
+        file.set_len(48 + n * row).unwrap();
+        let Err(UltrafineError::Io(e)) = VerifiedIndex::load(tmp.path(), true) else {
+            panic!("expected an I/O error");
+        };
+        assert_eq!(e.kind(), std::io::ErrorKind::OutOfMemory);
     }
 }
 

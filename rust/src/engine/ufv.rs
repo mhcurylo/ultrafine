@@ -524,7 +524,7 @@ impl VerifiedIndex {
             }
 
             let mut rows = QuantRows::zeroed(layout.n_blocks, layout.n_docs)
-                .ok_or_else(|| UltrafineError::CorruptIndex("index size overflow".to_string()))?;
+                .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::OutOfMemory))?;
             let bad_step = if version == TILED_VERSION {
                 let tiles = (&mut reader).take(layout.rows_len);
                 let mut tiles = BufReader::with_capacity(PIECE_BYTES, tiles);

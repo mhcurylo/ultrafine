@@ -24,7 +24,8 @@ use super::vectors::{VectorPart, Vectors};
 use crate::disk::durable::rename;
 use crate::disk::manifest::delta_dir_name;
 use crate::disk::manifest::{
-    Manifest, Staging, cleanup_orphaned_files, gen_dir_name, next_gen_id, read_manifest,
+    FORMAT_VERSION, Manifest, Staging, cleanup_orphaned_files, gen_dir_name, next_gen_id,
+    read_manifest,
 };
 use crate::disk::segment::Segment;
 use crate::disk::wal::WalWriter;
@@ -401,6 +402,8 @@ impl StoreInner {
         let gen_dir = staging.claim(&gen_dir_name(f.main_id))?;
         rename(&dir.join(fold_dir_name(f.main_id)), &gen_dir)?;
         let mut manifest = read_manifest(dir)?;
+        // The fold wrote its files in this version.
+        manifest.format_version = FORMAT_VERSION;
         manifest.main_gen = f.main_id;
         manifest.chunks = d.chunks[k..].iter().map(|c| c.id).collect();
         staging.ready(&manifest)?;

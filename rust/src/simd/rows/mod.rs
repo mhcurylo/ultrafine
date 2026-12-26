@@ -60,7 +60,7 @@ pub const fn zp_offset(b: usize) -> usize {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EpilogueWidth {
     /// Modulo `2^32`, sign-extended at the end. Partial sums may wrap; the score is exact iff
-    /// `-2^31 <= v < 2^31` (Lean `wrap32_exact`, `Guard/Wrap.lean`).
+    /// `-2^31 <= v < 2^31` (Lean `wrap32_exact`, `Spec/Dot.lean`).
     I32,
     /// Exact for every input. Kernels without an `i32` form use it at either width.
     I64,

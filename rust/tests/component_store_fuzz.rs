@@ -7,6 +7,7 @@
 use crate::common;
 use common::cases;
 use common::ids::rid;
+use common::ufv4;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -24,9 +25,9 @@ use ultrafine_vec::disk::manifest::{gen_dir_name, read_manifest};
 use ultrafine_vec::disk::wal::WAL_HEADER_LEN;
 use ultrafine_vec::payload::PAYLOAD_HEADER_LEN;
 use ultrafine_vec::{
-    FieldIndexType, FilterExpr, FsyncPolicy, MAX_PAYLOAD_DEPTH, Payload, SearchOptions,
-    SparseSearchOptions, SparseVector, StoreOptions, StoreView, ThreadBudget, UpsertRecord,
-    VerifiedStore, payload,
+    FieldIndexType, FilterExpr, FsyncPolicy, HybridSearchOptions, MAX_PAYLOAD_DEPTH, Payload,
+    SearchOptions, SparseSearchOptions, SparseVector, StoreOptions, StoreView, ThreadBudget,
+    UpsertRecord, VerifiedStore, payload,
 };
 
 const DIM: usize = 8;
@@ -538,6 +539,10 @@ fn exercise(dir: &Path, mmap: bool) {
     let _ = s.search(&q, &filtered);
     let sq = SparseVector::new(vec![1, 20], vec![1, 1]).unwrap();
     let _ = s.search_sparse(&sq, &SparseSearchOptions::default());
+    let _ = s.search_hybrid(&q, &sq, &HybridSearchOptions::default());
+    let queries: Vec<f32> = (0..5).flat_map(vector).collect();
+    let _ = s.search_batch(&queries, DIM, &SearchOptions::default());
+    let _ = s.search_batch(&queries, DIM, &filtered);
     let _ = s.state_hash(None);
     let _ = s.list(None, None);
     let _ = s.scrub(None, u64::MAX);
@@ -582,6 +587,105 @@ proptest! {
             write_checksums(path.parent().unwrap()).unwrap();
         }
         exercise(tmp.path(), mmap);
+    }
+}
+
+/// The fixture as this version writes it, as 0.4.x wrote it, and with a Main of 0.4.x under a newer
+/// chunk.
+static LAYOUTS: LazyLock<[TempDir; 3]> = LazyLock::new(|| {
+    [None, Some(false), Some(true)].map(|main_only| {
+        let tmp = TempDir::new().unwrap();
+        copy_dir(FIXTURE.path(), tmp.path());
+        if let Some(main_only) = main_only {
+            ufv4::age_store(tmp.path(), main_only);
+        }
+        tmp
+    })
+});
+
+/// The `index.ufv` files of a store with `metric` in its manifest, which `damage` changes. Their
+/// checksums match afterwards if `resealed`.
+fn exercise_damaged_index(
+    layout: usize,
+    metric: &str,
+    resealed: bool,
+    mmap: bool,
+    damage: impl Fn(usize, &mut Vec<u8>),
+) {
+    let tmp = TempDir::new().unwrap();
+    copy_dir(LAYOUTS[layout].path(), tmp.path());
+    let path = tmp.path().join("manifest.json");
+    let mut m: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    m["metric"] = json!(metric);
+    fs::write(&path, m.to_string()).unwrap();
+    let all = files(tmp.path());
+    for (i, rel) in all.iter().filter(|f| f.ends_with("index.ufv")).enumerate() {
+        let path = tmp.path().join(rel);
+        let mut b = fs::read(&path).unwrap();
+        damage(i, &mut b);
+        if resealed {
+            reseal("index.ufv", &mut b);
+        }
+        fs::write(&path, &b).unwrap();
+        if resealed {
+            write_checksums(path.parent().unwrap()).unwrap();
+        }
+    }
+    exercise(tmp.path(), mmap);
+}
+
+proptest! {
+    #![proptest_config(cases(192))]
+    #[test]
+    fn damaged_index_files_never_panic(
+        layout in 0..3usize,
+        metric in prop::sample::select(vec!["cosine", "dot", "l2"]),
+        file in 0..2usize,
+        damages in prop::collection::vec(damage(), 1..4),
+        resealed in prop::bool::weighted(0.9),
+        mmap: bool,
+    ) {
+        exercise_damaged_index(layout, metric, resealed, mmap, |i, b| {
+            if i == file {
+                for d in &damages {
+                    apply(b, d);
+                }
+            }
+        });
+    }
+}
+
+/// A load does not check zero points and codes. The largest that a file can hold move the scores
+/// out of the range the error bounds allow, which must not overflow a kernel or a key.
+#[test]
+fn forged_codes_and_zero_points_never_panic() {
+    for layout in 0..3 {
+        for metric in ["cosine", "dot", "l2"] {
+            for (code, zp) in [(0xff, i16::MAX), (0x00, i16::MIN), (0xff, i16::MIN)] {
+                exercise_damaged_index(layout, metric, true, true, |_, b| {
+                    let n = u64::from_le_bytes(b[20..28].try_into().unwrap()) as usize;
+                    // One group per row, or one block of 16 docs per tile.
+                    let v5 = ufv4::version(b) == 5;
+                    let codes = if v5 { n * 128 } else { n.div_ceil(16) * 512 };
+                    let (c, rest) = b[44..].split_at_mut(codes);
+                    c.fill(code);
+                    if v5 {
+                        for m in rest[..n * 16].as_chunks_mut::<16>().0 {
+                            m[..2].copy_from_slice(&zp.to_le_bytes());
+                            m[8..10].copy_from_slice(&257u16.to_le_bytes());
+                        }
+                    } else {
+                        let (zps, rest) = rest.split_at_mut(codes / 16);
+                        for z in zps.as_chunks_mut::<2>().0 {
+                            *z = zp.to_le_bytes();
+                        }
+                        for s in rest[..codes / 16].as_chunks_mut::<2>().0 {
+                            *s = 257u16.to_le_bytes();
+                        }
+                    }
+                });
+            }
+        }
     }
 }
 

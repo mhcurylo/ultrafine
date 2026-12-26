@@ -2,6 +2,7 @@
 //! damaging a chunk or the manifest that names it is refused at open with `CorruptIndex` (and,
 //! where the file layer can see it, reported by `verify_dir`), never a panic or a wrong read.
 
+use crate::common::ufv4;
 use crate::ids;
 use ids::{IdName, rid, rids};
 
@@ -15,8 +16,8 @@ use ultrafine_vec::disk::checksum::write_checksums;
 use ultrafine_vec::disk::manifest::{Manifest, read_manifest, write_manifest_atomic};
 use ultrafine_vec::disk::segment::{self, Segment};
 use ultrafine_vec::{
-    FieldIndexType, Metric, Payload, SparseVector, UltrafineError, UpsertRecord, VerifiedStore,
-    payload,
+    FieldIndexType, FilterExpr, Metric, Payload, SearchOptions, SparseVector, UltrafineError,
+    UpsertRecord, VerifiedStore, payload,
 };
 
 const DIM: usize = 8;
@@ -190,6 +191,111 @@ fn chunked_store_verifies_and_scrubs_clean() {
             cursor = Some(next);
         }
         s.close().unwrap();
+    }
+}
+
+/// State hash and the hits of single, batched and filtered searches.
+fn answers(s: &VerifiedStore) -> String {
+    let queries: Vec<f32> = (0..9u64)
+        .flat_map(|q| (0..DIM as u64).map(move |d| ((q * 37 + d * 11) % 29) as f32 - 14.0))
+        .collect();
+    let all = SearchOptions::default().with_k(25);
+    let tagged = all
+        .clone()
+        .with_filter(FilterExpr::eq("tag", serde_json::json!("b")));
+    let mut hits = Vec::new();
+    for o in [&all, &tagged] {
+        for q in queries.chunks(DIM) {
+            hits.push(s.search(q, o).unwrap().hits);
+        }
+        let batch = s.search_batch(&queries, DIM, o).unwrap();
+        hits.extend(batch.into_iter().map(|r| r.hits));
+    }
+    format!("{:?} {hits:?}", s.state_hash(Some(0)).unwrap())
+}
+
+/// `index.ufv` versions of Main and the chunks with rows.
+fn ufv_versions(dir: &Path) -> Vec<u32> {
+    let main = dir.join(format!("gen_{:06}", read_manifest(dir).unwrap().main_gen));
+    std::iter::once(main)
+        .chain(chunk_dirs(dir))
+        .filter_map(|d| fs::read(d.join("index.ufv")).ok())
+        .map(|b| ufv4::version(&b))
+        .collect()
+}
+
+/// A store of 0.4.x, and one whose newer chunks lie on a Main of 0.4.x, answer like a store of this
+/// version through reopen, backup, append, checkpoint, disk fold and compaction.
+#[test]
+fn stores_of_both_index_versions_answer_like_a_new_one() {
+    let tmp = TempDir::new().unwrap();
+    let new = tmp.path().join("new");
+    fixture(&new);
+    let more = |s: &VerifiedStore, from: u64, n: u64| {
+        let row = |i| rec(&format!("m{i}"), i, payload!({ "tag": "b" }));
+        s.upsert((from..from + n).map(row).collect()).unwrap();
+    };
+    for mmap in [false, true] {
+        let mut want: Option<Vec<String>> = None;
+        for (name, main_only) in [("n", None), ("old", Some(false)), ("mixed", Some(true))] {
+            let dir = tmp.path().join(format!("{name}{mmap}"));
+            copy_dir(&new, &dir);
+            if let Some(main_only) = main_only {
+                ufv4::age_store(&dir, main_only);
+            }
+            let versions = match main_only {
+                None => [5, 5],
+                Some(false) => [4, 4],
+                Some(true) => [4, 5],
+            };
+            assert_eq!(ufv_versions(&dir), versions, "{name}");
+            let format = if main_only == Some(false) { 2 } else { 3 };
+            assert_eq!(read_manifest(&dir).unwrap().format_version, format);
+            assert!(VerifiedStore::verify_dir(&dir).unwrap().is_ok(), "{name}");
+
+            let mut got = Vec::new();
+            let s = open(&dir, mmap);
+            got.push(answers(&s));
+            // A backup links the files as they are.
+            let copy = tmp.path().join(format!("{name}{mmap}-backup"));
+            s.backup(&copy).unwrap();
+            assert_eq!(ufv_versions(&copy), versions, "{name}");
+            assert_eq!(read_manifest(&copy).unwrap().format_version, format);
+            assert!(VerifiedStore::verify_dir(&copy).unwrap().is_ok(), "{name}");
+            got.push(answers(&open(&copy, mmap)));
+
+            more(&s, 0, 40);
+            got.push(answers(&s));
+            s.checkpoint().unwrap();
+            assert_eq!(ufv_versions(&dir)[0], versions[0], "{name}: Main is kept");
+            assert_eq!(ufv_versions(&dir).last(), Some(&5), "{name}");
+            assert_eq!(read_manifest(&dir).unwrap().format_version, 3);
+            s.close().unwrap();
+            drop(s);
+            assert!(VerifiedStore::verify_dir(&dir).unwrap().is_ok(), "{name}");
+            let s = open(&dir, mmap);
+            got.push(answers(&s));
+
+            // More rows than Main has: the checkpoint folds the chunks into a new Main.
+            more(&s, 40, BASE as u64 + 100);
+            s.checkpoint().unwrap();
+            assert!(chunk_dirs(&dir).is_empty(), "{name}");
+            assert_eq!(ufv_versions(&dir), [5], "{name}");
+            got.push(answers(&s));
+            s.compact().unwrap();
+            got.push(answers(&s));
+            s.close().unwrap();
+            drop(s);
+            got.push(answers(&open(&dir, mmap)));
+            match &want {
+                None => want = Some(got),
+                Some(want) => {
+                    for (step, (got, want)) in got.iter().zip(want).enumerate() {
+                        assert!(got == want, "{name} mmap {mmap} step {step}");
+                    }
+                }
+            }
+        }
     }
 }
 

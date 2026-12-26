@@ -55,7 +55,7 @@ impl VerifiedIndex {
         threads: Threads,
     ) -> QuantRows {
         let mut rows = QuantRows::zeroed(parts[0].n_blocks, live_slots.len())
-            .expect("no more rows than the parts hold");
+            .expect("memory for the gathered rows");
         rows.tail_mut(0).for_each_piece(threads, |first, mut out| {
             let slots = &live_slots[first..first + out.len()];
             let mut i = 0;

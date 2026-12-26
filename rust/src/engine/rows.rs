@@ -39,7 +39,7 @@ pub(crate) struct QuantRows {
 }
 
 impl QuantRows {
-    /// `n` rows of zeros, or `None` if their size overflows.
+    /// `n` rows of zeros, or `None` if their codes or metadata cannot be allocated.
     pub(super) fn zeroed(n_blocks: usize, n: usize) -> Option<Self> {
         let code_bytes = n
             .checked_mul(n_blocks.div_ceil(GROUP_BLOCKS))
@@ -48,8 +48,8 @@ impl QuantRows {
         let groups = code_bytes / GROUP_CODES;
         Some(Self {
             n_blocks,
-            codes: huge_vec(code_bytes / size_of::<Line>(), Line([0; 64])),
-            metas: huge_vec(groups * GROUP_METAS, 0i16),
+            codes: huge_vec(code_bytes / size_of::<Line>(), Line([0; 64]))?,
+            metas: huge_vec(groups * GROUP_METAS, 0i16)?,
             r_l2: vec![0; n],
             d_hat_l2: vec![0; n],
             u_sq: vec![0; n],
@@ -258,16 +258,17 @@ impl<'a> RowsMut<'a> {
     }
 }
 
-/// A `Vec` of `n` copies of `fill` for a large RAM-resident array. On Linux it is advised
-/// `MADV_HUGEPAGE` before its pages are first touched, so that they fault in as transparent
-/// hugepages where THP is in `madvise` mode (the common default): a scan then takes far fewer TLB
-/// misses (1M x 768d, EPYC 7763: 70.9 -> 45.5 ms per single-thread scan; neutral on Neoverse N2).
-/// Advisory only.
-fn huge_vec<T: Copy>(n: usize, fill: T) -> Vec<T> {
-    let mut v = Vec::with_capacity(n);
+/// A `Vec` of `n` copies of `fill` for a large RAM-resident array, or `None` if the allocator
+/// refuses it. On Linux it is advised `MADV_HUGEPAGE` before its pages are first touched, so that
+/// they fault in as transparent hugepages where THP is in `madvise` mode (the common default): a
+/// scan then takes far fewer TLB misses (1M x 768d, EPYC 7763: 70.9 -> 45.5 ms per single-thread
+/// scan; neutral on Neoverse N2). Advisory only.
+fn huge_vec<T: Copy>(n: usize, fill: T) -> Option<Vec<T>> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(n).ok()?;
     advise_hugepages(&v);
     v.resize(n, fill);
-    v
+    Some(v)
 }
 
 /// `madvise(MADV_HUGEPAGE)` over the 2 MiB-aligned interior of `v`'s allocation (Linux only;
@@ -290,4 +291,16 @@ fn advise_hugepages<T>(v: &Vec<T>) {
     }
     #[cfg(not(target_os = "linux"))]
     let _ = v;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_that_cannot_be_allocated_are_refused() {
+        for n in [1 << 48, usize::MAX / GROUP_CODES, usize::MAX] {
+            assert!(QuantRows::zeroed(1, n).is_none(), "{n}");
+        }
+    }
 }

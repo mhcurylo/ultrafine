@@ -5,6 +5,7 @@
 pub mod ids;
 pub mod rows;
 pub mod threads;
+pub mod ufv4;
 
 use proptest::prelude::ProptestConfig;
 use ultrafine_vec::engine::lean_bridge;
