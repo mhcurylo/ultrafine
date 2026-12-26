@@ -1337,3 +1337,13 @@ Amends D-131 and D-132, which keep old readers out of the engine.
 **Why:** Scoring a scattered doc costs a third to a tenth of what it did, so the balance between work and the cost of a split has moved. At 1M docs with a 1% filter, splitting one query over all cores gains 1.4x on c4d and 1.9x to 2.3x on c4 and c4a, against 2x to 4x on tiles. With one caller per core, not splitting is 1.3x to 1.5x faster.
 **Rejected:** load-aware and time-based limits; they stay closed (D-113, D-115, D-118, D-119, D-122).
 **Refs:** `rust/src/engine/scan.rs`, `rust/src/engine/segments.rs`, `rust/examples/fanout_sweep.rs`, `rust/examples/fanout_load.rs`; D-180.
+
+## D-184 KILLED: The 4+4 bit split of the INT8 codes (2026-12-26)
+Closes D-179.
+**Decision:** The codes stay whole. No engine prototype on the row layout, no file layout for it. Killed by the user after a kernel probe on rows.
+**Why:** It speeds up single queries and slows down batches on arm, and one layout has to serve every platform. Kernel speed against the row kernels of D-180 on one c4a VM, random codes, 1T and 8T, 100k and 1M × 768 and 500k × 1536: `Q=1` 1.30x to 1.51x; `Q=8` 0.85x to 0.89x with the best way found to join the halves, below D-179's limit of 0.90x.
+**What limits it:** Batches on arm are limited by the core, not by memory: the ratio is the same with 2,048 docs in cache. A 4-bit code takes the same 8-bit multiplier lane as a whole one, so the high half needs as many multiplications as the whole codes, plus the unpacking. The high half alone, without ever reading the low one, runs at 0.95x to 0.96x.
+**Rejected:** The split on x86 alone: the layout and its RAM do not depend on the platform. Reading the low half only where a query of the batch needs it: 0.59x to 0.69x at arXiv's share of such docs, 0.92x at DBpedia's (0.2%).
+**Not measured:** Rows with the split in the engine, on real data, with filters, with other metrics, on x86 (where `Q=8` waits for memory and could gain), or on a second c4a VM.
+**Revive if:** batches wait for memory on every supported platform, or single-query speed is to count for more than batches on arm.
+**Refs:** the probe on rows is the local commit `76fa0d8` (`rust/examples/bitsplit_rows.rs`), not pushed; the earlier one is in D-179; D-158, D-180.
