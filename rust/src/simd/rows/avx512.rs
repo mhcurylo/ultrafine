@@ -28,7 +28,7 @@ use core::arch::x86_64::{
 };
 
 /// How far ahead of the codes being scored a scan for one query hints.
-const SCAN_AHEAD: usize = 2048;
+const SCAN_AHEAD: usize = 4096;
 
 /// As [`SCAN_AHEAD`], for docs of one group, past the [`DOCS`] being scored.
 const SHORT_AHEAD: usize = 8192;

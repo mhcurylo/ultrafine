@@ -94,7 +94,7 @@ mod simd_kernels {
         let mut out = [(0i64, 0u64); 16];
         bencher.bench_local(|| {
             rows.view()
-                .score(tier, black_box(&q.row), 0, black_box(&mut out));
+                .score(tier, black_box(&q.row), 0, 0, black_box(&mut out));
         });
     }
 
@@ -607,7 +607,7 @@ mod scan_kernels {
         let mut out = vec![(0i64, 0u64); SLICE];
         bencher.counter(ItemsCount::new(N_DOCS)).bench_local(|| {
             for start in (0..N_DOCS).step_by(SLICE) {
-                c.view().score(t, black_box(&q.row), start, &mut out);
+                c.view().score(t, black_box(&q.row), 0, start, &mut out);
                 black_box(&out);
             }
         });

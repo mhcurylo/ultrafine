@@ -709,7 +709,7 @@ fn kernels_match_the_reference_on_extreme_inputs() {
         for &tier in &tiers {
             for (q, w) in qs.iter().zip(&want) {
                 let mut out = vec![(0i64, 0u64); n - start];
-                rows.view().score(tier, &q.row, start, &mut out);
+                rows.view().score(tier, &q.row, u32::MAX, start, &mut out);
                 assert!(out == w[start..], "seed {seed} {tier:?} range");
                 let mut out = vec![(0i64, 0u64); count];
                 rows.view()

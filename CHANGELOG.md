@@ -30,9 +30,8 @@ Speed of the new layout relative to the old one, with the other code the same, o
 - **Loading a cached index:** 1.1x (AMD, Intel) to 1.4x (arm) faster at 1M x 768.
 
 ### Slower in some cases
-Old layout against new layout, as in the table:
-- **One query without a filter over 100k rows of 200 dimensions:** 0.34 to 0.54 ms on AMD with 1 thread, 0.63 to 0.76 ms on Intel with 1 thread, 0.20 to 0.24 ms on arm with 8 threads.
-- **One query without a filter over SIFT 1M (128 dimensions) on arm:** 4.3 to 5.1 ms with 1 thread, 0.82 to 0.92 ms with 8.
+Old layout against this version:
+- **One query without a filter over 100k rows of 200 dimensions:** 0.35 to 0.45 ms on AMD with 1 thread, 0.70 to 0.78 ms on Intel with 1 thread, 0.18 to 0.23 ms on arm with 8 threads.
 - **Batches of 8 without a filter:** see the table.
 
 ### Changed

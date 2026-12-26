@@ -56,7 +56,7 @@ pub const fn zp_offset(b: usize) -> usize {
     b / GROUP_BLOCKS * GROUP_METAS + b % GROUP_BLOCKS
 }
 
-/// Integer width in which a batch kernel may accumulate `v = <q_hat, d_hat>` over the blocks.
+/// Integer width in which a kernel may accumulate `v = <q_hat, d_hat>` over the blocks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EpilogueWidth {
     /// Modulo `2^32`, sign-extended at the end. Partial sums may wrap; the score is exact iff
@@ -150,6 +150,12 @@ impl RowQuery {
             q_l2: 0,
             q_res_l2: 0,
         }
+    }
+
+    /// [`EpilogueWidth::for_query`] of this query.
+    #[inline]
+    fn width(&self, max_d_hat_l2: u32) -> EpilogueWidth {
+        EpilogueWidth::for_query(self.q_l2, self.q_res_l2, max_d_hat_l2)
     }
 
     /// Codes and scale of block `b`. `|scale * sum(codes)|` and `scale * |dot|` of the block with
@@ -248,12 +254,33 @@ impl<'a> RowCodes<'a> {
         )
     }
 
-    /// Stage-1 centres `<q_hat, d_hat>` of docs `start..start + out.len()`.
+    /// Stage-1 centres `<q_hat, d_hat>` of docs `start..start + out.len()`, whose `||d_hat||` are at
+    /// most `max_d_hat_l2`.
     ///
     /// # Panics
     /// When the range exceeds the docs or `q` has another block count.
     #[inline]
-    pub fn values(&self, tier: SimdTier, q: &RowQuery, start: usize, out: &mut [i64]) {
+    pub fn values(
+        &self,
+        tier: SimdTier,
+        q: &RowQuery,
+        max_d_hat_l2: u32,
+        start: usize,
+        out: &mut [i64],
+    ) {
+        self.values_in(tier, q, q.width(max_d_hat_l2), start, out);
+    }
+
+    /// [`Self::values`] for a width that is exact for `q` and the docs.
+    #[inline]
+    fn values_in(
+        &self,
+        tier: SimdTier,
+        q: &RowQuery,
+        width: EpilogueWidth,
+        start: usize,
+        out: &mut [i64],
+    ) {
         assert!(q.groups().len() == self.n_groups);
         assert!(start <= self.len() && out.len() <= self.len() - start);
         match tier.kind() {
@@ -264,11 +291,22 @@ impl<'a> RowCodes<'a> {
             #[cfg(target_arch = "x86_64")]
             TierKind::Avx512 | TierKind::Avx2 => unsafe { avx2::values(self, q, start, out) },
             #[cfg(target_arch = "aarch64")]
-            TierKind::NeonI8mm => unsafe { neon::values_i8mm(self, q, start, out) },
+            TierKind::NeonI8mm => unsafe {
+                match width {
+                    EpilogueWidth::I32 => neon::values_i8mm::<true>(self, q, start, out),
+                    EpilogueWidth::I64 => neon::values_i8mm::<false>(self, q, start, out),
+                }
+            },
             #[cfg(target_arch = "aarch64")]
-            TierKind::NeonDotprod => unsafe { neon::values_dotprod(self, q, start, out) },
+            TierKind::NeonDotprod => unsafe {
+                match width {
+                    EpilogueWidth::I32 => neon::values_dotprod::<true>(self, q, start, out),
+                    EpilogueWidth::I64 => neon::values_dotprod::<false>(self, q, start, out),
+                }
+            },
             _ => scalar::values(self, q, start, out),
         }
+        let _ = width;
     }
 
     /// Stage-1 centres of docs `ids[..out.len()]`; later ids are hints for the prefetcher.
@@ -280,7 +318,7 @@ impl<'a> RowCodes<'a> {
         assert!(q.groups().len() == self.n_groups);
         assert!(ids[..out.len()].iter().all(|&id| id < self.len()));
         if let Some(start) = run_start(&ids[..out.len()]) {
-            return self.values(tier, q, start, out);
+            return self.values_in(tier, q, EpilogueWidth::I64, start, out);
         }
         match tier.kind() {
             // SAFETY (all arms): as in `values`; every scored id is a doc.
@@ -300,12 +338,19 @@ impl<'a> RowCodes<'a> {
     ///
     /// # Panics
     /// As [`Self::values`].
-    pub fn score(&self, tier: SimdTier, q: &RowQuery, start: usize, out: &mut [(i64, u64)]) {
+    pub fn score(
+        &self,
+        tier: SimdTier,
+        q: &RowQuery,
+        max_d_hat_l2: u32,
+        start: usize,
+        out: &mut [(i64, u64)],
+    ) {
         let mut vals = [0i64; MAX_DOCS];
         for (i, out) in out.chunks_mut(MAX_DOCS).enumerate() {
             let at = start + i * MAX_DOCS;
             let vals = &mut vals[..out.len()];
-            self.values(tier, q, at, vals);
+            self.values(tier, q, max_d_hat_l2, at, vals);
             self.with_errors(tier, q, at, vals, out);
         }
     }
@@ -465,6 +510,8 @@ impl BatchBufs {
 pub struct RowBatch<'a> {
     tier: SimdTier,
     queries: Vec<&'a RowQuery>,
+    /// Exact for every query.
+    width: EpilogueWidth,
     table: Table,
 }
 
@@ -491,9 +538,9 @@ impl<'a> RowBatch<'a> {
                 .windows(2)
                 .all(|w| w[0].groups().len() == w[1].groups().len())
         );
-        let narrow = queries.iter().all(|q| {
-            EpilogueWidth::for_query(q.q_l2, q.q_res_l2, max_d_hat_l2) == EpilogueWidth::I32
-        });
+        let narrow = queries
+            .iter()
+            .all(|q| q.width(max_d_hat_l2) == EpilogueWidth::I32);
         let table = match tier.kind() {
             _ if queries.len() < 2 => Table::Single,
             #[cfg(target_arch = "x86_64")]
@@ -508,10 +555,14 @@ impl<'a> RowBatch<'a> {
             TierKind::NeonI8mm | TierKind::NeonDotprod => Table::Dotprod,
             _ => Table::Single,
         };
-        let _ = narrow;
         Self {
             tier,
             queries,
+            width: if narrow {
+                EpilogueWidth::I32
+            } else {
+                EpilogueWidth::I64
+            },
             table,
         }
     }
@@ -615,7 +666,9 @@ impl<'a> RowBatch<'a> {
             Table::Single => {
                 for (q, out) in self.queries.iter().zip(vals) {
                     match docs {
-                        Docs::From(s) => rows.values(self.tier, q, s, &mut out[..count]),
+                        Docs::From(s) => {
+                            rows.values_in(self.tier, q, self.width, s, &mut out[..count]);
+                        }
                         Docs::Ids(ids) => rows.gather_values(self.tier, q, ids, &mut out[..count]),
                     }
                 }

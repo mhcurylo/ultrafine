@@ -108,28 +108,24 @@ macro_rules! define_doc_kernels {
         $feature:literal, $dot:ident, $bias:literal,
         $scan:ident, $one:ident, $values:ident, $gather_values:ident, $batch:ident, $batch_docs:ident
     ) => {
-        /// `N` docs against one query, exact in `i64`; hints the same offsets of the codes at
-        /// `ahead` into L2.
+        /// `N` consecutive docs against one query, in `i32` modulo `2^32` if `W32`, else in `i64`;
+        /// hints what is [`SCAN_AHEAD`] of them into L2.
         ///
         /// # Safety
-        /// `c`, `m` and `q` hold `ng` groups each.
+        /// `c` and `m` hold `N` docs of `ng` groups, `q` holds `ng` groups.
         #[target_feature(enable = $feature)]
         #[inline]
-        unsafe fn $scan<const N: usize>(
+        unsafe fn $scan<const N: usize, const W32: bool>(
             ng: usize,
-            c: [*const u8; N],
-            m: [*const i16; N],
+            (c, m): (*const u8, *const i16),
             q: *const QueryGroup,
-            ahead: [*const u8; N],
         ) -> [i64; N] {
+            let mut acc = [vdupq_n_s32(0); N];
             let mut lo = [vdupq_n_s64(0); N];
             let mut hi = [vdupq_n_s64(0); N];
+            let metas_ahead = SCAN_AHEAD / GROUP_CODES * GROUP_METAS;
+            hint_metas(m.wrapping_add(metas_ahead), N * ng * GROUP_METAS);
             for g in 0..ng {
-                for p in ahead {
-                    hint_l2(p.wrapping_add(g * GROUP_CODES));
-                    #[cfg(not(target_vendor = "apple"))]
-                    hint_l2(p.wrapping_add(g * GROUP_CODES + 64));
-                }
                 // SAFETY: `g < ng`.
                 unsafe {
                     let q = &*q.add(g);
@@ -147,7 +143,10 @@ macro_rules! define_doc_kernels {
                     let scales = vld1q_s32(q.scales.as_ptr());
                     let sums = vld1q_s32(q.scaled_sums.as_ptr());
                     for d in 0..N {
-                        let c = c[d].add(g * GROUP_CODES);
+                        let c = c.add((d * ng + g) * GROUP_CODES);
+                        hint_l2(c.wrapping_add(SCAN_AHEAD));
+                        #[cfg(not(target_vendor = "apple"))]
+                        hint_l2(c.wrapping_add(SCAN_AHEAD + 64));
                         let part = |acc, i: usize| $dot(acc, vld1q_u8(c.add(i * HALF)), codes[i]);
                         let block = |k: usize| part(part(vdupq_n_s32(0), k), k + GROUP_BLOCKS);
                         let dot = vpaddq_s32(
@@ -158,20 +157,29 @@ macro_rules! define_doc_kernels {
                         if $bias != 0 {
                             dot = vmlaq_n_s32(dot, sums, $bias);
                         }
-                        let meta = vld1q_s16(m[d].add(g * GROUP_METAS));
+                        let meta = vld1q_s16(m.add((d * ng + g) * GROUP_METAS));
                         let zps = vmovl_s16(vget_low_s16(meta));
                         let steps =
                             vreinterpretq_s32_u32(vmovl_high_u16(vreinterpretq_u16_s16(meta)));
-                        lo[d] = vmlal_s32(lo[d], vget_low_s32(dot), vget_low_s32(steps));
-                        hi[d] = vmlal_high_s32(hi[d], dot, steps);
-                        lo[d] = vmlal_s32(lo[d], vget_low_s32(zps), vget_low_s32(sums));
-                        hi[d] = vmlal_high_s32(hi[d], zps, sums);
+                        if W32 {
+                            acc[d] = vmlaq_s32(acc[d], dot, steps);
+                            acc[d] = vmlaq_s32(acc[d], zps, sums);
+                        } else {
+                            lo[d] = vmlal_s32(lo[d], vget_low_s32(dot), vget_low_s32(steps));
+                            hi[d] = vmlal_high_s32(hi[d], dot, steps);
+                            lo[d] = vmlal_s32(lo[d], vget_low_s32(zps), vget_low_s32(sums));
+                            hi[d] = vmlal_high_s32(hi[d], zps, sums);
+                        }
                     }
                 }
             }
             let mut v = [0i64; N];
             for d in 0..N {
-                v[d] = vaddvq_s64(vaddq_s64(lo[d], hi[d]));
+                v[d] = if W32 {
+                    i64::from(vaddvq_s32(acc[d]))
+                } else {
+                    vaddvq_s64(vaddq_s64(lo[d], hi[d]))
+                };
             }
             v
         }
@@ -247,9 +255,9 @@ macro_rules! define_doc_kernels {
 
         /// # Safety
         /// The CPU has the features, `start..start + out.len()` are docs and `q` has the rows'
-        /// groups.
+        /// groups. `W32` only if [`EpilogueWidth::I32`](super::EpilogueWidth) holds for them.
         #[target_feature(enable = $feature)]
-        pub(super) unsafe fn $values(
+        pub(super) unsafe fn $values<const W32: bool>(
             rows: &RowCodes<'_>,
             q: &RowQuery,
             start: usize,
@@ -257,24 +265,15 @@ macro_rules! define_doc_kernels {
         ) {
             let ng = rows.n_groups;
             let q = q.groups().as_ptr();
-            let docs_ahead = SCAN_AHEAD.div_ceil(ng * GROUP_CODES);
-            let ahead = |d: usize| {
-                let (pc, pm) = rows.at(d + docs_ahead);
-                hint_metas(pm, ng * GROUP_METAS);
-                pc
-            };
             let (pairs, last) = out.as_chunks_mut::<2>();
             let last_doc = start + 2 * pairs.len();
             for (d, o) in (start..).step_by(2).zip(pairs) {
-                let ((c0, m0), (c1, m1)) = (rows.at(d), rows.at(d + 1));
-                let ahead = [ahead(d), ahead(d + 1)];
                 // SAFETY: both docs are in range.
-                *o = unsafe { $scan(ng, [c0, c1], [m0, m1], q, ahead) };
+                *o = unsafe { $scan::<2, W32>(ng, rows.at(d), q) };
             }
             for o in last {
-                let (c, m) = rows.at(last_doc);
                 // SAFETY: a doc in range.
-                [*o] = unsafe { $scan(ng, [c], [m], q, [ahead(last_doc)]) };
+                [*o] = unsafe { $scan::<1, W32>(ng, rows.at(last_doc), q) };
             }
         }
 

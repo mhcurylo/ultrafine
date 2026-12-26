@@ -162,7 +162,7 @@ impl VerifiedIndex {
         let mut out = vec![(0i64, 0u64); self.n_docs];
         self.rows
             .view()
-            .score(SimdTier::detect(), &prepared.codes, 0, &mut out);
+            .score(SimdTier::detect(), &prepared.codes, u32::MAX, 0, &mut out);
         Ok(out)
     }
 
@@ -350,9 +350,13 @@ mod tests {
         for tier in SimdTier::supported() {
             for base in [0, 35] {
                 let mut want = vec![(0i64, 0u64); n - base];
-                ix.rows.view().score(tier, &prep.codes, base, &mut want);
+                ix.rows
+                    .view()
+                    .score(tier, &prep.codes, u32::MAX, base, &mut want);
                 let mut vals = vec![0i64; n - base];
-                ix.rows.view().values(tier, &prep.codes, base, &mut vals);
+                ix.rows
+                    .view()
+                    .values(tier, &prep.codes, ix.max_rd().1, base, &mut vals);
                 let mut errs = vec![0u64; n - base];
                 ix.stage1_errs(&prep, base, &mut errs);
                 let got: Vec<_> = vals.into_iter().zip(errs).collect();

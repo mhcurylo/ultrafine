@@ -220,7 +220,7 @@ impl<M: ScoreMap> Seg<'_, M> {
         self.index
             .rows
             .view()
-            .values(tier, &prepared.codes, pos, vals);
+            .values(tier, &prepared.codes, self.index.max_rd().1, pos, vals);
         let tops = tile_tops(tier, vals);
         let dead = match self.mask {
             ScanMask::DeadMask {
@@ -255,7 +255,7 @@ impl<M: ScoreMap> Seg<'_, M> {
         self.index
             .rows
             .view()
-            .score(tier, &prepared.codes, pos, buf);
+            .score(tier, &prepared.codes, self.index.max_rd().1, pos, buf);
         let at = self.pos_base + pos;
         if let ScanMask::DeadMask {
             tombstones,

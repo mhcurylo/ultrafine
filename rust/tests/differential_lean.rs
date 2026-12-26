@@ -1183,7 +1183,7 @@ fn differential_rust_vs_lean_wrapped_scores() {
         selected += usize::from(fits);
         for tier in SimdTier::supported() {
             let mut out = [(0i64, 0u64); KERNEL_DOCS];
-            rows.score(tier, q, 0, &mut out);
+            rows.score(tier, q, max_dh, 0, &mut out);
             let mut some = vec![(0i64, 0u64); ids.len()];
             rows.score_ids(tier, q, i64::MIN, &ids, &mut some);
             let single = out.iter().enumerate().chain(ids.iter().copied().zip(&some));

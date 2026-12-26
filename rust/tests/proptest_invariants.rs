@@ -335,7 +335,7 @@ proptest! {
         let ids: Vec<usize> = picks.iter().map(|p| p.index(n)).collect();
         for tier in SimdTier::supported() {
             let mut all = vec![(0i64, 0u64); n];
-            rows.view().score(tier, &q.row, 0, &mut all);
+            rows.view().score(tier, &q.row, u32::MAX, 0, &mut all);
             prop_assert_eq!(&all, &want);
             let mut some = vec![(0i64, 0u64); ids.len()];
             rows.view().score_ids(tier, &q.row, i64::MIN, &ids, &mut some);

@@ -82,13 +82,23 @@ fn single_query_kernels_equal_the_reference() {
         for tier in SimdTier::supported() {
             for (start, len) in [(0, n), (5, 1), (n - 6, 6), (n, 0), (3, MAX_DOCS + 1)] {
                 let mut got = vec![(0, 0); len];
-                no_allocs("score", || rows.view().score(tier, &q.row, start, &mut got));
+                no_allocs("score", || {
+                    rows.view().score(tier, &q.row, u32::MAX, start, &mut got)
+                });
                 assert_eq!(got, want[start..start + len], "{tier:?} {n_blocks} {start}");
                 let mut vals = vec![0; len];
-                rows.view().values(tier, &q.row, start, &mut vals);
+                rows.view().values(tier, &q.row, u32::MAX, start, &mut vals);
                 assert!(
                     vals.iter().eq(got.iter().map(|g| &g.0)),
                     "{tier:?} {n_blocks}"
+                );
+                // A norm of 0 selects `i32`, exact modulo `2^32`.
+                rows.view().values(tier, &q.row, 0, start, &mut vals);
+                assert!(
+                    vals.iter()
+                        .map(|&v| v as i32)
+                        .eq(got.iter().map(|g| g.0 as i32)),
+                    "{tier:?} {n_blocks} i32"
                 );
             }
             for list in [&run, &near_run] {
@@ -317,12 +327,14 @@ fn kernels_stay_inside_their_slices() {
                 for start in [0, n / 2, n - 1] {
                     let len = n - start;
                     let mut out = AtEnd::new(&vec![(0i64, 0u64); len]);
-                    v.score(tier, q, start, out.get_mut(len));
+                    v.score(tier, q, u32::MAX, start, out.get_mut(len));
                     assert_eq!(out.get_mut(len), &want0[start..], "{tier:?} {n_blocks} {n}");
                     let mut out = AtEnd::new(&vec![0i64; len]);
-                    v.values(tier, q, start, out.get_mut(len));
-                    let centres = want0[start..].iter().map(|w| w.0);
-                    assert!(out.get_mut(len).iter().copied().eq(centres));
+                    for max_norm in MAX_NORMS {
+                        v.values(tier, q, max_norm, start, out.get_mut(len));
+                        let centres = want0[start..].iter().map(|w| w.0 as i32);
+                        assert!(out.get_mut(len).iter().map(|&v| v as i32).eq(centres));
+                    }
                 }
                 let mut out = AtEnd::new(&vec![0i64; n]);
                 v.gather_values(tier, q, ids, out.get_mut(n));
@@ -443,9 +455,11 @@ fn kernels_reject_out_of_range_inputs_on_every_tier() {
     let q16 = vec![1i16; 5 * 32];
     for tier in SimdTier::supported() {
         let mut out = [(0, 0); 2];
-        panics("range past the end", || v.score(tier, &q.row, 19, &mut out));
+        panics("range past the end", || {
+            v.score(tier, &q.row, 0, 19, &mut out)
+        });
         panics("start past the end", || {
-            v.score(tier, &q.row, usize::MAX, &mut out)
+            v.score(tier, &q.row, 0, usize::MAX, &mut out)
         });
         panics("id past the end", || {
             v.score_ids(tier, &q.row, i64::MIN, &[3, 20], &mut out)
@@ -454,7 +468,7 @@ fn kernels_reject_out_of_range_inputs_on_every_tier() {
             v.score_ids(tier, &q.row, i64::MIN, &[3], &mut out)
         });
         panics("query of other rows", || {
-            v.score(tier, &other.row, 0, &mut out)
+            v.score(tier, &other.row, 0, 0, &mut out)
         });
         panics("i16 id", || v.value_i16(tier, 20, &q16, &[32; 5]));
         panics("i16 dims", || v.value_i16(tier, 0, &q16[1..], &[32; 5]));

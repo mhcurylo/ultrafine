@@ -1383,3 +1383,32 @@ Concerns D-020, D-099, D-154, D-180.
 **Why:** Non-AVX-512 x86 CPUs (Intel 12th–14th gen / Meteor / Arrow Lake with `avxvnni`, and older AVX2-only servers) were not measured on rows. Assembly of `avx2::batch` shows `one::<4>` fails to unroll, spilling `acc` to `128(%rsp,%rsi)` on every query while executing `8 x vpmovsxbw` and `3 x vphaddd` (9 uops) per query, and `avx2::values` emits zero metadata prefetches.
 **Open:** Coverage and CI testing for `TierKind::AvxVnni` on runners without `avxvnni` (same exclusion pattern as AVX-512 VNNI).
 **Refs:** `rust/src/simd/mod.rs`, `rust/src/simd/rows/avx2.rs`; D-020, D-099, D-154, D-180.
+
+## D-190 IMPLEMENTED: The unfiltered one-query scan on AVX-512 VNNI hints 4 KB ahead, not 2 KB (2026-12-26)
+Amends D-151 and D-180.
+**Decision:** Docs of more than 128 dims are hinted 4 KB ahead into L1. Docs of up to 128 dims keep 8 KB, batches keep 4 KB.
+**Why:** `main` built with 2, 3 and 4 KB, two builds each, in the engine, SIFT and arXiv cut to 200 and 384 dims and at 768. c4: 1.13x to 1.21x at 1M docs, 0.99x to 1.03x at 100k. c4d, 100k to 1M: 1.02x to 1.14x on 1 thread, 0.97x to 1.04x on 4. The cell for which D-151 rejected 3 KB (768 dims, 1M, 4 AMD threads, then 2.6% slower) is now even at 4 KB.
+**Known costs:** 200 dims at 300k on 4 AMD threads 0.97x in both builds. An earlier session on c4 (one binary) lost 3% to 5% at 100k on 4 threads; the separate builds, after a restart of the VM, did not. At 200 and 384 dims c4d gains 1.047x in the geomean, just under the 1.05x set for a new kernel in the same review; the user accepted it.
+**Rejected:** 3 KB: 1.08x to 1.12x on c4 at 1M, a smaller gain. 6 KB: 1.12x to 1.26x on c4 at 1M, but 0.90x to 0.93x at 100k on 4 threads (one binary). An L2 hint at 4 KB, measured only with the kernel of D-192: 0.76x at 128 dims, 1M, 1 thread on c4.
+**Not measured:** a second c4 host chosen for its memory speed, other metrics, one caller per core.
+**Refs:** `SCAN_AHEAD` in `rust/src/simd/rows/avx512.rs`; D-151, D-154.
+
+## D-191 IMPLEMENTED: The unfiltered one-query scan on arm sums in wrapping `i32` where the score fits (2026-12-26)
+Amends D-154 and D-180.
+**Decision:** The NEON scans of one query, two docs per pass, sum modulo `2^32` when D-154's bound holds for the query and the largest `||d_hat||` of the segment, else in `i64`. The docs of a pair are addressed and hinted from one pointer. Filtered searches keep `i64`.
+**Why:** c4a, engine, two builds each against `main`, 8k to 1M docs, 1 and 8 threads: geomean 1.10x at 128, 200 and 384 dims (32 cells, 1.00x to 1.24x), 1.04x at 768 (12 cells; the worst, 1M on 1 thread, is 0.97x in one build and 1.14x in the other). Hits and raw scores are identical.
+**Rejected:** 4 docs per pass: 0.88x to 0.98x at 200 to 768 dims from memory. 2 docs in `i64` with the new addressing: 0.99x to 1.16x, less than `i32` in cache. AVX-512 keeps `i64` (D-165).
+**Still open:** the tiles stay faster for short vectors on c4a: against `main` before this change 1.29x at 200 dims, 100k, 8 threads, where the change gains 1% to 2%. The padding explains 1.14x of it.
+**Not measured:** CPUs without `i8mm`, Apple chips in the engine.
+**Refs:** `define_doc_kernels` in `rust/src/simd/rows/neon.rs`, `EpilogueWidth` in `rust/src/simd/rows/mod.rs`, `lean/Ultrafine/Guard/Wrap.lean`; D-154, D-165.
+
+## D-192 KILLED: One AVX-512 kernel that scores four docs in address order, 4 block groups per pass (2026-12-26)
+Amends D-180 and closes item 5 of D-183.
+**Decision:** AVX-512 VNNI keeps scoring docs of more than 128 dims one by one, and keeps the separate path for one query of up to 128 dims with its hint 8 KB ahead.
+**Why the kernel goes:** c4d, engine, two builds each against `main`, 8k to 1M docs: geomean 1.019x at 128, 200 and 384 dims (36 cells, 0.98x to 1.10x), where the rule set before the run asked for 1.05x. On c4 it gave 1.00x to 1.04x in one binary at the same hint distance. What it gained from memory came from the longer hint (D-190).
+**Why the path stays:** scoring those docs one by one is 0.61x to 0.70x at 8k and 100k docs on c4d and 0.67x at 1M on 1 thread on c4. With a hint 2 KB ahead the path is 0.73x at 1M on 1 thread on c4. These are arms of one binary.
+**What misled:** one binary with a switch showed 1.10x to 1.20x on c4d, and a kernel microbenchmark 1.27x to 1.56x in L2 on c4. On c4d the baseline arm of the binary was about 15% slower than `main` at 200 dims and 8k docs; the cause was not isolated.
+**Known limit:** rows against tiles at 200 dims on c4d are 0.85x to 0.92x at 8k and 50k docs, about the 0.875x of the padding alone, and 0.74x to 0.79x at 100k, where the codes take 28.8 instead of 25.2 MB of a 32 MB L3.
+**Not measured:** the clean kernel in separate builds on c4 at the 2 KB hint, and in L2 on c4 in the engine.
+**Revive if:** one-query scans of indexes that fit in L2 matter, or a CPU gains 1.05x in separate builds.
+**Refs:** local commits `446f202` (switches) and `75cdec8` (clean kernel), not pushed; D-180, D-183.
