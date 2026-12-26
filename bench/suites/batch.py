@@ -6,6 +6,7 @@ first `EXACT_QUERIES` are graded (`exset_queries`) and are all an exact scan is 
 caller too. Each row's `method` says how a Q > 1 block is sent. With `--callers N`, ultrafine and
 FAISS Flat are also timed with one thread per query (`threads=1`), N callers filling the budget.
 
+Every engine evaluates the filter inside the timer, FAISS in numpy (`harness/columns.py`).
 Every index holds the payload index on `g`, for unfiltered rows as well (`payload_indexes`). The
 arXiv 1M shard and collection are the ones `pareto` times (`edge_key`, `server_col`, `zvec_key`).
 Qdrant server on ports 6343/6344.

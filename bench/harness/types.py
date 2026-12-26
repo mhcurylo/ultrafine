@@ -101,7 +101,7 @@ class Cond:
 class Filter:
     """Rows where every `must` holds and, when `any_of` is non-empty, at least one of `any_of`.
     `allowed` is that row set, computed once by the suite: the oracle's domain and the id list
-    for engines that filter by id (FAISS selectors, PDX, ultrafine `search_filtered`)."""
+    for engines that filter by id (PDX, ultrafine `search_filtered`)."""
 
     name: str
     allowed: I64 | None = None

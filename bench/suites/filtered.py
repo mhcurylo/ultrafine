@@ -1,10 +1,10 @@
 """Payload-filtered top-10 on arXiv 100k x 768d: `filtered_results.json`.
 
 Filter `bucket < S` for S in `--selectivities` (percent; bucket = rng(2026) uniform 0..99 per row).
-ultrafine (`search_filtered` over the allowed ids) must match the INT16 reference on every query
-(`contract_ok`; the run exits 1 otherwise). Competitors filter natively: FAISS `IDSelectorBatch`,
-Qdrant and zvec payload indexes on `bucket`. Qdrant
-server on ports 16335/16336.
+ultrafine (`VerifiedStore`, payload index on `bucket`) must match the INT16 reference on every query
+(`contract_ok`; the run exits 1 otherwise). Qdrant and zvec use payload indexes on
+`bucket`, FAISS a numpy column (`harness/columns.py`). Every engine evaluates the filter inside the
+timer. Qdrant server on ports 16335/16336.
 """
 
 from __future__ import annotations
@@ -33,15 +33,15 @@ def add_args(ap: argparse.ArgumentParser) -> None:
 def engines(a: Any, ds: Dataset, cores: int, tmp: Path, srv: Any, states: dict[str, Any]) -> list[Engine[Any]]:
     from harness.adapters import uf
 
-    ix, b = uf.build_index(ds, tmp / "uf_exact.bin")
-    out: list[Engine[Any]] = [uf.Index(ix, "ultrafine_vec.search_filtered (ord)", b, cores, 1 if cores == 1 else None)]
+    st, b = uf.build_store(ds, tmp / "uf_store", {"bucket": "integer"})
+    out: list[Engine[Any]] = [uf.Store(st, "ultrafine VerifiedStore (mmap)", b, cores, 1 if cores == 1 else None)]
     if want(a, "FAISS", family=True):
         from harness.adapters import faiss_ as fa
 
         fl, fb = fa.flat(ds)
         h, hb = fa.hnsw(ds, "hnsw_ip_m32_efc128_arxiv768_100k", cores)
-        out += [fa.Faiss(fl, "FAISS IndexFlatIP + IDSelector", fb, ds, cores, "exact_fp32", "Exact FP32", reads="scan")]
-        out += [fa.Faiss(h, f"FAISS HNSW-f32 + IDSelector (efS={ef})", hb, ds, cores, "ann", "No (ANN)", ef=ef)
+        out += [fa.Faiss(fl, "FAISS IndexFlatIP + column filter", fb, ds, cores, "exact_fp32", "Exact FP32", reads="scan")]
+        out += [fa.Faiss(h, f"FAISS HNSW-f32 + column filter (efS={ef})", hb, ds, cores, "ann", "No (ANN)", ef=ef)
                 for ef in (64, 128)]
     if srv is not None:
         from harness.adapters import qdrant_ as qd

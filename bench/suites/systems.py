@@ -124,8 +124,8 @@ def cliff_engines(a: Any, ds: Dataset, cores: int, tmp: Path, pg: Any) -> list[E
         from harness.adapters import faiss_ as fa
 
         fl, fb = fa.flat(ds)
-        out.append(fa.Faiss(fl, "FAISS IndexFlatIP + IDSelector", fb, ds, cores, "exact_fp32", "Exact FP32",
-                            reads="scan", selector="array"))
+        out.append(fa.Faiss(fl, "FAISS IndexFlatIP + column filter", fb, ds, cores, "exact_fp32", "Exact FP32",
+                            reads="scan"))
     num = {"bucket": "integer", "created_ts": "integer", "tenant": "keyword", "category": "keyword"}
     if want(a, "Qdrant Edge", family=True):
         from harness.adapters import qdrant_ as qd

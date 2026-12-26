@@ -67,3 +67,39 @@ def test_median_run_keeps_one_run_and_sums_failures() -> None:
     assert row["ops_per_sec"] == 20 and row["op_latencies"]["search"]["max_ms"] == 2
     assert row["ops_per_sec_runs"] == [30, 10, 20, 40] and row["max_ms_runs"] == [3, 1, 2, 4]
     assert (row["reps"], row["errors"], row["resurrections"], len(row["sample_errors"])) == (4, 5, 5, 3)
+
+
+def test_columns_and_faiss_answer_filters_like_brute_force() -> None:
+    from harness.adapters import faiss_
+    from harness.columns import Columns
+    from harness.types import Cond, Dataset, Filter
+
+    rng = np.random.default_rng(5)
+    n = 3000
+    D = rng.normal(size=(n, 32)).astype(np.float32)
+    Q = rng.normal(size=(8, 32)).astype(np.float32)
+    tenant, cat, month = rng.integers(0, 40, n), rng.integers(0, 100, n), rng.integers(1, 13, n)
+    ds = Dataset("d", D, Q, "dot", [{"tenant": f"t{t}", "cat": int(c), "created_ts": 20240001 + 100 * int(m)}
+                                    for t, c, m in zip(tenant, cat, month, strict=True)])
+    since = Cond("created_at", "gte", "2024-06-01T00:00:00Z")
+    cases = [
+        ((Cond("tenant", "eq", "t3"),), (), tenant == 3),
+        ((Cond("cat", "eq", 7), Cond("tenant", "in", ("t1", "t2", "none"))), (), (cat == 7) & ((tenant == 1) | (tenant == 2))),
+        ((Cond("cat", "lt", 60), since), (), (cat < 60) & (month >= 6)),
+        ((Cond("cat", "lt", 3), since), (Cond("tenant", "eq", "t1"), Cond("cat", "lt", 2)), (cat < 3) & (month >= 6) & ((tenant == 1) | (cat < 2))),
+        ((), (Cond("tenant", "eq", "t1"), Cond("cat", "gte", 98)), (tenant == 1) | (cat >= 98)),
+        ((Cond("tenant", "eq", "none"),), (), np.zeros(n, dtype=bool)),
+    ]
+    index, build = faiss_.flat(ds)
+    eng = faiss_.Faiss(index, "FAISS", build, ds, 2, "exact_fp32", "")
+    columns = Columns(ds.payloads or ())
+    for i, (must, any_of, keep) in enumerate(cases):
+        rows = np.flatnonzero(keep)
+        flt = Filter(str(i), rows, must, any_of)
+        columns.prepare(flt)
+        assert columns.rows(flt).tolist() == rows.tolist()
+        want = [rows[np.argsort(-(D[rows] @ q))[:10]].tolist() for q in Q]
+        assert eng.run(eng.prepare(Q, flt, 10)) == want
+        assert [eng.run(eng.prepare(Q[j : j + 1], flt, 10))[0] for j in range(len(Q))] == want
+        for kind in (faiss_.faiss.IDSelectorArray, eng._bitmap):
+            assert faiss_.ids(eng._search(Q, flt, 10, kind)) == want

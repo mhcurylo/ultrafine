@@ -132,7 +132,10 @@ the cloud VMs.
   Qdrant Edge (in-process) and the Qdrant server (gRPC on localhost, same settings), each under
   default HNSW (ANN and `exact=True`) with `tenant` a plain keyword index and with
   `is_tenant=True`, plus the multitenancy layout `m = 0, payload_m = 16` with `is_tenant=True`
-  (labelled as an override), FAISS Flat + `IDSelectorBatch`. Shapes: tenant, tenant
+  (labelled as an override), FAISS Flat. FAISS has no payload filters: each call evaluates the filter
+  over sorted numpy columns (`harness/columns.py`), builds an ID selector and searches, all inside
+  the timer. The selector is the faster of `IDSelectorArray` and `IDSelectorBitmap` for that filter
+  and block size. Shapes: tenant, tenant
   AND `cat < 10`, `tenant in` 8 tenants alone and AND `cat < 10`, `cat < 10`, unfiltered; Q=1 and
   Q=8 (one filter per block).
 - `cluster_bench` (ultrafine only): the same layout with `t` (insertion index), `cat` and

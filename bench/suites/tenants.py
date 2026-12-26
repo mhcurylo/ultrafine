@@ -14,7 +14,8 @@ answers; graded against the INT16 reference); Qdrant Edge (in-process) and the Q
 (gRPC on localhost, the same settings) under the default HNSW layout (ANN with re-score, and
 `exact=True`) with `tenant` a plain keyword index and with `is_tenant=True`, and under Qdrant's
 multitenancy layout `m = 0, payload_m = 16` with `is_tenant=True` (labelled override); FAISS `IndexFlatIP`
-+ `IDSelectorBatch`.
+with the filter evaluated in numpy (`harness/columns.py`). Every engine evaluates its filter inside
+the timer.
 Every engine returns ids only. Index caches are keyed by dataset, `--tenants` and `--zipf`.
 """
 
@@ -246,7 +247,7 @@ def groups(a: Any, ds: Dataset, cores: int, tmp: Path, srv: Any) -> list[Group]:
 
         def faiss_flat() -> list[Engine[Any]]:
             fl, fb = fa.flat(ds)
-            return [fa.Faiss(fl, "FAISS IndexFlatIP + IDSelector", fb, ds, cores, "exact_fp32", "Exact FP32",
+            return [fa.Faiss(fl, "FAISS IndexFlatIP + column filter", fb, ds, cores, "exact_fp32", "Exact FP32",
                              reads="scan")]
 
         out.append(faiss_flat)
