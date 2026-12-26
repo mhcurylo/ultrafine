@@ -1355,3 +1355,31 @@ Amends D-181, whose **Revive if** says to drop version 4 when a third version ar
 **Rejected:** dropping version 4 at the next format change, as D-181 says.
 **Revive if:** stores of format versions 2 and 3 are no longer opened at all, or a store's version guarantees that no file of version 4 is left in it.
 **Refs:** `read_tiles` in `rust/src/engine/ufv.rs`, `OLDEST_FORMAT_VERSION` in `rust/src/disk/manifest.rs`, `rust/tests/fixtures/store_v0_4_1`, `rust/tests/component_store_lifecycle.rs`; D-181.
+
+## D-186 PROPOSED: 4-doc PAX co-location of codes and metadata in RAM and `index.ufv` (2026-12-26)
+Concerns D-180, D-181, D-185.
+**Decision:** Pack 4 consecutive docs together as `[c0..c3 | m0..m3]` (`ng * 576 = ng * 9 * 64` bytes, exact 64-byte alignment for every `ng` with 0% RAM overhead except at most 3 trailing docs) instead of separate `codes` and `metas` arrays. Kill-test in an example before touching `index.ufv` (which would add format version 6).
+**Why:** Separate `codes` and `metas` sit `768 MB` apart at `1M x 768`, costing 2 TLB entries and 2 DRAM row opens per scattered gather, unaligned `metas` line crossings (`96 B` at `768d`), and separate `hint_metas` in every kernel. Co-locating 4 docs keeps `c[d]` and `m[d]` within `<= 3.5 KB` (same 4 KB page up to `768d`, same 8 KB DRAM row at `1536d`) and reduces sequential scans from two memory streams to one.
+**Kill test:** A/B on `c4d`, `c4`, and `c4a` for `1M x 768`, `500k x 1536`, and `128d` (`Q=1`, `Q=8`, unfiltered and 1% scattered). Stop if periodic `4 * ng * 16 B` metadata gaps regress Zen 5 or Intel sequential `Q=1` scans by more than 2%, or if 1% scattered gathers gain less than 10%.
+**Refs:** `rust/src/engine/rows.rs`, `rust/src/simd/rows/mod.rs`, `rust/src/engine/ufv.rs`; D-180, D-181, D-185.
+
+## D-187 PROPOSED: Pre-transpose 4 docs in the AVX-512 batch kernel with K-chunked groups and L2 panel tiling (2026-12-26)
+Concerns D-180.
+**Decision:** In `avx512::four`, transpose `lo[0..4]` and `hi[0..4]` once per group with 16 in-lane `vpunpck` instructions before `for q in 0..Q`, pre-broadcasting query words in `BatchGroup` (`640 B` vs `256 B`) so `vpdpbusd` reads memory directly with zero `fold_partials`. K-chunk the group loop (`STEP_G = 4`) across a 16-doc tile, drop the `AHEAD = 8` L1 (`T0`) floor on `Docs::From`, and for `Q > 8` tile `scan_segments_batch` over `M_BLK = 256..512` docs so one `RowBatch` stays L1/L2-resident.
+**Why:** Assembly of `avx512::batch_q::<8>` shows `48` Port-5-only `vpunpck` + `24 vpaddd` in `fold_partials` (27% of the 270-instruction group loop) plus 4 ZMM stack spills in `Docs::From`. At `1536d Q=8` on Intel `c4` (`0.88x` vs tiles), `BatchGroup` (`24.6 KB`) + `AHEAD = 8` L1 prefetches (`13.8 KB`) + active docs/bufs (`15.6 KB`) exceed the 48 KB L1D; at `1536d Q=256`, 32 query tables (`786 KB`) + 128 docs (`221 KB`) overflow Zen 5's 1 MB L2.
+**Kill test:** A/B on `c4` and `c4d` at `1M x 768` and `500k x 1536` (`Q=2..8`, `Q=256`, unfiltered and 1% filtered, small `m = 1000` to check `pack` overhead). Stop if small-`m` batches regress by more than 3% or `1536d Q=8` on `c4` gains less than 10%.
+**Refs:** `rust/src/simd/rows/avx512.rs` (`BatchGroup`, `four`, `fold_partials`, `batch_q`), `rust/src/engine/scan.rs` (`scan_segments_batch`); D-180.
+
+## D-188 PROPOSED: Tile skip for filtered batches and filtered queries, with a segment-global `BlockBound` for L2 and Dot (2026-12-26)
+Concerns D-173, D-174.
+**Decision:** Remove the `ids.is_none()` gate on `tile_reject` in `scan_segments_batch` (and extend `Identity::push_tiles` / `IntMap::push_tiles` to `Docs::Ids` for both filtered batches and filtered `Q=1`), using a segment-global `BlockBound` (`BlockBound::of(&recs)`) for filtered L2 and Dot. Interleave `(r_l2, d_hat_l2)` as `Vec<[u32; 2]>` in memory.
+**Why:** Every filtered batch currently discards `tops` computed by AVX-512, re-gathers `r_l2[id]` and `d_hat_l2[id]` from two arrays `ceil(Q / 8)` times (`32x` at `Q=256`), and runs `zip_errors` and `StreamingTopK::push` on all `Q * m` pairs. Filtered L2/Dot also disables `lazy_v_skip`, paying 3 random misses per candidate. `cosine_tile_drop_is_push` and `blockOk_skips` already prove soundness for arbitrary doc subsets with no new Lean proofs.
+**Kill test:** A/B on `c4d`, `c4`, and `c4a` at `1M x 768` and `500k x 1536`, 1% and 10% scattered filters, `Q=1`, `Q=8`, and `Q=256`, Cosine and L2 (including wide-norm L2 to verify no regression when the global bound rarely skips).
+**Refs:** `rust/src/engine/scan.rs`, `rust/src/engine/metric.rs`, `rust/src/engine/rows.rs`, `rust/src/simd/rows/mod.rs`; D-173, D-174.
+
+## D-189 PROPOSED: `AVX-VNNI` (256-bit `vpdpbusd`) tier and spill-free AVX2 row kernels (2026-12-26)
+Concerns D-020, D-099, D-154, D-180.
+**Decision:** Add `TierKind::AvxVnni` (`avx2,avxvnni`) using 256-bit `vpdpbusd` with `EpilogueWidth::I32`, and rewrite `avx2.rs` to eliminate register spills, `vphaddd` chains, repeated `vpmovsxbw` query widening, and missing `hint_metas` (comparing pre-widened `q_i16` vs exact saturation-free `vpabsb`+`vpsignb`+`vpmaddubsw`+`vpmaddwd` with the `+128 * sum` bias).
+**Why:** Non-AVX-512 x86 CPUs (Intel 12th–14th gen / Meteor / Arrow Lake with `avxvnni`, and older AVX2-only servers) were not measured on rows. Assembly of `avx2::batch` shows `one::<4>` fails to unroll, spilling `acc` to `128(%rsp,%rsi)` on every query while executing `8 x vpmovsxbw` and `3 x vphaddd` (9 uops) per query, and `avx2::values` emits zero metadata prefetches.
+**Open:** Coverage and CI testing for `TierKind::AvxVnni` on runners without `avxvnni` (same exclusion pattern as AVX-512 VNNI).
+**Refs:** `rust/src/simd/mod.rs`, `rust/src/simd/rows/avx2.rs`; D-020, D-099, D-154, D-180.
