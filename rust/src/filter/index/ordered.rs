@@ -185,6 +185,30 @@ pub(super) struct SortedKeys<K> {
     recent_key: BTreeMap<u32, K>,
 }
 
+/// The slots of `cand` with `i <= pos[slot] < j`, `j <= NO_POS`. No branch on whether a slot is
+/// kept: that is often close to random.
+fn in_span(pos: &[u32], cand: &RoaringBitmap, i: u32, j: u32) -> RoaringBitmap {
+    let mut out = RoaringBitmap::new();
+    let mut slots = cand.iter();
+    let mut buf = [0u32; 256];
+    loop {
+        let block = slots.next_many(&mut buf);
+        if block.is_empty() {
+            return out;
+        }
+        let mut kept = 0;
+        for r in 0..block.len() {
+            let s = block[r];
+            let p = pos.get(s as usize).copied().unwrap_or(NO_POS);
+            // `kept <= r`.
+            block[kept] = s;
+            kept += usize::from(p.wrapping_sub(i) < j - i);
+        }
+        out.append(block[..kept].iter().copied())
+            .expect("the kept slots ascend");
+    }
+}
+
 impl<K> Default for SortedKeys<K> {
     fn default() -> Self {
         Self {
@@ -338,12 +362,7 @@ impl<K: Ord + Copy> OrderedKeys<K> for SortedKeys<K> {
         let (i, j) = self.base_span(lo, hi);
         let (i, j) = (i as u32, j as u32);
         let mut out = if i < j {
-            let pos = &self.pos;
-            RoaringBitmap::from_sorted_iter(cand.iter().filter(|&s| {
-                pos.get(s as usize)
-                    .is_some_and(|&p| p != NO_POS && i <= p && p < j)
-            }))
-            .expect("a filtered ascending iterator is strictly sorted")
+            in_span(&self.pos, cand, i, j)
         } else {
             RoaringBitmap::new()
         };

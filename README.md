@@ -125,7 +125,7 @@ Where 0.4.1 is slower: one query with a 1% or 5% filter on 4 busy AMD cores (5% 
 
 ### Batching
 
-A single unfiltered query (Q = 1) reads all `INT8` codes from memory. Batching (`search_batch` or concurrent `rig-ultrafine` `top_n` calls) scores multiple queries against each `INT8` tile while it sits in L1/L2 cache:
+A single unfiltered query (Q = 1) reads all `INT8` codes from memory. Batching (`search_batch` or concurrent `rig-ultrafine` `top_n` calls) scores multiple queries against the same `INT8` codes while they are in L1/L2 cache:
 
 - **ultrafine:** One pass over the `INT8` codes serves the whole batch. On arXiv 1M, unfiltered, all cores, going from one query at a time to batches of 8 raises QPS from 60 to 310 on Intel, 53 to 381 on AMD and 183 to 799 on arm; batches of 256 reach 429, 915 and 844.
 - **FAISS Flat at large batches (Q ≥ 256 at d = 768):** It dispatches to BLAS `sgemm` (`n_q · d ≥ 128,000`) with full `FP32` RAM and the `P1q` batch rounding drift documented in [`DETERMINISM.md`](https://github.com/mhcurylo/ultrafine/blob/main/DETERMINISM.md).

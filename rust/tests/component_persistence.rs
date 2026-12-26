@@ -107,13 +107,13 @@ fn reseal_ufv(mut b: Vec<u8>) -> Vec<u8> {
     b
 }
 
-/// Byte offsets of the `tile_steps`, `r_l2`, `d_hat_l2` and `u_sq` columns of an index of
-/// `n` rows of `padded_dim`.
+/// Byte offsets of the block metadata, `r_l2`, `d_hat_l2` and `u_sq` columns of an index of
+/// `n` rows of `padded_dim`. The first steps are 8 bytes into the metadata.
 fn ufv_columns(n: usize, padded_dim: usize) -> [usize; 4] {
-    let (tiles, blocks) = (n.div_ceil(16), padded_dim / 32);
-    let steps = 44 + tiles * blocks * 512 + tiles * blocks * 16 * 2;
-    let r = steps + tiles * blocks * 16 * 2;
-    [steps, r, r + 4 * n, r + 8 * n]
+    let groups = n * padded_dim.div_ceil(128);
+    let metas = 44 + groups * 128;
+    let r = metas + groups * 16;
+    [metas, r, r + 4 * n, r + 8 * n]
 }
 
 fn corrupt_message(dir: &std::path::Path) -> String {
@@ -138,12 +138,11 @@ fn index_load_rejects_flipped_bytes() {
     let cols = ufv_columns(n, dim);
     assert_eq!(cols[3] + 8 * n + 4, good.len());
 
-    let zps = cols[0] - 2;
     for at in [
         44,
         5000,
-        zps,
         cols[0],
+        cols[0] + 8,
         cols[1],
         cols[2],
         cols[3],
@@ -177,7 +176,8 @@ fn index_load_range_checks_resealed_columns() {
     let ufv = tmp.path().join("index.ufv");
     let good = std::fs::read(&ufv).unwrap();
     assert_eq!(reseal_ufv(good.clone()), good, "the trailer is the CRC32");
-    let [steps, r, d_hat, u_sq] = ufv_columns(n, dim);
+    let [metas, r, d_hat, u_sq] = ufv_columns(n, dim);
+    let steps = metas + 8;
     let last = 4 * (n - 1);
     let cases: [(&str, usize, Vec<u8>); 6] = [
         ("block step 0", steps, 0u16.to_le_bytes().to_vec()),
@@ -201,6 +201,74 @@ fn index_load_range_checks_resealed_columns() {
     std::fs::write(&ufv, &old).unwrap();
     let m = corrupt_message(tmp.path());
     assert!(m.contains("version 3") && m.contains("rebuild"), "{m}");
+}
+
+/// An `index.ufv` of version 4, written by 0.4.1, loads as the index its vectors give, and is saved
+/// in the current version. Its values are checked like those of the current version.
+#[test]
+fn index_load_reads_version_4() {
+    const DIM: usize = 200;
+    let old = include_bytes!("fixtures/index_v0_4_1.ufv");
+    let rows: Vec<f32> = (0..37usize)
+        .flat_map(|i| (0..DIM).map(move |j| ((i * 31 + j * 17 + i * j) % 23) as f32 - 11.0))
+        .collect();
+    let tmp = TempDir::new().unwrap();
+    let [fresh, dir, again] = ["fresh", "old", "again"].map(|d| tmp.path().join(d));
+    let idx = VerifiedIndex::from_f32_in_memory(DIM, &rows).unwrap();
+    idx.save(&fresh).unwrap();
+    idx.save(&dir).unwrap();
+    std::fs::write(dir.join("index.ufv"), old).unwrap();
+    let loaded = VerifiedIndex::load(&dir, true).unwrap();
+    for q in rows.chunks(DIM) {
+        let [a, b] = [&idx, &loaded].map(|x| x.search_f32(q, 5, INLINE).unwrap());
+        assert_eq!((a.indices, a.raw_scores_i64), (b.indices, b.raw_scores_i64));
+    }
+    loaded.save(&again).unwrap();
+    let [want, got] = [&fresh, &again].map(|d| std::fs::read(d.join("index.ufv")).unwrap());
+    assert_eq!(got[8..12], 5u32.to_le_bytes());
+    assert!(got == want);
+
+    // 3 tiles of 7 blocks: 512 code bytes, 16 zero points and 16 steps each.
+    let steps = 44 + 3 * 7 * (512 + 32);
+    let mut damaged = old.to_vec();
+    damaged[steps..steps + 2].copy_from_slice(&258u16.to_le_bytes());
+    std::fs::write(dir.join("index.ufv"), &damaged).unwrap();
+    assert!(corrupt_message(&dir).contains("CRC32"));
+    std::fs::write(dir.join("index.ufv"), reseal_ufv(damaged)).unwrap();
+    assert!(corrupt_message(&dir).contains("block step 258"));
+    let mut wrong_tile = old.to_vec();
+    wrong_tile[32..36].copy_from_slice(&8u32.to_le_bytes());
+    std::fs::write(dir.join("index.ufv"), reseal_ufv(wrong_tile)).unwrap();
+    assert!(corrupt_message(&dir).contains("tile_docs"));
+}
+
+/// A step that no block has is found in the last, partly used group of a row, and what its padding
+/// holds is not.
+#[test]
+fn index_load_checks_the_steps_of_a_partial_group() {
+    let (n, dim) = (3, 200);
+    let rows: Vec<f32> = (0..n * dim).map(|i| (i * 7 % 23) as f32 - 11.0).collect();
+    let tmp = TempDir::new().unwrap();
+    let idx = VerifiedIndex::from_f32_in_memory(dim, &rows).unwrap();
+    idx.save(tmp.path()).unwrap();
+    let ufv = tmp.path().join("index.ufv");
+    let good = std::fs::read(&ufv).unwrap();
+    // Blocks 4..7 of the last row, then the padding block.
+    let steps = ufv_columns(n, dim)[1] - 8;
+    for b in 0..4 {
+        let mut bad = good.clone();
+        bad[steps + 2 * b..][..2].copy_from_slice(&300u16.to_le_bytes());
+        std::fs::write(&ufv, reseal_ufv(bad)).unwrap();
+        if b < 3 {
+            assert!(corrupt_message(tmp.path()).contains("block step 300"));
+            continue;
+        }
+        let loaded = VerifiedIndex::load(tmp.path(), true).unwrap();
+        for q in rows.chunks(dim) {
+            let [a, b] = [&idx, &loaded].map(|x| x.search_f32(q, 3, INLINE).unwrap());
+            assert_eq!((a.indices, a.raw_scores_i64), (b.indices, b.raw_scores_i64));
+        }
+    }
 }
 
 /// The range checks accept every index the quantizer can build: rows over the whole `i16` range,
@@ -276,10 +344,10 @@ fn component_hostile_corrupt_files_rejected() {
     let mut bad_blk = orig_ufv.clone();
     bad_blk[28..32].copy_from_slice(&16u32.to_le_bytes());
     try_corrupt("bad_blk", &bad_blk, Some(&orig_exact));
-    // Tile docs mismatch
-    let mut bad_tile_docs = orig_ufv.clone();
-    bad_tile_docs[32..36].copy_from_slice(&8u32.to_le_bytes());
-    try_corrupt("bad_tile_docs", &bad_tile_docs, Some(&orig_exact));
+    // Codes per group mismatch
+    let mut bad_group = orig_ufv.clone();
+    bad_group[32..36].copy_from_slice(&64u32.to_le_bytes());
+    try_corrupt("bad_group", &bad_group, Some(&orig_exact));
     // S_REF mismatch
     let mut bad_sref = orig_ufv.clone();
     bad_sref[36..44].copy_from_slice(&1000i64.to_le_bytes());
@@ -295,10 +363,7 @@ fn component_hostile_corrupt_files_rejected() {
         Some(&orig_exact),
     );
     // Zero step inside index.ufv
-    let n_tiles = 1usize;
-    let padded_dim = 384usize;
-    let n_blocks = padded_dim / 32;
-    let steps_offset = 44 + n_tiles * 16 * padded_dim + n_tiles * 16 * n_blocks * 2;
+    let steps_offset = ufv_columns(8, 384)[0] + 8;
     let mut zero_step = orig_ufv.clone();
     zero_step[steps_offset..steps_offset + 2].copy_from_slice(&0u16.to_le_bytes());
     try_corrupt("zero_step", &reseal_ufv(zero_step), Some(&orig_exact));

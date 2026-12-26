@@ -4,36 +4,46 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.5.0] - unreleased
+
+First candidate: `0.5.0-rc.1`. The `INT8` codes of a row now lie next to each other in memory and in `index.ufv`. Before, 16 rows were interleaved. A filter that matches scattered rows reads far less memory. Hits, scores, certificates and `state_hash` values are the same as in `0.4.1`. Read **How to upgrade** before you open a store with this version.
+
+Speed of the new layout relative to the old one, with the other code the same, on Google Cloud with all cores (4 on AMD and Intel, 8 on arm), cosine, `k = 10`. The speed relative to `0.4.1` will be measured on the candidate.
+
+| Search | AMD (`c4d`) | Intel (`c4`) | arm (`c4a`) |
+|---|---|---|---|
+| One query, random 1% filter, 1M x 768 | 7.3x | 3.4x | 3.6x |
+| One query, 1% filter, 500k x 1536 | 12.2x | 6.2x | 6.5x |
+| Batch of 8, 1% filter, 1M x 768 | 4.4x | 2.7x | 2.0x |
+| Batch of 256, 1% filter, 1M x 768 | 1.34x | 1.24x | 1.14x |
+| One query, no filter, 1M x 768 | 1.00x | 1.03x | 0.98x |
+| Batch of 8, no filter, 1M x 768 | **0.94x** | 1.02x | 1.05x |
+| Batch of 8, no filter, 500k x 1536 | **0.96x** | **0.88x** | 1.12x |
 
 ### Faster
-- **Batches without a filter on AVX-512 VNNI and arm `i8mm` CPUs:** `search_batch` skips 16 rows at once when none of them can reach the top `k`, for all three metrics. Hits, scores and certificates are the same. Throughput relative to `0.4.1` in batches of 8 over 1M rows, 1 thread / 4 threads:
-
-  | Data | Metric | arm (`c4a`) | AMD (`c4d`) | Intel (`c4`) |
-  |---|---|---|---|---|
-  | SIFT, 128 dimensions | L2 | 1.98x / 1.77x | 2.90x / 1.71x | 2.34x / 2.14x |
-  | SIFT, 128 dimensions | Dot | 1.81x / 1.62x | 2.52x / 1.51x | 1.93x / 1.79x |
-  | SIFT, 128 dimensions | Cosine | 1.37x / 1.30x | 1.84x / 1.15x | 2.31x / 2.08x |
-  | arXiv, 768 dimensions | L2 | 1.25x / 1.21x | 1.35x / 1.05x | 1.24x / 1.20x |
-  | arXiv, 768 dimensions | Dot | 1.20x / 1.16x | 1.26x / 1.05x | 1.16x / 1.13x |
-  | arXiv, 768 dimensions | Cosine | 1.10x / 1.08x | 1.11x / 1.03x | 1.19x / 1.16x |
-
-  Over 8,192 rows of SIFT on 4 threads the change is between -3% and +13%.
-- **One L2 or Dot query without a filter on AVX-512 VNNI CPUs:** about 1.1x on SIFT with 1 thread, at 8,192 and 1M rows. arXiv is within 2% of `0.4.1`.
-- **One cosine query without a filter:** the same skip, on every CPU. Compared with the same build without it, 1M rows and 1 thread: 1.10x to 1.20x on SIFT and 1.02x to 1.05x on arXiv on the three machines above.
-- **One L2 or Dot query without a filter on x86 CPUs with AVX2 but no AVX-512 VNNI:** 1.09x to 1.25x on 100,000 rows of SIFT with 1 thread. arXiv gains up to 3%.
-- **Large batches with a selective filter:** queries are quantized without a call per value on x86-64, and on Linux a memory-mapped store asks the kernel once per 4 KiB page, not once per query, to read exact rows ahead. Compared with the same build without both, cosine with a 1% filter on arXiv (768 dimensions), memory-mapped, all cores of the three machines above:
-
-  | Batch | Rows | arm (`c4a`) | AMD (`c4d`) | Intel (`c4`) |
-  |---|---|---|---|---|
-  | 256 | 100k | 2.29x | 2.23x | 2.42x |
-  | 256 | 1M | 1.30x | 1.30x | 1.27x |
-  | 8 | 100k | 1.29x | 1.70x | 1.50x |
-  | 8 | 1M | 1.05x | 1.07x | 1.09x |
-
-  Without a filter, 1M rows are within 1%.
+- **Filters that match scattered rows:** see the table. A tenant of about 4,000 rows in a store that is not clustered is searched 4.4x to 9.7x faster.
+- **Unfiltered search:** a scan skips 16 rows at once when none of them can reach the top `k`: in batches for all metrics, and for one cosine query, which `0.4.1` did only for one L2 or Dot query. Vectors with few dimensions gain most.
+- **`in`, `nin` and `any` filters with many values on an indexed field:** from 16 matching values on, the rows of all values are merged in one pass. The time grew with the square of the number of values before.
+- **Searches over few rows:** query preparation is compiled for each CPU level, and Python results are built with shared key strings. A batch of 8 over about 26 matching rows takes 56 instead of 80 µs on AMD (`with_payload=False`).
+- **Large batches with a selective filter on Linux:** a memory-mapped store asks the kernel once per 4 KiB page, not once per query, to read exact rows ahead.
 - **Quantizing `f32` and `f64` vectors:** one row of 768 values takes 1.2 instead of 7.5 µs on AMD, 1.9 instead of 10.9 µs on Intel and 1.9 instead of 2.9 µs on arm. The codes are the same.
-- **`in`, `nin` and `any` filters with many values on an indexed field:** from 16 matching values on, the rows of all values are merged in one pass. The time grew with the square of the number of values before. Results are the same.
+- **Loading a cached index:** 1.1x (AMD, Intel) to 1.4x (arm) faster at 1M x 768.
+
+### Slower in some cases
+Old layout against new layout, as in the table:
+- **One query without a filter over 100k rows of 200 dimensions:** 0.34 to 0.54 ms on AMD with 1 thread, 0.63 to 0.76 ms on Intel with 1 thread, 0.20 to 0.24 ms on arm with 8 threads.
+- **One query without a filter over SIFT 1M (128 dimensions) on arm:** 4.3 to 5.1 ms with 1 thread, 0.82 to 0.92 ms with 8.
+- **Batches of 8 without a filter:** see the table.
+
+### Changed
+- **Memory for some dimensions:** codes are padded to a multiple of 128 dimensions, not 32. Nothing changes for 128, 256, 384, 512, 768, 1024, 1536 and 3072. Others take more memory and a larger `index.ufv`: per row 160 instead of 88 bytes at 64 dimensions, 304 instead of 268 at 200, 448 instead of 376 at 300.
+- **`cluster_by` gains less**, because searches over scattered rows are faster. Clustered tenants of 4,000 and 65,000 rows are 1.2x to 2.3x faster than unclustered ones. It was 6x to 12x with the old layout.
+- **`index.ufv` is version 5.** Version 4, written by `0.4.0` and `0.4.1`, is still read.
+
+### How to upgrade
+- Stores and saved indexes of `0.4.0` and `0.4.1` open without a conversion step. Loading 1M x 768 from an old file takes 0.2 to 0.4 s, once per open, until the file is rewritten.
+- **There is no way back.** The first checkpoint or compaction writes version 5 files into the store. `0.4.1` then refuses it with `CorruptIndexError` ("index.ufv has version 5"); the data is not damaged. Copy the store first if you may need to go back.
+- Stores of `0.2.x` and `0.3.x` still need `ultrafine-migrate`.
 
 ## [0.4.1] - 2026-12-24
 

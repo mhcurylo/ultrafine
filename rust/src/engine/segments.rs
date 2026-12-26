@@ -157,7 +157,7 @@ pub(crate) fn search_segments_batch<S: MapSpec, T: TieOrder>(
         };
         let mut chunk = queries.len().div_ceil(n);
         if !clustered_filter {
-            chunk = chunk.next_multiple_of(crate::simd::MAX_BATCH_Q);
+            chunk = chunk.next_multiple_of(crate::simd::rows::MAX_BATCH_Q);
         }
         let use_query_fanout = chunk < queries.len()
             && (clustered_filter

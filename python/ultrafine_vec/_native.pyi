@@ -269,7 +269,7 @@ class VerifiedIndex:
     ) -> tuple[NDArray[np.int64], NDArray[np.float32], list[SearchCertificate]]:
         """Top-k for each row of a batch `(Q, dim)`, exact relative to `INT16` brute force.
 
-        Pass 1 scans each code tile once for up to 8 queries; every row equals `search`.
+        Pass 1 reads the codes once for up to 8 queries; every row equals `search`.
         """
     def search_batch_filtered(
         self,
@@ -637,7 +637,7 @@ class VerifiedStore:
         """`search` for each row of `queries`, with one shared scan; options as in `search`.
 
         The filter is resolved once per batch (one TTL snapshot). Cosine stores score up to 8
-        queries per read of each code tile. Every row equals `search` on that query.
+        queries per read of the codes. Every row equals `search` on that query.
 
         ``filters`` gives each query its own filter (``None``: unfiltered) in place of
         ``filter``: queries with equal filters share one scan, and groups whose filter

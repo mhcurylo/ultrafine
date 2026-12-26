@@ -6,6 +6,7 @@ use crate::errors::value_err;
 use crate::ids::PyId;
 use crate::results::{hybrid_result_type, search_result_type, sparse_result_type};
 use numpy::{IntoPyArray, PyArray1, PyArrayMethods};
+use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use ultrafine_vec::{
@@ -51,20 +52,23 @@ fn payload_to_py(py: Python<'_>, payload: Option<&Payload>) -> PyResult<Option<P
 
 pub(crate) fn hit_to_py_dict(py: Python<'_>, hit: &StoreSearchHit) -> PyResult<Py<PyAny>> {
     let d = PyDict::new(py);
-    d.set_item("id", PyId(hit.id))?;
-    d.set_item("doc_id", hit.doc_id.as_deref())?;
-    d.set_item("score", hit.score)?;
-    d.set_item("raw_score", hit.raw_score)?;
-    d.set_item("payload", payload_to_py(py, hit.payload.as_ref())?)?;
+    d.set_item(intern!(py, "id"), PyId(hit.id))?;
+    d.set_item(intern!(py, "doc_id"), hit.doc_id.as_deref())?;
+    d.set_item(intern!(py, "score"), hit.score)?;
+    d.set_item(intern!(py, "raw_score"), hit.raw_score)?;
+    d.set_item(
+        intern!(py, "payload"),
+        payload_to_py(py, hit.payload.as_ref())?,
+    )?;
     Ok(d.into_any().unbind())
 }
 
 /// `{id, doc_id, payload}`.
 pub(crate) fn record_to_py(py: Python<'_>, r: &StoredRecord) -> PyResult<Py<PyAny>> {
     let d = PyDict::new(py);
-    d.set_item("id", PyId(r.id))?;
-    d.set_item("doc_id", r.doc_id.as_deref())?;
-    d.set_item("payload", object_to_py(py, &r.payload)?)?;
+    d.set_item(intern!(py, "id"), PyId(r.id))?;
+    d.set_item(intern!(py, "doc_id"), r.doc_id.as_deref())?;
+    d.set_item(intern!(py, "payload"), object_to_py(py, &r.payload)?)?;
     Ok(d.into_any().unbind())
 }
 
@@ -87,10 +91,13 @@ pub(crate) fn sparse_result_to_py(py: Python<'_>, res: &SparseSearchResult) -> P
     let mut hits = Vec::with_capacity(res.hits.len());
     for h in &res.hits {
         let d = PyDict::new(py);
-        d.set_item("id", PyId(h.id))?;
-        d.set_item("doc_id", h.doc_id.as_deref())?;
-        d.set_item("score", h.score)?;
-        d.set_item("payload", payload_to_py(py, h.payload.as_ref())?)?;
+        d.set_item(intern!(py, "id"), PyId(h.id))?;
+        d.set_item(intern!(py, "doc_id"), h.doc_id.as_deref())?;
+        d.set_item(intern!(py, "score"), h.score)?;
+        d.set_item(
+            intern!(py, "payload"),
+            payload_to_py(py, h.payload.as_ref())?,
+        )?;
         hits.push(d.into_any().unbind());
     }
     let st = PyDict::new(py);
@@ -104,12 +111,15 @@ pub(crate) fn hybrid_result_to_py(py: Python<'_>, res: HybridSearchResult) -> Py
     let mut hits = Vec::with_capacity(res.hits.len());
     for h in &res.hits {
         let d = PyDict::new(py);
-        d.set_item("id", PyId(h.id))?;
-        d.set_item("doc_id", h.doc_id.as_deref())?;
-        d.set_item("score", h.score)?;
-        d.set_item("dense_score", h.dense_score)?;
-        d.set_item("sparse_score", h.sparse_score)?;
-        d.set_item("payload", payload_to_py(py, h.payload.as_ref())?)?;
+        d.set_item(intern!(py, "id"), PyId(h.id))?;
+        d.set_item(intern!(py, "doc_id"), h.doc_id.as_deref())?;
+        d.set_item(intern!(py, "score"), h.score)?;
+        d.set_item(intern!(py, "dense_score"), h.dense_score)?;
+        d.set_item(intern!(py, "sparse_score"), h.sparse_score)?;
+        d.set_item(
+            intern!(py, "payload"),
+            payload_to_py(py, h.payload.as_ref())?,
+        )?;
         hits.push(d.into_any().unbind());
     }
     let mut cert = PySearchCertificate::from(res.cert);

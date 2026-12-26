@@ -4,7 +4,7 @@
 //! 3. `mmap` exact-rescore step (`1` doc & `13` docs across `384d / 768d / 1536d`, zero-copy vs RAM)
 //! 4. Metadata-indexed filtered search (`10k × 384d`, ~1% compound `Eq AND Gte` filter)
 //! 5. WAL durability (`UFW1` framing/CRC32, `FsyncPolicy` & batching, `O(1)` vs `O(N)` checkpoint, crash replay)
-//! 6. Pass-1 scan kernels per supported SIMD tier (tracked tile scan, batch Q = 4 / 8, filtered),
+//! 6. Pass-1 scan kernels per supported SIMD tier (range, batch Q = 4 / 8, id lists),
 //!    called in the engine's 128-doc slices; counters are doc·query scores per second.
 
 use divan::{Bencher, black_box};
@@ -13,10 +13,12 @@ use ultrafine_vec::Durability;
 use ultrafine_vec::VerifiedIndex;
 use ultrafine_vec::engine::{certify_topk_scores, partition_with_thresholds};
 use ultrafine_vec::payload;
-use ultrafine_vec::simd::{
-    TILE_BLOCK_BYTES, TILE_DOCS, dot_i16_i16, dot_i16_i16_scalar, score_tile_sdot,
-    score_tile_sdot_scalar,
-};
+use ultrafine_vec::simd::{SimdTier, dot_i16_i16, dot_i16_i16_scalar};
+
+#[path = "../tests/common/rows.rs"]
+#[allow(dead_code)]
+mod rows;
+use rows::{Lcg, Query, Rows};
 
 fn main() {
     divan::main();
@@ -85,63 +87,25 @@ mod simd_kernels {
         bencher.bench_local(|| dot_i16_i16_scalar(black_box(&a), black_box(&b)));
     }
 
-    #[divan::bench(args = [384, 768, 1536])]
-    fn score_tile_sdot_simd(bencher: Bencher, dim: usize) {
-        let n_blocks = dim / 32;
-        let tile_codes = vec![17i8; n_blocks * TILE_BLOCK_BYTES];
-        let tile_zps = gen_i16(n_blocks * TILE_DOCS, 0x5555);
-        let tile_steps = vec![257u16; n_blocks * TILE_DOCS];
-        let q_i8 = vec![11i8; dim];
-        let q_quads: Vec<i32> = q_i8
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|c| i32::from_ne_bytes([c[0] as u8, c[1] as u8, c[2] as u8, c[3] as u8]))
-            .collect();
-        let q_scales = vec![129i32; n_blocks];
-        let qhat_sums = vec![129 * 32 * 11; n_blocks];
-        let bias_128 = vec![128 * 32 * 11; n_blocks];
-        let mut out = [0i64; TILE_DOCS];
+    fn score_16_docs(bencher: Bencher, dim: usize, tier: SimdTier) {
+        let mut rng = Lcg(0x5555);
+        let rows = Rows::random(&mut rng, 16, dim / 32);
+        let q = Query::random(&mut rng, dim / 32);
+        let mut out = [(0i64, 0u64); 16];
         bencher.bench_local(|| {
-            score_tile_sdot(
-                n_blocks,
-                black_box(&tile_codes),
-                black_box(&tile_zps),
-                black_box(&tile_steps),
-                black_box(&q_i8),
-                black_box(&q_quads),
-                black_box(&q_scales),
-                black_box(&qhat_sums),
-                black_box(&bias_128),
-                black_box(&mut out),
-            )
+            rows.view()
+                .score(tier, black_box(&q.row), 0, black_box(&mut out));
         });
     }
 
     #[divan::bench(args = [384, 768, 1536])]
-    fn score_tile_sdot_ref_scalar(bencher: Bencher, dim: usize) {
-        let n_blocks = dim / 32;
-        let tile_codes = vec![17i8; n_blocks * TILE_BLOCK_BYTES];
-        let tile_zps = gen_i16(n_blocks * TILE_DOCS, 0x5555);
-        let tile_steps = vec![257u16; n_blocks * TILE_DOCS];
-        let q_i8 = vec![11i8; dim];
-        let q_scales = vec![129i32; n_blocks];
-        let qhat_sums = vec![129 * 32 * 11; n_blocks];
-        let bias_128 = vec![128 * 32 * 11; n_blocks];
-        let mut out = [0i64; TILE_DOCS];
-        bencher.bench_local(|| {
-            score_tile_sdot_scalar(
-                n_blocks,
-                black_box(&tile_codes),
-                black_box(&tile_zps),
-                black_box(&tile_steps),
-                black_box(&q_i8),
-                black_box(&q_scales),
-                black_box(&qhat_sums),
-                black_box(&bias_128),
-                black_box(&mut out),
-            )
-        });
+    fn score_16_docs_simd(bencher: Bencher, dim: usize) {
+        score_16_docs(bencher, dim, SimdTier::detect());
+    }
+
+    #[divan::bench(args = [384, 768, 1536])]
+    fn score_16_docs_ref_scalar(bencher: Bencher, dim: usize) {
+        score_16_docs(bencher, dim, SimdTier::scalar());
     }
 }
 
@@ -588,14 +552,11 @@ mod wal_durability {
 mod scan_kernels {
     use super::*;
     use divan::counter::ItemsCount;
-    use ultrafine_vec::simd::{
-        BatchQuery, BatchQueryPack, EpilogueWidth, QUADS_PER_BLOCK, SimdTier, TierKind,
-        score_filtered_tracked_with_tier, score_tiles_tracked_with_tier,
-    };
+    use ultrafine_vec::simd::TierKind;
+    use ultrafine_vec::simd::rows::{BatchBufs, Docs, RowBatch};
 
-    const DIM: usize = 768;
-    const N_BLOCKS: usize = DIM / 32;
-    const N_DOCS: usize = 4096; // 256 tiles, ~3 MiB of codes at 768d (L3-resident)
+    const N_BLOCKS: usize = 768 / 32;
+    const N_DOCS: usize = 4096; // ~3 MiB of codes at 768d (L3-resident)
     const SLICE: usize = 128; // engine STREAM_BATCH_DOCS
 
     /// Every tier this CPU can run, by name (AVX-512 hosts also time the AVX2 kernels).
@@ -631,77 +592,12 @@ mod scan_kernels {
             .expect("bench arg is a supported tier")
     }
 
-    struct Corpus {
-        codes: Vec<i8>,
-        zps: Vec<i16>,
-        steps: Vec<u16>,
-        r_l2: Vec<u32>,
-        d_hat_l2: Vec<u32>,
-    }
-
-    fn corpus() -> Corpus {
-        let n_tiles = N_DOCS / TILE_DOCS;
-        Corpus {
-            codes: gen_u8(n_tiles * N_BLOCKS * TILE_BLOCK_BYTES, 0x0c0d)
-                .into_iter()
-                .map(|b| b as i8)
-                .collect(),
-            zps: gen_i16(N_DOCS * N_BLOCKS, 0x2a2a),
-            steps: gen_u8(N_DOCS * N_BLOCKS, 0x3b3b)
-                .into_iter()
-                .map(|b| 1 + b as u16 * 37)
-                .collect(),
-            r_l2: gen_u8(N_DOCS, 0x4c4c).into_iter().map(u32::from).collect(),
-            d_hat_l2: gen_u8(N_DOCS, 0x5d5d).into_iter().map(u32::from).collect(),
-        }
-    }
-
-    struct Query {
-        q_i8: Vec<i8>,
-        q_quads: Vec<i32>,
-        q_scales: Vec<i32>,
-        qhat_sums: Vec<i32>,
-        bias_128: Vec<i32>,
+    fn corpus() -> Rows {
+        Rows::random(&mut Lcg(0x0c0d), N_DOCS, N_BLOCKS)
     }
 
     fn query(seed: u64) -> Query {
-        let q_i8: Vec<i8> = gen_u8(DIM, seed)
-            .into_iter()
-            .map(|b| (b as i8).max(-127))
-            .collect();
-        let q_quads: Vec<i32> = q_i8
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|c| i32::from_ne_bytes([c[0] as u8, c[1] as u8, c[2] as u8, c[3] as u8]))
-            .collect();
-        assert_eq!(q_quads.len(), N_BLOCKS * QUADS_PER_BLOCK);
-        let sums: Vec<i32> = q_i8
-            .as_chunks::<32>()
-            .0
-            .iter()
-            .map(|c| c.iter().map(|&v| v as i32).sum())
-            .collect();
-        let q_scales: Vec<i32> = (0..N_BLOCKS).map(|b| 97 + (b as i32 * 13) % 160).collect();
-        Query {
-            qhat_sums: sums.iter().zip(&q_scales).map(|(s, c)| s * c).collect(),
-            bias_128: sums.iter().map(|s| 128 * s).collect(),
-            q_i8,
-            q_quads,
-            q_scales,
-        }
-    }
-
-    fn view(q: &Query) -> BatchQuery<'_> {
-        BatchQuery {
-            q_i8: &q.q_i8,
-            q_quads: &q.q_quads,
-            q_scales: &q.q_scales,
-            qhat_sums: &q.qhat_sums,
-            bias_128: &q.bias_128,
-            q_l2: 1 << 20,
-            q_res_l2: 1 << 12,
-        }
+        Query::random(&mut Lcg(seed), N_BLOCKS)
     }
 
     /// Single-query tracked scan of all `N_DOCS` (the Q = 1 pass-1 cost).
@@ -711,73 +607,44 @@ mod scan_kernels {
         let mut out = vec![(0i64, 0u64); SLICE];
         bencher.counter(ItemsCount::new(N_DOCS)).bench_local(|| {
             for start in (0..N_DOCS).step_by(SLICE) {
-                score_tiles_tracked_with_tier(
-                    t,
-                    start / TILE_DOCS,
-                    SLICE / TILE_DOCS,
-                    SLICE,
-                    N_BLOCKS,
-                    black_box(&c.codes),
-                    &c.zps,
-                    &c.steps,
-                    &c.r_l2,
-                    &c.d_hat_l2,
-                    &q.q_i8,
-                    &q.q_quads,
-                    &q.q_scales,
-                    &q.qhat_sums,
-                    &q.bias_128,
-                    1 << 20,
-                    1 << 12,
-                    black_box(&mut out),
-                );
+                c.view().score(t, black_box(&q.row), start, &mut out);
+                black_box(&out);
             }
         });
     }
 
-    fn batch(bencher: Bencher, name: &str, nq: usize, width: EpilogueWidth) {
+    /// `max_norm` 0 selects `i32` accumulation, `u32::MAX` `i64`.
+    fn batch(bencher: Bencher, name: &str, nq: usize, max_norm: u32) {
         let (t, c) = (tier(name), corpus());
         let qs: Vec<Query> = (0..nq as u64).map(|i| query(10 + i)).collect();
-        let views: Vec<BatchQuery<'_>> = qs.iter().map(view).collect();
-        let pack = BatchQueryPack::new(t, width, N_BLOCKS, &views);
-        let mut bufs = vec![vec![(0i64, 0u64); SLICE]; nq];
+        let batch = RowBatch::new(t, qs.iter().map(|q| &q.row), max_norm);
+        let mut bufs = BatchBufs::new();
         bencher
             .counter(ItemsCount::new(N_DOCS * nq))
             .bench_local(|| {
                 for start in (0..N_DOCS).step_by(SLICE) {
-                    let mut outs: Vec<&mut [(i64, u64)]> =
-                        bufs.iter_mut().map(|b| b.as_mut_slice()).collect();
-                    pack.score_tiles_tracked(
-                        start / TILE_DOCS,
-                        SLICE / TILE_DOCS,
-                        SLICE,
-                        black_box(&c.codes),
-                        &c.zps,
-                        &c.steps,
-                        &c.r_l2,
-                        &c.d_hat_l2,
-                        &mut outs,
-                    );
+                    let docs = Docs::From(black_box(start));
+                    black_box(batch.score(&c.view(), docs, SLICE, &mut bufs));
                 }
             });
     }
 
-    /// Batch tile kernel, 4 queries per pass (counter: doc·query scores).
+    /// Batch kernel, 4 queries per pass (counter: doc·query scores).
     #[divan::bench(args = tiers())]
     fn batch_q4(bencher: Bencher, name: &str) {
-        batch(bencher, name, 4, EpilogueWidth::I32);
+        batch(bencher, name, 4, 0);
     }
 
-    /// Batch tile kernel, 8 queries per pass (`MAX_BATCH_Q`).
+    /// Batch kernel, 8 queries per pass (`MAX_BATCH_Q`).
     #[divan::bench(args = tiers())]
     fn batch_q8(bencher: Bencher, name: &str) {
-        batch(bencher, name, 8, EpilogueWidth::I32);
+        batch(bencher, name, 8, 0);
     }
 
-    /// `batch_q8` with the `i64` epilogue, which inputs with larger norms use.
+    /// `batch_q8` with `i64` accumulation, which inputs with larger norms use.
     #[divan::bench(args = tiers())]
     fn batch_q8_i64(bencher: Bencher, name: &str) {
-        batch(bencher, name, 8, EpilogueWidth::I64);
+        batch(bencher, name, 8, u32::MAX);
     }
 
     fn filtered(bencher: Bencher, name: &str, keep_per_256: u8) {
@@ -791,38 +658,21 @@ mod scan_kernels {
         let mut out = vec![(0i64, 0u64); SLICE];
         bencher.counter(ItemsCount::new(ids.len())).bench_local(|| {
             for base in (0..ids.len()).step_by(SLICE) {
-                let count = (ids.len() - base).min(SLICE);
-                score_filtered_tracked_with_tier(
-                    t,
-                    black_box(&ids),
-                    base,
-                    count,
-                    N_BLOCKS,
-                    black_box(&c.codes),
-                    &c.zps,
-                    &c.steps,
-                    &c.r_l2,
-                    &c.d_hat_l2,
-                    &q.q_i8,
-                    &q.q_quads,
-                    &q.q_scales,
-                    &q.qhat_sums,
-                    &q.bias_128,
-                    1 << 20,
-                    1 << 12,
-                    black_box(&mut out),
-                );
+                let out = &mut out[..(ids.len() - base).min(SLICE)];
+                let ids = black_box(&ids[base..]);
+                c.view().score_ids(t, &q.row, i64::MIN, ids, out);
+                black_box(&out);
             }
         });
     }
 
-    /// Filtered scan keeping ~50% of docs (dense: mostly whole-tile runs).
+    /// Filtered scan keeping ~50% of docs (mostly runs of docs).
     #[divan::bench(args = tiers())]
     fn filtered_50pct(bencher: Bencher, name: &str) {
         filtered(bencher, name, 128);
     }
 
-    /// Filtered scan keeping ~10% of docs (sparse: sub-stripe and lone-doc gathers).
+    /// Filtered scan keeping ~10% of docs (mostly lone docs).
     #[divan::bench(args = tiers())]
     fn filtered_10pct(bencher: Bencher, name: &str) {
         filtered(bencher, name, 26);

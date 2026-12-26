@@ -89,7 +89,7 @@ impl VerifiedIndex {
     }
 
     /// Batched search: `queries` holds `Q` row-major `f32` queries of `dim()` values.
-    /// Pass 1 scores up to 8 queries per read of each code tile; each
+    /// Pass 1 scores up to 8 queries per read of the codes; each
     /// result (ids, score bits, certificate) is identical to [`Self::search_f32`] on that query.
     ///
     /// # Errors

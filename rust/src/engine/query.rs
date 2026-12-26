@@ -3,15 +3,14 @@
 use super::{VerifiedIndex, ceilsqrt_u64};
 use crate::error::{Result, UltrafineError};
 use crate::quant::FloatElem;
-use crate::simd::{
-    EpilogueWidth, QUADS_PER_BLOCK, SimdTier, TILE_BLOCK_BYTES, TILE_DOCS, score_doc_in_tile_i16,
-    score_filtered_tracked_opts, score_tiles_tracked_with_tier, score_tiles_values_with_tier,
-};
+use crate::simd::SimdTier;
+#[cfg(target_arch = "x86_64")]
+use crate::simd::TierKind;
+use crate::simd::rows::RowQuery;
 use crate::types::BLOCK_SIZE;
 
 /// Maximum blocks stored inline in [`PreparedQuery`] (`64 * 32 = 2048` dims, zero heap allocs).
 const MAX_INLINE_BLOCKS: usize = 64;
-const MAX_INLINE_QUADS: usize = MAX_INLINE_BLOCKS * QUADS_PER_BLOCK;
 
 /// Maximum `q_scale = ((max_abs + 126) / 127).max(1)` over all `i16` values (`i16::MIN` -> `259`).
 const MAX_Q_SCALE: usize = 32_768_usize.div_ceil(127);
@@ -62,28 +61,13 @@ impl<const N: usize> SmallI32<N> {
     }
 }
 
-/// Precomputed `i8` + `i16` query state for Stage-1 `SDOT` and Stage-1.5 exact-`q_i16` scoring.
-/// `q_quads` holds the packed `i8` query bytes in 4-byte-aligned native-endian `i32`s, so
-/// [`Self::q_i8`] borrows the same buffer without a second copy.
+/// A query as Stage 1 (`i8` codes, in [`RowQuery`]) and Stage 1.5 (block sums of the `i16` query)
+/// read it.
 pub(crate) struct PreparedQuery {
     pub(crate) q_sums_i16: SmallI32<MAX_INLINE_BLOCKS>,
-    pub(crate) q_quads: SmallI32<MAX_INLINE_QUADS>,
-    pub(crate) q_scales: SmallI32<MAX_INLINE_BLOCKS>,
-    pub(crate) qhat_sums: SmallI32<MAX_INLINE_BLOCKS>,
-    pub(crate) bias_128: SmallI32<MAX_INLINE_BLOCKS>,
+    pub(crate) codes: RowQuery,
     pub(crate) q_l2: u64,
     pub(crate) q_res_l2: u64,
-}
-
-impl PreparedQuery {
-    /// The `padded_dim` quantized `i8` query coordinates, borrowed directly from `q_quads`.
-    #[inline]
-    pub(crate) fn q_i8(&self) -> &[i8] {
-        let quads = self.q_quads.as_slice();
-        // SAFETY: `i32` has align 4 >= align_of::<i8>(), every element was packed via
-        // `i32::from_ne_bytes` from four `i8`s, and `quads.len() * 4` bytes are initialized.
-        unsafe { std::slice::from_raw_parts(quads.as_ptr().cast::<i8>(), quads.len() * 4) }
-    }
 }
 
 impl VerifiedIndex {
@@ -140,7 +124,7 @@ impl VerifiedIndex {
         Ok(q_i16)
     }
 
-    /// Compute the exact-`q_i16` `(val, err)` tracked score for `doc_idx` in `UFV3` tiles.
+    /// Stage-1.5 `(centre, error bound)` of doc `doc_idx` for the exact `i16` query.
     #[inline]
     pub(crate) fn score_doc_i16_tracked(
         &self,
@@ -148,90 +132,12 @@ impl VerifiedIndex {
         q_padded: &[i16],
         prepared: &PreparedQuery,
     ) -> (i64, u64) {
-        let tile = doc_idx / TILE_DOCS;
-        let lane = doc_idx % TILE_DOCS;
-        let code_stride = self.n_blocks * TILE_BLOCK_BYTES;
-        let meta_stride = self.n_blocks * TILE_DOCS;
-        let tc = &self.tile_codes[tile * code_stride..(tile + 1) * code_stride];
-        let tz = &self.tile_zps[tile * meta_stride..(tile + 1) * meta_stride];
-        let ts = &self.tile_steps[tile * meta_stride..(tile + 1) * meta_stride];
-        let val = score_doc_in_tile_i16(
-            self.n_blocks,
-            tc,
-            tz,
-            ts,
-            lane,
-            q_padded,
-            prepared.q_sums_i16.as_slice(),
-        );
-        let err = prepared.q_l2 * (self.r_l2[doc_idx] as u64);
-        (val, err)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    #[inline]
-    pub(crate) fn score_filtered_into(
-        &self,
-        tier: SimdTier,
-        prepared: &PreparedQuery,
-        width: EpilogueWidth,
-        v_skip_thresh: i64,
-        allowed_ids: &[usize],
-        base: usize,
-        count: usize,
-        out: &mut [(i64, u64)],
-    ) {
-        score_filtered_tracked_opts(
-            tier,
-            width,
-            v_skip_thresh,
-            allowed_ids,
-            base,
-            count,
-            self.n_blocks,
-            &self.tile_codes,
-            &self.tile_zps,
-            &self.tile_steps,
-            &self.r_l2,
-            &self.d_hat_l2,
-            prepared.q_i8(),
-            prepared.q_quads.as_slice(),
-            prepared.q_scales.as_slice(),
-            prepared.qhat_sums.as_slice(),
-            prepared.bias_128.as_slice(),
-            prepared.q_l2,
-            prepared.q_res_l2,
-            out,
-        );
-    }
-
-    /// Stage-1 centres of the tiles from doc `base` (a multiple of `TILE_DOCS`), whole tiles, and
-    /// with `TOPS_FROM_VALUES` the largest centre of each tile.
-    #[inline]
-    pub(crate) fn score_values_into(
-        &self,
-        tier: SimdTier,
-        prepared: &PreparedQuery,
-        base: usize,
-        out: &mut [i64],
-        tops: &mut [i64],
-    ) {
-        debug_assert!(base.is_multiple_of(TILE_DOCS));
-        score_tiles_values_with_tier(
-            tier,
-            base / TILE_DOCS,
-            self.n_blocks,
-            &self.tile_codes,
-            &self.tile_zps,
-            &self.tile_steps,
-            prepared.q_i8(),
-            prepared.q_quads.as_slice(),
-            prepared.q_scales.as_slice(),
-            prepared.qhat_sums.as_slice(),
-            prepared.bias_128.as_slice(),
-            out,
-            tops,
-        );
+        let sums = prepared.q_sums_i16.as_slice();
+        let v = self
+            .rows
+            .view()
+            .value_i16(SimdTier::detect(), doc_idx, q_padded, sums);
+        (v, prepared.q_l2 * u64::from(self.rows.r_l2[doc_idx]))
     }
 
     /// Stage-1 error bounds of docs `doc..doc + out.len()`.
@@ -239,55 +145,10 @@ impl VerifiedIndex {
     pub(crate) fn stage1_errs(&self, prepared: &PreparedQuery, doc: usize, out: &mut [u64]) {
         #[cfg(test)]
         ERR_DOCS.set(ERR_DOCS.get() + out.len());
-        let d_hat = &self.d_hat_l2[doc..][..out.len()];
-        let r = &self.r_l2[doc..][..out.len()];
+        let d_hat = &self.rows.d_hat_l2[doc..][..out.len()];
+        let r = &self.rows.r_l2[doc..][..out.len()];
         for ((o, &h), &r) in out.iter_mut().zip(d_hat).zip(r) {
             *o = prepared.q_res_l2 * u64::from(h) + prepared.q_l2 * u64::from(r);
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    #[inline]
-    pub(crate) fn score_candidates_into(
-        &self,
-        tier: SimdTier,
-        prepared: &PreparedQuery,
-        allowed_ids: Option<&[usize]>,
-        base: usize,
-        count: usize,
-        out: &mut [(i64, u64)],
-    ) {
-        match allowed_ids {
-            None => {
-                debug_assert!(base.is_multiple_of(TILE_DOCS));
-                let start_tile = base / TILE_DOCS;
-                let n_tiles = count.div_ceil(TILE_DOCS);
-                score_tiles_tracked_with_tier(
-                    tier,
-                    start_tile,
-                    n_tiles,
-                    count,
-                    self.n_blocks,
-                    &self.tile_codes,
-                    &self.tile_zps,
-                    &self.tile_steps,
-                    &self.r_l2,
-                    &self.d_hat_l2,
-                    prepared.q_i8(),
-                    prepared.q_quads.as_slice(),
-                    prepared.q_scales.as_slice(),
-                    prepared.qhat_sums.as_slice(),
-                    prepared.bias_128.as_slice(),
-                    prepared.q_l2,
-                    prepared.q_res_l2,
-                    out,
-                );
-            }
-            Some(ids) => {
-                let width =
-                    EpilogueWidth::for_query(prepared.q_l2, prepared.q_res_l2, self.max_rd().1);
-                self.score_filtered_into(tier, prepared, width, i64::MIN, ids, base, count, out);
-            }
         }
     }
 
@@ -299,14 +160,9 @@ impl VerifiedIndex {
         let q_padded = self.pad_i16_query(q_i16)?;
         let prepared = self.prepare_query(&q_padded);
         let mut out = vec![(0i64, 0u64); self.n_docs];
-        self.score_candidates_into(
-            SimdTier::detect(),
-            &prepared,
-            None,
-            0,
-            self.n_docs,
-            &mut out,
-        );
+        self.rows
+            .view()
+            .score(SimdTier::detect(), &prepared.codes, 0, &mut out);
         Ok(out)
     }
 
@@ -323,89 +179,36 @@ impl VerifiedIndex {
         self.validate_allowed_ids(allowed_ids)?;
         let prepared = self.prepare_query(&q_padded);
         let mut out = vec![(0i64, 0u64); allowed_ids.len()];
-        self.score_candidates_into(
-            SimdTier::detect(),
-            &prepared,
-            Some(allowed_ids),
-            0,
-            allowed_ids.len(),
-            &mut out,
-        );
+        let tier = SimdTier::detect();
+        self.rows
+            .view()
+            .score_ids(tier, &prepared.codes, i64::MIN, allowed_ids, &mut out);
         Ok(out)
     }
 
     #[inline]
     pub(crate) fn prepare_query(&self, q_padded: &[i16]) -> PreparedQuery {
         let mut q_sums_i16 = SmallI32::zeroed(self.n_blocks);
-        let mut q_quads = SmallI32::zeroed(self.n_blocks * QUADS_PER_BLOCK);
-        let mut q_scales = SmallI32::zeroed(self.n_blocks);
-        let mut qhat_sums = SmallI32::zeroed(self.n_blocks);
-        let mut bias_128 = SmallI32::zeroed(self.n_blocks);
-        let sums_s = q_sums_i16.as_mut_slice();
-        let quads_s = q_quads.as_mut_slice();
-        let scales_s = q_scales.as_mut_slice();
-        let qhat_s = qhat_sums.as_mut_slice();
-        let bias_s = bias_128.as_mut_slice();
-        let mut q_sq: u64 = 0;
-        let mut q_res_sq: u64 = 0;
-
-        for b in 0..self.n_blocks {
-            let off = b * BLOCK_SIZE;
-            let q_blk = &q_padded[off..off + BLOCK_SIZE];
-            let mut s_i16: i32 = 0;
-            let mut max_abs: i32 = 0;
-            for &v in q_blk {
-                let vi = v as i32;
-                s_i16 += vi;
-                let vl = vi as i64;
-                q_sq += (vl * vl) as u64;
-                let a = vi.abs();
-                if a > max_abs {
-                    max_abs = a;
-                }
-            }
-            sums_s[b] = s_i16;
-
-            let q_scale = ((max_abs + 126) / 127).max(1);
-            let half = (q_scale / 2) as u32;
-            let mult = BARRETT_M[q_scale as usize];
-            scales_s[b] = q_scale;
-
-            let mut qs_sum: i32 = 0;
-            let mut blk_i8 = [0i8; BLOCK_SIZE];
-            for (dst, &v) in blk_i8.iter_mut().zip(q_blk.iter()) {
-                let x = v as i32;
-                let mag = (((x.unsigned_abs() + half) as u64 * mult) >> 32) as i32;
-                let qs = if x >= 0 { mag } else { -mag };
-                debug_assert!((-127..=127).contains(&qs));
-                *dst = qs as i8;
-                qs_sum += qs;
-                let r = (x - qs * q_scale) as i64;
-                q_res_sq += (r * r) as u64;
-            }
-            qhat_s[b] = q_scale * qs_sum;
-            bias_s[b] = 128 * qs_sum;
-
-            let q_off = b * QUADS_PER_BLOCK;
-            for g in 0..QUADS_PER_BLOCK {
-                let g_off = g * 4;
-                quads_s[q_off + g] = i32::from_ne_bytes([
-                    blk_i8[g_off] as u8,
-                    blk_i8[g_off + 1] as u8,
-                    blk_i8[g_off + 2] as u8,
-                    blk_i8[g_off + 3] as u8,
-                ]);
-            }
-        }
+        let mut codes = RowQuery::zeroed(self.n_blocks);
+        let sums = q_sums_i16.as_mut_slice();
+        let (q_sq, q_res_sq) = match SimdTier::detect().kind() {
+            // SAFETY (both arms): the tier has the feature.
+            #[cfg(target_arch = "x86_64")]
+            TierKind::Avx512Vnni | TierKind::Avx512 => unsafe {
+                fill_query_avx512(q_padded, sums, &mut codes)
+            },
+            #[cfg(target_arch = "x86_64")]
+            TierKind::Avx2 => unsafe { fill_query_avx2(q_padded, sums, &mut codes) },
+            _ => fill_query(q_padded, sums, &mut codes),
+        };
+        codes.q_l2 = ceilsqrt_u64(q_sq);
+        codes.q_res_l2 = ceilsqrt_u64(q_res_sq);
 
         PreparedQuery {
             q_sums_i16,
-            q_quads,
-            q_scales,
-            qhat_sums,
-            bias_128,
-            q_l2: ceilsqrt_u64(q_sq),
-            q_res_l2: ceilsqrt_u64(q_res_sq),
+            q_l2: codes.q_l2,
+            q_res_l2: codes.q_res_l2,
+            codes,
         }
     }
 
@@ -421,6 +224,59 @@ impl VerifiedIndex {
             .map(|q| self.pad_float_query(q))
             .collect()
     }
+}
+
+/// Fill the block sums of `q_padded` and its `i8` codes; returns the squared norms of the query and
+/// of what the codes leave out.
+#[inline(always)]
+fn fill_query(q_padded: &[i16], sums: &mut [i32], codes: &mut RowQuery) -> (u64, u64) {
+    let (mut q_sq, mut q_res_sq) = (0u64, 0u64);
+    let blocks = q_padded.as_chunks::<BLOCK_SIZE>().0;
+    for (b, (q_blk, sum)) in blocks.iter().zip(sums).enumerate() {
+        let (mut s, mut max_abs, mut sq) = (0i32, 0i32, 0u64);
+        for &v in q_blk {
+            let v = i32::from(v);
+            s += v;
+            sq += u64::from((v * v).unsigned_abs());
+            max_abs = max_abs.max(v.abs());
+        }
+        *sum = s;
+        q_sq += sq;
+
+        let q_scale = ((max_abs + 126) / 127).max(1);
+        let half = (q_scale / 2).unsigned_abs();
+        let mult = BARRETT_M[q_scale as usize];
+
+        let mut blk_i8 = [0i8; BLOCK_SIZE];
+        // A residual is at most 129, so its square fits.
+        let mut res_sq = 0i32;
+        for (dst, &v) in blk_i8.iter_mut().zip(q_blk) {
+            let x = i32::from(v);
+            let mag = ((u64::from(x.unsigned_abs() + half) * mult) >> 32) as i32;
+            let qs = if x >= 0 { mag } else { -mag };
+            debug_assert!((-127..=127).contains(&qs));
+            *dst = qs as i8;
+            let r = x - qs * q_scale;
+            res_sq += r * r;
+        }
+        q_res_sq += u64::from(res_sq.unsigned_abs());
+        codes.set_block(b, &blk_i8, q_scale);
+    }
+    (q_sq, q_res_sq)
+}
+
+/// [`fill_query`] with AVX-512 registers.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
+fn fill_query_avx512(q: &[i16], sums: &mut [i32], codes: &mut RowQuery) -> (u64, u64) {
+    fill_query(q, sums, codes)
+}
+
+/// [`fill_query`] with AVX-2 registers.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn fill_query_avx2(q: &[i16], sums: &mut [i32], codes: &mut RowQuery) -> (u64, u64) {
+    fill_query(q, sums, codes)
 }
 
 #[cfg(test)]
@@ -469,9 +325,7 @@ mod tests {
             })
             .collect();
         let prep = ix.prepare_query(&q);
-        assert!(matches!(prep.q_scales, SmallI32::Heap(_)));
-        assert_eq!(prep.q_i8().len(), dim);
-        assert_eq!(prep.q_scales.as_slice()[0], MAX_Q_SCALE as i32);
+        assert!(matches!(prep.q_sums_i16, SmallI32::Heap(_)));
         let res = ix.search_i16(&q, 3, crate::threads::INLINE).unwrap();
         let exact = ix.exact_brute_force_i16(&q, 3).unwrap();
         assert_eq!(res.indices.len(), exact.len());
@@ -486,7 +340,7 @@ mod tests {
 
     #[test]
     fn centres_and_errors_equal_the_tracked_scores_on_every_tier() {
-        let (dim, n) = (3 * BLOCK_SIZE, 5 * TILE_DOCS + 3);
+        let (dim, n) = (3 * BLOCK_SIZE, 300);
         let docs: Vec<i16> = (0..n * dim)
             .map(|i| ((i * 7919 + i / dim * 131) % 65_535) as i16)
             .collect();
@@ -494,17 +348,11 @@ mod tests {
         let q: Vec<i16> = (0..dim).map(|i| ((i * 9973) % 65_535) as i16).collect();
         let prep = ix.prepare_query(&q);
         for tier in SimdTier::supported() {
-            for base in [0, 2 * TILE_DOCS] {
+            for base in [0, 35] {
                 let mut want = vec![(0i64, 0u64); n - base];
-                ix.score_candidates_into(tier, &prep, None, base, n - base, &mut want);
-                let mut vals = vec![0i64; (n - base).next_multiple_of(TILE_DOCS)];
-                let mut tops = vec![0i64; vals.len() / TILE_DOCS];
-                ix.score_values_into(tier, &prep, base, &mut vals, &mut tops);
-                let largest = vals.chunks(TILE_DOCS).map(|t| *t.iter().max().unwrap());
-                assert!(
-                    !crate::simd::TOPS_FROM_VALUES || largest.eq(tops),
-                    "{tier:?} base={base}"
-                );
+                ix.rows.view().score(tier, &prep.codes, base, &mut want);
+                let mut vals = vec![0i64; n - base];
+                ix.rows.view().values(tier, &prep.codes, base, &mut vals);
                 let mut errs = vec![0u64; n - base];
                 ix.stage1_errs(&prep, base, &mut errs);
                 let got: Vec<_> = vals.into_iter().zip(errs).collect();

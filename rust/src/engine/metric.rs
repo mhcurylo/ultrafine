@@ -149,17 +149,6 @@ fn skip_threshold(c: i64, shift: u32) -> i128 {
     }
 }
 
-/// The largest centre of each tile of `vals`, at most `BOUND_DOCS` of them.
-#[cfg(any(test, feature = "__internals"))]
-pub(crate) fn tile_tops(vals: &[i64]) -> [i64; BOUND_DOCS / TILE_DOCS] {
-    let mut tops = [i64::MIN; BOUND_DOCS / TILE_DOCS];
-    debug_assert!(vals.len() <= BOUND_DOCS);
-    for (top, tile) in tops.iter_mut().zip(vals.chunks(TILE_DOCS)) {
-        *top = tile.iter().fold(i64::MIN, |m, &v| m.max(v));
-    }
-    tops
-}
-
 /// The positions of the set bits of `mask`, ascending.
 #[inline(always)]
 fn set_bits(mut mask: u32) -> impl Iterator<Item = usize> {
@@ -667,6 +656,7 @@ pub mod lean_bridge {
         ScoreMap, TILE_DOCS, skip_threshold,
     };
     use crate::error::Result;
+    use crate::simd::rows::tops_of;
 
     /// Dot (`l2 == false`, key `N d`) or L2 (key `(a d - N U) N`) with `N = norm_q20`,
     /// `U = u_sq`.
@@ -903,7 +893,7 @@ pub mod lean_bridge {
             // The scan reads the error bounds of the tiles that it does not drop.
             let kept = Cell::new(0);
             for (w, vals) in vals.chunks(super::BOUND_DOCS).enumerate() {
-                let (at, tops) = (w * super::BOUND_DOCS, super::tile_tops(vals));
+                let (at, tops) = (w * super::BOUND_DOCS, tops_of(vals));
                 map.push_tiles(
                     &mut acc,
                     at,
@@ -949,6 +939,7 @@ pub fn u_sq_bound(dim: usize) -> u64 {
 mod tests {
     use super::super::certify::{StreamingPartition, certify_topk_scores};
     use super::*;
+    use crate::simd::rows::tops_of;
     use proptest::prelude::*;
 
     struct Lcg(u64);
@@ -1002,7 +993,7 @@ mod tests {
                     let dead = vec![false; to - at];
                     let e_max = scores.iter().map(|s| s.1).max().unwrap() as i64;
                     let dead = masked.then_some(&dead[..]);
-                    let tops = tile_tops(&vals);
+                    let tops = tops_of(&vals);
                     map.push_tiles(
                         &mut acc,
                         at,
@@ -1219,7 +1210,7 @@ mod tests {
         for at in (0..n).step_by(window) {
             let to = (at + window).min(n);
             let (dead, vals) = (&c.dead[at..to], &vals[at..to]);
-            let tops = tile_tops(vals);
+            let tops = tops_of(vals);
             map.push_tiles(
                 &mut tiles,
                 at,
