@@ -93,7 +93,7 @@ fn clean_store_verifies_every_file() {
     let tmp = build_store();
     let rep = VerifiedStore::verify_dir(tmp.path()).unwrap();
     assert!(rep.is_ok(), "{rep:#?}");
-    assert_eq!(rep.format_version, Some(2));
+    assert_eq!(rep.format_version, Some(3));
     assert_eq!(rep.payload_frames_checked, CHECKPOINTED);
     assert_eq!(rep.wal_frames, WAL_TAIL);
     assert!(!rep.wal_torn_tail);

@@ -97,7 +97,7 @@ class CorruptIndexError(UltrafineError, builtins.OSError):
     """Index, store or WAL data on disk is corrupt or incomplete."""
 
 class UnsupportedFormatError(UltrafineError, builtins.OSError):
-    """The store directory has another on-disk format version. Nothing in it was modified.
+    """This build does not read the on-disk format version of the store. Nothing in it was modified.
     Convert a store written before 0.4.0 with ``ultrafine-migrate``, or rebuild it from its source
     data."""
 
@@ -416,7 +416,7 @@ class VerifiedStore:
         Raises:
             FileNotFoundError: `path` holds no store.
             StoreLockedError: another handle has `path` open.
-            UnsupportedFormatError: the store has another on-disk format version.
+            UnsupportedFormatError: this build does not read the on-disk format version of the store.
             CorruptIndexError: a file is damaged or missing.
         """
     @staticmethod
@@ -453,7 +453,7 @@ class VerifiedStore:
         Raises:
             FileNotFoundError: `path` holds no store.
             StoreLockedError: a writer has `path` open.
-            UnsupportedFormatError: the store has another on-disk format version.
+            UnsupportedFormatError: this build does not read the on-disk format version of the store.
             CorruptIndexError: a file is damaged or missing.
             UltrafineValueError: ``at_seq`` is not reachable.
         """
@@ -483,7 +483,7 @@ class VerifiedStore:
             UltrafineValueError: ``dim``, ``metric`` or ``sparse_scale`` is given and differs
                 from the existing store's.
             StoreLockedError: another handle has `path` open.
-            UnsupportedFormatError: the store has another on-disk format version.
+            UnsupportedFormatError: this build does not read the on-disk format version of the store.
             CorruptIndexError: a file is damaged or missing.
         """
     def upsert(
@@ -844,7 +844,7 @@ class VerifiedStore:
         Raises:
             FileNotFoundError: `path` holds no store.
             StoreLockedError: a writer has `path` open.
-            UnsupportedFormatError: the store has another on-disk format version.
+            UnsupportedFormatError: this build does not read the on-disk format version of the store.
         """
     def checkpoint(self) -> None:
         """Write a checkpoint and truncate the WAL.

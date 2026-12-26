@@ -98,7 +98,7 @@ mixed_exception!(
     unsupported_format_error,
     "UnsupportedFormatError",
     "OSError",
-    "The store directory has another on-disk format version; also an `OSError`."
+    "This build does not read the on-disk format version of the store; also an `OSError`."
 );
 
 pub(super) fn raise(

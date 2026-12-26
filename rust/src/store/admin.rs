@@ -125,7 +125,7 @@ impl VerifiedStore {
     ///
     /// # Errors
     /// `StoreClosed`; `StorePoisoned`; `InvalidParameter` for an in-memory store; `Io` when the
-    /// directory cannot be reached; `UnsupportedFormat` for a store of another format version.
+    /// directory cannot be reached; `UnsupportedFormat` for a store of a format version this build does not read.
     /// Damage is reported in the [`VerifyReport`], not as an error.
     pub fn verify(&self) -> Result<VerifyReport> {
         let _writer = self.lock_writer();

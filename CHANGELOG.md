@@ -38,11 +38,11 @@ Old layout against new layout, as in the table:
 ### Changed
 - **Memory for some dimensions:** codes are padded to a multiple of 128 dimensions, not 32. Nothing changes for 128, 256, 384, 512, 768, 1024, 1536 and 3072. Others take more memory and a larger `index.ufv`: per row 160 instead of 88 bytes at 64 dimensions, 304 instead of 268 at 200, 448 instead of 376 at 300.
 - **`cluster_by` gains less**, because searches over scattered rows are faster. Clustered tenants of 4,000 and 65,000 rows are 1.2x to 2.3x faster than unclustered ones. It was 6x to 12x with the old layout.
-- **`index.ufv` is version 5.** Version 4, written by `0.4.0` and `0.4.1`, is still read.
+- **Stores are format version 3, and `index.ufv` is version 5.** Store version 2 and `index.ufv` version 4, written by `0.4.0` and `0.4.1`, are still read. `UnsupportedFormat.supported` is the newest version read.
 
 ### How to upgrade
 - Stores and saved indexes of `0.4.0` and `0.4.1` open without a conversion step. Loading 1M x 768 from an old file takes 0.2 to 0.4 s, once per open, until the file is rewritten.
-- **There is no way back.** The first checkpoint or compaction writes version 5 files into the store. `0.4.1` then refuses it with `CorruptIndexError` ("index.ufv has version 5"); the data is not damaged. Copy the store first if you may need to go back.
+- **There is no way back.** The first checkpoint or compaction makes the store version 3. `0.4.1` then refuses it with `UnsupportedFormatError` and leaves it unchanged. A saved `VerifiedIndex` has no store version: `0.4.1` refuses one saved by this version with `CorruptIndexError` ("index.ufv has version 5"). Copy the store first if you may need to go back.
 - Stores of `0.2.x` and `0.3.x` still need `ultrafine-migrate`.
 
 ## [0.4.1] - 2026-12-24

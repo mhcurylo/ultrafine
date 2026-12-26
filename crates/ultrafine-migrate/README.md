@@ -1,6 +1,6 @@
 # ultrafine-migrate
 
-Converts a store written by `ultrafine-vec` 0.2.x or 0.3.x to the on-disk format of 0.4.0, which does not open older stores.
+Converts a store written by `ultrafine-vec` 0.2.x or 0.3.x to the on-disk format of the `ultrafine-vec` release with the same version number. `ultrafine-vec` 0.4.0 and later do not open those older stores.
 
 Install from PyPI (prebuilt binary wheels for Linux and macOS, `x86_64` and `arm64`):
 

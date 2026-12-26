@@ -291,6 +291,42 @@ fn metadata_with_manual_durability_updates_existing_manifest_only() {
     assert_eq!(r.metadata(), md(&[("a", "2")]));
 }
 
+/// A store of version 2 opens, and keeps its version until a checkpoint writes files that a build
+/// for version 2 cannot read.
+#[test]
+fn a_version_2_store_opens_and_a_checkpoint_makes_it_version_3() {
+    let tmp = TempDir::new().unwrap();
+    let store = open(tmp.path(), Durability::Wal, VerifiedStore::options());
+    store.upsert(vec![rec("a", 1), rec("b", 2)]).unwrap();
+    store.checkpoint().unwrap();
+    store.close().unwrap();
+    drop(store);
+    let path = tmp.path().join("manifest.json");
+    let read =
+        || -> serde_json::Value { serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap() };
+    let mut manifest = read();
+    assert_eq!(manifest["format_version"], json!(3));
+    manifest["format_version"] = json!(2);
+    std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+
+    let ro = VerifiedStore::options().open_readonly(tmp.path()).unwrap();
+    assert_eq!(ro.count(None).unwrap(), 2);
+    drop(ro);
+    let rep = VerifiedStore::verify_dir(tmp.path()).unwrap();
+    assert!(rep.is_ok(), "{rep:#?}");
+    assert_eq!(rep.format_version, Some(2));
+
+    let store = open(tmp.path(), Durability::Wal, VerifiedStore::options());
+    store.upsert(vec![rec("c", 3)]).unwrap();
+    assert_eq!(read()["format_version"], json!(2));
+    store.checkpoint().unwrap();
+    assert_eq!(read()["format_version"], json!(3));
+    store.close().unwrap();
+    drop(store);
+    let store = open(tmp.path(), Durability::Wal, VerifiedStore::options());
+    assert_eq!(store.count(None).unwrap(), 3);
+}
+
 /// A directory of another format version is refused by every way in, and left as it was.
 #[test]
 fn other_format_versions_are_refused_and_left_alone() {
@@ -314,14 +350,14 @@ fn other_format_versions_are_refused_and_left_alone() {
     };
     let mut newer: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    newer["format_version"] = json!(3);
-    for (want, manifest) in [(1, old.to_vec()), (3, serde_json::to_vec(&newer).unwrap())] {
+    newer["format_version"] = json!(4);
+    for (want, manifest) in [(1, old.to_vec()), (4, serde_json::to_vec(&newer).unwrap())] {
         std::fs::write(&path, &manifest).unwrap();
         let before = names();
         let o = || VerifiedStore::options().mmap(false);
         let refused = |what: &str, r: ultrafine_vec::Result<()>| match r {
             Err(UltrafineError::UnsupportedFormat { found, supported }) => {
-                assert_eq!((found, supported), (want, 2), "{what}");
+                assert_eq!((found, supported), (want, 3), "{what}");
             }
             other => panic!("{what}: {other:?}"),
         };

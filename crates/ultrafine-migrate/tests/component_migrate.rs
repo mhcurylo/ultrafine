@@ -408,7 +408,7 @@ fn refusals_leave_nothing_behind() {
 
     // The current format, so also a second run over a migrated store.
     run(&src, &dir("current")).unwrap();
-    check(run(&dir("current"), &dst), "has store format version 2");
+    check(run(&dir("current"), &dst), "has store format version 3");
 
     assert_eq!(
         names(tmp.path()),

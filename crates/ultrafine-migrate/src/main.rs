@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use ultrafine_migrate::{Error, Options, migrate};
 
 const HELP: &str = "\
-Convert an ultrafine-vec 0.2.x or 0.3.x store to the 0.4.0 on-disk format.
+Convert an ultrafine-vec 0.2.x or 0.3.x store to the current on-disk format.
 
 Usage: ultrafine-migrate [OPTIONS] SRC DST
 

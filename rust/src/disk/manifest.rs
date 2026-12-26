@@ -12,8 +12,12 @@ use crate::disk::durable::{rename, sync_dir};
 use crate::error::{Result, UltrafineError};
 use crate::types::Metric;
 
-/// Version of the whole store directory: manifest, segments, WAL and checksums.
-pub const FORMAT_VERSION: u32 = 2;
+/// Version of the whole store directory: manifest, segments, WAL and checksums. Every checkpoint
+/// writes this one.
+pub const FORMAT_VERSION: u32 = 3;
+
+/// The oldest version read. Version 2 differs from 3 only in its `index.ufv` files.
+pub const OLDEST_FORMAT_VERSION: u32 = 2;
 
 static MANIFEST_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -30,7 +34,8 @@ where
 /// is written and required.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
-    /// [`FORMAT_VERSION`].
+    /// [`OLDEST_FORMAT_VERSION`] to [`FORMAT_VERSION`]. A store keeps its older version until the
+    /// next checkpoint or compaction.
     pub format_version: u32,
     /// Collection name.
     pub name: String,
@@ -116,7 +121,8 @@ fn dir_sync_refused(e: &io::Error) -> bool {
 /// Read and validate `manifest.json` from `dir`.
 ///
 /// # Errors
-/// `UnsupportedFormat` for any `format_version` but [`FORMAT_VERSION`]; `CorruptIndex` for
+/// `UnsupportedFormat` for a `format_version` outside [`OLDEST_FORMAT_VERSION`] to
+/// [`FORMAT_VERSION`]; `CorruptIndex` for
 /// invalid JSON, a missing field or fields that disagree; `Io` when it cannot be read.
 pub fn read_manifest(dir: &Path) -> Result<Manifest> {
     #[derive(Deserialize)]
@@ -127,7 +133,7 @@ pub fn read_manifest(dir: &Path) -> Result<Manifest> {
         |e: serde_json::Error| UltrafineError::CorruptIndex(format!("corrupt manifest.json: {e}"));
     let bytes = fs::read(dir.join("manifest.json"))?;
     let Version { format_version } = serde_json::from_slice(&bytes).map_err(corrupt)?;
-    if format_version != FORMAT_VERSION {
+    if !(OLDEST_FORMAT_VERSION..=FORMAT_VERSION).contains(&format_version) {
         return Err(UltrafineError::UnsupportedFormat {
             found: format_version,
             supported: FORMAT_VERSION,

@@ -1,5 +1,5 @@
 //! Converts a store written by `ultrafine-vec` 0.2.x or 0.3.x (format 1) into a new store of
-//! format 2, which 0.4.0 reads.
+//! the current format (`format_version` 3).
 //!
 //! The 0.3.2 release reads the source and the current release writes the destination, each
 //! through its public API. `INT16` codes, norms and sparse weights are copied as integers, so

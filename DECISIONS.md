@@ -1301,27 +1301,28 @@ Concerns D-158.
 **Refs:** `rust/examples/bitsplit_probe.rs` on branch [`bitsplit-probe`](https://github.com/mhcurylo/ultrafine/tree/bitsplit-probe) at `2d55822`; D-151, D-158, D-174, D-178.
 
 ## D-180 IMPLEMENTED: Row layout for the INT8 codes in place of the 16-doc tiles, in memory and in `index.ufv` (2026-12-26)
-Supersedes D-170. Amends D-015, D-077, D-078, D-083, D-098, D-099, D-116, D-142, D-145, D-150, D-151, D-152, D-154, D-162, D-173 and D-179.
+Supersedes D-170. Closes D-142. Amends D-015, D-077, D-078, D-083, D-098, D-099, D-116, D-145, D-150, D-151, D-152, D-154, D-162, D-173 and D-179.
 **Decision:** The codes of a doc are contiguous, in groups of 4 blocks of 32 dimensions; its zero points and steps lie the same way in a second array. One layout on every platform. `index.ufv` version 5 holds the rows as they are in RAM. Tiles and their kernels are gone. 0.5.0 ships it.
 **Why:** D-170's revive condition: 0.5.0 breaks the format, and scattered filters matter more than unfiltered search. Both layouts were built from the same `main` and compared as equals, two builds each, 80 cells per machine (768 and 1536 dims, 100k to 1M docs, one query, batches, one caller per core, tenants). Speed of rows against tiles, geomean / cells ahead by over 3% / cells behind by over 3% / worst cell: c4d 2.33x / 58 / 8 / 0.93x, c4 2.16x / 68 / 3 / 0.88x, c4a 1.79x / 64 / 6 / 0.88x. All answers are exact, and results equal the tiles' in all 68 further cells.
-**Known costs:** Unfiltered short vectors: 200 dims at 100k, `Q=1`, 1T 0.63x and 0.73x (two builds) on c4d, 0.82x on c4; SIFT 1M `Q=1` 0.85x at 1T and 0.90x at 8T on c4a. Unfiltered `Q=8` at 1536 dims on c4 0.88x. Rows are padded to 128 dims, not 32: no change at 128, 256, 384, 512, 768, 1024 and 1536, but +13% RAM at 200, +19% at 300, +82% at 64.
+**Known costs:** Unfiltered short vectors: 200 dims at 100k, `Q=1`, 1T 0.63x and 0.73x (two builds) on c4d, 0.82x on c4; SIFT 1M `Q=1` 0.85x at 1T and 0.90x at 8T on c4a. Unfiltered `Q=8` at 1536 dims on c4 0.88x. Rows are padded to 128 dims, not 32: no change at 128, 256, 384, 512, 768, 1024 and 1536, but +13% RAM at 200, +19% at 300, +82% at 64. The user accepts the extra RAM.
 **Effect on earlier decisions:**
 - **Replaced code:** scratch-tile packing (D-077), gather prefetch (D-078, the last two parts of D-083, D-162), and the tile batch kernels (D-098, D-099, D-154; the `i32` bound of D-154 stays).
 - **Scan hints:** x86 keeps D-151's 2 KB; arm hints 16 KB ahead into L2, which D-152 had killed.
 - **Tile skip (D-169, D-173, D-174):** kept, still 16 docs at a time.
 - **`cluster_by` (D-116):** gains 1.2x to 2.3x for tenants of 4k and 65k docs, against 6x to 12x on tiles.
-- **Reopened, not decided:** 64-dim blocks (D-142 waits for a format break, and this is one); AMX (D-150's reason, a quarter-filled tile row, is gone); the bit split (D-179's gains are against tiles).
+- **64-dim blocks (D-142):** rejected by the user at this format break; blocks stay at 32 dimensions. They save about 5% RAM at 768 dims, but 28% to 58% more docs reach Stage 1.5 in three of four datasets.
+- **Reopened, not decided:** AMX (D-150's reason, a quarter-filled tile row, is gone); the bit split (D-179's gains are against tiles).
 **Not measured:** x86 without AVX-512 VNNI; short vectors against competitors; the rows without the separate path for one query of up to 128 dims on x86.
 **Refs:** `rust/src/simd/rows/`, `rust/src/engine/rows.rs`, `rust/src/engine/ufv.rs`; D-157, D-170, D-181, D-183.
 
-## D-181 IMPLEMENTED: The engine reads `index.ufv` version 4 and writes only version 5 (2026-12-26)
+## D-181 IMPLEMENTED: Stores are format version 3 with `index.ufv` version 5; version 2 with `index.ufv` version 4 is still read (2026-12-26)
 Amends D-131 and D-132, which keep old readers out of the engine.
-**Decision:** Stores and saved indexes of 0.4.0 and 0.4.1 open without `ultrafine-migrate`. The next checkpoint or compaction writes version 5. The manifest's `format_version` stays 2.
-**Why:** Only the order of the codes differs, so the reader is one function (`read_tiles`), and nobody has to convert a store. Loading 1M x 768 from a version 4 file takes 0.21 s on c4d, 0.41 s on c4 and 0.27 s on c4a.
+**Decision:** Stores and saved indexes of 0.4.0 and 0.4.1 open without `ultrafine-migrate`. The next checkpoint or compaction writes `index.ufv` version 5 and sets the manifest's `format_version` to 3; until then the store stays version 2 and 0.4.x can open it.
+**Why:** Only the order of the codes differs, so the reader is one function (`read_tiles`), and nobody has to convert a store. Loading 1M x 768 from a version 4 file takes 0.21 s on c4d, 0.41 s on c4 and 0.27 s on c4a. With its own store version, 0.4.1 refuses a rewritten store as `UnsupportedFormat` and leaves it alone (checked with the released wheel); at version 2 it called the store corrupt.
 **Rejected:** a conversion by `ultrafine-migrate`: a second copy of the store and a manual step for a reordering of bytes. Writing version 4: the conversion on every load and save (D-170).
-**Known costs:** No way back: once version 5 is written, 0.4.1 refuses the store as `CorruptIndex`, not as `UnsupportedFormat`, because the manifest does not change.
+**Known costs:** No way back once a store is version 3. A saved `VerifiedIndex` has no manifest, so 0.4.1 refuses one with `index.ufv` version 5 as `CorruptIndex`.
 **Revive if:** another format change would add a third version to the reader; then drop version 4.
-**Refs:** `read_tiles` in `rust/src/engine/ufv.rs`, `rust/tests/fixtures/index_v0_4_1.ufv`, `rust/tests/component_persistence.rs`; D-084, D-131, D-132, D-180.
+**Refs:** `OLDEST_FORMAT_VERSION` in `rust/src/disk/manifest.rs`, `read_tiles` in `rust/src/engine/ufv.rs`, `rust/tests/fixtures/index_v0_4_1.ufv`, `rust/tests/component_persistence.rs`; D-084, D-131, D-132, D-180.
 
 ## D-182 IMPLEMENTED: The rows of 16 or more `in` values are merged with roaring's multi-way union (2026-12-26)
 **Decision:** One helper merges the row sets of `in`, `nin` and `any` on indexed fields: one by one below 16 sets, `MultiOps::union` from 16 on.
@@ -1332,7 +1333,7 @@ Amends D-131 and D-132, which keep old readers out of the engine.
 **Refs:** `union` in `rust/src/filter/index/eval.rs`; D-120.
 
 ## D-183 ACCEPTED: Review the constants and rules that were tuned on tiles, before 0.5.0-rc.1 (2026-12-26)
-**Decision:** Sweep on c4d, c4 and c4a, idle and with one caller per core: (1) when a scan is split across threads (`SCAN_PAR_MIN_DOCS` 8192, `BATCH_SPLIT_MIN_DOCS` 512, `FINISH_PAR_MIN_DOCS` 4096, the clustered rule for batches); (2) the batch sizes 8 and 64 of the Rig adapter (D-097, D-100); (3) the 16 docs of a skip and `BOUND_DOCS` 128; (4) `GATHER_AHEAD` 8 and `RUN_DOCS` 32; (5) the separate x86 path for one query of up to 128 dims, which goes unless short vectors need it. Decide D-142 before the format ships.
+**Decision:** Sweep on c4d, c4 and c4a, idle and with one caller per core: (1) when a scan is split across threads (`SCAN_PAR_MIN_DOCS` 8192, `BATCH_SPLIT_MIN_DOCS` 512, `FINISH_PAR_MIN_DOCS` 4096, the clustered rule for batches); (2) the batch sizes 8 and 64 of the Rig adapter (D-097, D-100); (3) the 16 docs of a skip and `BOUND_DOCS` 128; (4) `GATHER_AHEAD` 8 and `RUN_DOCS` 32; (5) the separate x86 path for one query of up to 128 dims, which goes unless short vectors need it.
 **Why:** Scoring a scattered doc costs a third to a tenth of what it did, so the balance between work and the cost of a split has moved. At 1M docs with a 1% filter, splitting one query over all cores gains 1.4x on c4d and 1.9x to 2.3x on c4 and c4a, against 2x to 4x on tiles. With one caller per core, not splitting is 1.3x to 1.5x faster.
 **Rejected:** load-aware and time-based limits; they stay closed (D-113, D-115, D-118, D-119, D-122).
 **Refs:** `rust/src/engine/scan.rs`, `rust/src/engine/segments.rs`, `rust/examples/fanout_sweep.rs`, `rust/examples/fanout_load.rs`; D-180.

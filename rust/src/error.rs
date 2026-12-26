@@ -74,14 +74,15 @@ pub enum UltrafineError {
 
     /// A store directory in a format this build does not read.
     #[error(
-        "store format version {found} is not supported (this build reads version {supported}); \
+        "store format version {found} is not supported (this build reads versions {oldest} to {supported}); \
          stores written before 0.4.0 use version 1: convert them with `ultrafine-migrate`, or rebuild \
-         them from their source data"
+         them from their source data",
+        oldest = crate::disk::manifest::OLDEST_FORMAT_VERSION
     )]
     UnsupportedFormat {
         /// The directory's `format_version`.
         found: u32,
-        /// The version this build reads and writes.
+        /// The version this build writes, and the newest it reads.
         supported: u32,
     },
 
