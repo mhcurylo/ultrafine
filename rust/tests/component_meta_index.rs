@@ -1118,3 +1118,59 @@ fn layered_meta_index_survives_concurrent_folds() {
     .collect();
     assert_filters_match(&store, &model, &filters).unwrap();
 }
+
+/// `in`, `nin` and `any` with few and many values, alone and as the second term of an AND, over
+/// overlapping sets (a tag array holds up to three values), missing and repeated values.
+#[test]
+fn set_filters_match_payloads_for_any_number_of_values() {
+    let store = VerifiedStore::in_memory(Some(2), Metric::Cosine).unwrap();
+    for (key, kind) in [
+        ("group", FieldIndexType::Keyword),
+        ("tags", FieldIndexType::Keyword),
+        ("num", FieldIndexType::Integer),
+        ("half", FieldIndexType::Bool),
+    ] {
+        store.create_payload_index(key, kind).unwrap();
+    }
+    let recs: Vec<UpsertRecord> = (0..1200usize)
+        .map(|i| {
+            let g = i * 7 % 60;
+            UpsertRecord::new(vec![1.0, i as f32])
+                .with_id(rid(format!("r{i}")))
+                .with_payload(payload!({
+                    "group": format!("g{g}"),
+                    "tags": [format!("g{g}"), format!("g{}", (g + 1) % 60), format!("g{}", i % 5)],
+                    "num": g,
+                    "half": i % 2 == 0,
+                }))
+        })
+        .collect();
+    let mut model = std::collections::HashMap::new();
+    store.upsert(recs).unwrap();
+    for i in 0..1200 {
+        refresh(&store, &mut model, &format!("r{i}"));
+    }
+    let mut filters = Vec::new();
+    for n in [0usize, 1, 2, 15, 16, 17, 70] {
+        // From 61 on: values that no row has, then repeated ones.
+        let names: Vec<_> = (0..n).map(|v| format!("g{}", v * 11 % 65)).collect();
+        let nums: Vec<_> = (0..n).map(|v| v * 11 % 65).collect();
+        for op in ["in", "nin", "any"] {
+            for f in [
+                json!({"op": op, "key": "group", "values": names}),
+                json!({"op": op, "key": "tags", "values": names}),
+                json!({"op": op, "key": "num", "values": nums}),
+            ] {
+                let and = json!({"op": "and", "filters": [
+                    {"op": "eq", "key": "half", "value": true},
+                    {"op": "lt", "key": "num", "value": 9},
+                    f.clone(),
+                ]});
+                filters.extend([f, and].map(|f| serde_json::from_value(f).unwrap()));
+            }
+        }
+    }
+    assert_filters_match(&store, &model, &filters).unwrap();
+    store.compact().unwrap();
+    assert_filters_match(&store, &model, &filters).unwrap();
+}

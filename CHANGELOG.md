@@ -33,6 +33,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
   Without a filter, 1M rows are within 1%.
 - **Quantizing `f32` and `f64` vectors:** one row of 768 values takes 1.2 instead of 7.5 µs on AMD, 1.9 instead of 10.9 µs on Intel and 1.9 instead of 2.9 µs on arm. The codes are the same.
+- **`in`, `nin` and `any` filters with many values on an indexed field:** from 16 matching values on, the rows of all values are merged in one pass. The time grew with the square of the number of values before. Results are the same.
 
 ## [0.4.1] - 2026-12-24
 

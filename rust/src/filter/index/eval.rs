@@ -1,5 +1,6 @@
 //! Three-valued filter evaluation over field indexes.
 
+use std::borrow::{Borrow, Cow};
 use std::ops::Bound;
 
 use roaring::{MultiOps, RoaringBitmap};
@@ -112,6 +113,17 @@ pub(super) enum OrderedOp<'a> {
     All(&'a [FilterValue]),
 }
 
+/// Every slot of `sets`. Merging sets one by one copies the result so far for each of them, which
+/// is quadratic in their number; [`MultiOps::union`] has a fixed cost per 65,536 slots instead.
+fn union<S: Borrow<RoaringBitmap>>(sets: &[S]) -> RoaringBitmap {
+    const MANY: usize = 16;
+    let sets = sets.iter().map(Borrow::borrow);
+    if sets.len() >= MANY {
+        return sets.union();
+    }
+    sets.fold(RoaringBitmap::new(), |out, s| out | s)
+}
+
 /// The maps of a keyword field: `scalar` for string values, `elem` for the items of arrays of
 /// strings, `arrays` the slots of those arrays.
 #[derive(Clone, Copy)]
@@ -129,17 +141,17 @@ impl<'a> KeywordMaps<'a> {
 
     /// The slots holding any of `keys`, within `cand` if given.
     fn any(&self, keys: &[&str], cand: Option<&RoaringBitmap>) -> RoaringBitmap {
-        let mut out = RoaringBitmap::new();
-        let mut ones = Vec::new();
+        let (mut many, mut ones) = (Vec::new(), Vec::new());
         for hit in keys.iter().flat_map(|s| self.holders(s)) {
             match (hit, cand) {
-                (KeySlots::Many(bm), Some(c)) => out |= c & bm,
-                (KeySlots::Many(bm), None) => out |= bm,
+                (KeySlots::Many(bm), Some(c)) => many.push(Cow::Owned(c & bm)),
+                (KeySlots::Many(bm), None) => many.push(Cow::Borrowed(bm)),
                 (KeySlots::One(s), Some(c)) if !c.contains(s) => {}
                 (KeySlots::One(s), _) => ones.push(s),
                 (KeySlots::Absent, _) => {}
             }
         }
+        let mut out = union(&many);
         ones.sort_unstable();
         out.extend(ones);
         out
@@ -338,7 +350,7 @@ pub(super) fn probe_ordered_map<K: Ord + Copy, M: OrderedKeys<K>>(
     let key = |k: K| map.probe_slots(keyed, cand, Bound::Included(k), Bound::Included(k));
     let keys_in = |values: &[FilterValue]| -> Option<RoaringBitmap> {
         let keys = values.iter().map(key_of).collect::<Option<Vec<_>>>()?;
-        Some(keys.into_iter().map(key).union())
+        Some(union(&keys.into_iter().map(key).collect::<Vec<_>>()))
     };
     let definite = match &op {
         OrderedOp::Ne(_) | OrderedOp::Nin(_) => {
@@ -459,6 +471,10 @@ pub(super) fn evaluate_ordered_map<K: Ord + Copy, M: OrderedKeys<K>>(
     extract: fn(&Value) -> Option<K>,
 ) -> EvalPlan {
     let key_of = |v: &FilterValue| v.as_json().and_then(extract);
+    let union_of = |keys: Vec<K>| {
+        let sets: Vec<_> = keys.iter().map(|&k| map.key_slots(keyed, k)).collect();
+        union(&sets)
+    };
     let unc = fallback.clone();
     match op {
         OrderedOp::Eq(value) => {
@@ -521,12 +537,8 @@ pub(super) fn evaluate_ordered_map<K: Ord + Copy, M: OrderedKeys<K>>(
             let Some(keys) = values.iter().map(key_of).collect::<Option<Vec<_>>>() else {
                 return EvalPlan::uncovered(live);
             };
-            let mut def = RoaringBitmap::new();
-            for k in keys {
-                def |= map.key_slots(keyed, k);
-            }
             EvalPlan {
-                definite: def,
+                definite: union_of(keys),
                 uncertain: unc,
             }
         }
@@ -534,12 +546,8 @@ pub(super) fn evaluate_ordered_map<K: Ord + Copy, M: OrderedKeys<K>>(
             let Some(keys) = values.iter().map(key_of).collect::<Option<Vec<_>>>() else {
                 return EvalPlan::uncovered(live);
             };
-            let mut excluded = RoaringBitmap::new();
-            for k in keys {
-                excluded |= map.key_slots(keyed, k);
-            }
             EvalPlan {
-                definite: (live - fallback) - &excluded,
+                definite: (live - fallback) - union_of(keys),
                 uncertain: unc,
             }
         }
