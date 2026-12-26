@@ -1,50 +1,47 @@
-//! Single-query Pass-1 fan-out sweep: latency of one query run inline against the same query
-//! fanned out over each `--widths` cap (default 2, 4, 8, 16, those below the pool size) and over
-//! the whole pool, per candidate count `m`, for these candidate layouts:
+//! Split sweep: latency of one call (a query or a batch) under several rules for splitting its
+//! scan across threads, on an idle machine, per candidate layout and candidate count `m`:
 //!
-//! - `dense`: an unfiltered index of exactly `m` docs (the first `m` arXiv rows), tile scan.
-//! - `random`: `m` uniformly drawn, sorted ids of a loaded generation (gather, stride ~ n / m).
-//! - `block`: `m` contiguous ids of a loaded generation (gather over a clustered tenant).
-//! - `full`: an unfiltered scan of a whole loaded generation (`m = n`), the cost a masked dense
-//!   scan of that generation cannot go below.
+//! - `dense`: an unfiltered index of exactly `m` docs.
+//! - `random`: `m` uniformly drawn docs of the whole index, as a bitmap.
+//! - `block`: `m` contiguous docs of the whole index, as a bitmap (a clustered tenant).
 //!
-//! The width settings force fan-out (`SCAN_PAR_MIN_DOCS_OVERRIDE` = 0); `count` uses the whole
-//! pool under the engine's rule (`m >= 8192`). The settings run interleaved per query (order shuffled per query, so no setting always follows
-//! the same one) and must return identical ids. `p50` /
-//! `p99` are over `queries x reps` calls per setting; `x` is inline p50 / that setting's p50.
-//! `count/best` is `count` p50 over the lower of the inline and forced whole-pool p50. `boundary` and `exact reads` are per-call means of the
-//! certificate counts (Stage 1.5 / 2 work, serial).
-//! `--ram` loads generations into RAM instead of mmap. `--sets N` draws `N` allowed sets per
-//! filtered cell and uses them round-robin by query (`1`: one set, cache-warm across calls).
+//! Rules: `1T` never splits; `today` is the engine's; `size` puts the limit at the bytes of 8,192
+//! docs of 768 dims; `open` always lets the engine split; a `-nc` suffix drops the rule for batches
+//! over clustered filters; `fin0` finishes every batch in parallel. The rules run interleaved per
+//! call in shuffled order, each after `--gap` microseconds of a busy caller and an idle pool, and
+//! must return the same ids and score bits.
+//!
+//! Output: one line per cell and rule, tab separated: dim, n, layout, m, queries, rule, p50 ms,
+//! p99 ms, calls, p50 of `today` over this p50.
 //!
 //! ```sh
-//! cargo build --release --example fanout_sweep -p ultrafine-vec
-//! bench/.venv/bin/python bench/run_pinned.py --cores 4 -- target/release/examples/fanout_sweep \
-//!     --docs bench/cache/arxiv768_100k_docs.f32 \
-//!     --queries bench/cache/arxiv768_100k_queries.f32 \
-//!     --gen bench/cache/cloud/arxiv768_100k/store/gen_000001 \
-//!     --gen bench/cache/cloud/arxiv768_1m/store/gen_000001
+//! RAYON_NUM_THREADS=4 cargo run --release -p ultrafine-vec --example fanout_sweep -- \
+//!     --docs docs.f32 --queries queries.f32 --dim 768 --n 100000
 //! ```
 
-use std::num::NonZeroUsize;
-use std::path::Path;
-use std::sync::atomic::Ordering;
-use std::time::Instant;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
-use ultrafine_vec::engine::SCAN_PAR_MIN_DOCS_OVERRIDE;
-use ultrafine_vec::{INLINE, Threads, VerifiedIndex};
+use roaring::RoaringBitmap;
+use ultrafine_vec::engine::{
+    BATCH_SPLIT_MIN_DOCS_OVERRIDE, BATCH_SPLIT_MIN_WORK_OVERRIDE, CLUSTERED_RULE_OVERRIDE,
+    FINISH_PAR_MIN_DOCS_OVERRIDE, SCAN_PAR_MIN_DOCS_OVERRIDE,
+};
+use ultrafine_vec::{INLINE, SearchResult, Threads, VerifiedIndex};
 
-const DIM: usize = 768;
 const K: usize = 10;
+/// Candidate sets per filtered cell, used in turn, so that no call finds its docs in cache.
+const SETS: usize = 8;
+/// Untimed calls of each rule before the timed ones.
+const WARM: usize = 4;
 
-fn read_f32(path: &str) -> Vec<f32> {
-    let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{path}: {e}"));
-    bytes
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|c| f32::from_le_bytes(*c))
-        .collect()
+fn read_f32(path: &str, max: usize) -> Vec<f32> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let mut bytes = Vec::new();
+    file.take(max as u64 * 4).read_to_end(&mut bytes).unwrap();
+    let rows = bytes.as_chunks::<4>().0.iter();
+    rows.map(|c| f32::from_le_bytes(*c)).collect()
 }
 
 /// splitmix64
@@ -56,274 +53,209 @@ fn next(state: &mut u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// `m` distinct sorted ids below `n` (Floyd's sampling).
-fn random_ids(n: usize, m: usize, seed: u64) -> Vec<usize> {
+/// `m` distinct ids below `n` (Floyd's sampling).
+fn random_ids(n: usize, m: usize, seed: u64) -> RoaringBitmap {
     let mut s = seed;
-    let mut set = std::collections::BTreeSet::new();
+    let mut set = RoaringBitmap::new();
     for j in n - m..n {
-        let t = (next(&mut s) % (j as u64 + 1)) as usize;
+        let t = (next(&mut s) % (j as u64 + 1)) as u32;
         if !set.insert(t) {
-            set.insert(j);
+            set.insert(j as u32);
         }
     }
-    set.into_iter().collect()
+    set
 }
 
 fn pct(sorted: &[f64], p: f64) -> f64 {
-    let i = ((sorted.len() as f64 - 1.0) * p).round() as usize;
-    sorted[i]
+    sorted[((sorted.len() as f64 - 1.0) * p).round() as usize]
+}
+
+/// Limits of a rule, in the order of [`apply`].
+#[derive(Clone, Copy)]
+struct Rule {
+    name: &'static str,
+    threads: Threads,
+    limits: [usize; 5],
+}
+
+const TODAY: [usize; 5] = [8192, 512, 4096, 4096, 1];
+
+fn apply(limits: [usize; 5]) {
+    let statics: [&AtomicUsize; 5] = [
+        &SCAN_PAR_MIN_DOCS_OVERRIDE,
+        &BATCH_SPLIT_MIN_DOCS_OVERRIDE,
+        &BATCH_SPLIT_MIN_WORK_OVERRIDE,
+        &FINISH_PAR_MIN_DOCS_OVERRIDE,
+        &CLUSTERED_RULE_OVERRIDE,
+    ];
+    for (s, v) in statics.into_iter().zip(limits) {
+        s.store(v, Ordering::Relaxed);
+    }
+}
+
+fn rules(nq: usize, layout: &str, padded: usize) -> Vec<Rule> {
+    let r = |name, threads, limits| Rule {
+        name,
+        threads,
+        limits,
+    };
+    let [scan, docs, work, fin, _] = TODAY;
+    let mut v = vec![r("1T", INLINE, TODAY), r("today", None, TODAY)];
+    if nq == 1 {
+        if padded != 768 {
+            v.push(r("size", None, [scan * 768 / padded, docs, work, fin, 1]));
+        }
+        v.push(r("open", None, [0, docs, work, fin, 1]));
+        return v;
+    }
+    v.push(r("open", None, [scan, 0, 0, fin, 1]));
+    v.push(r("fin0", None, [scan, docs, work, 0, 1]));
+    if layout == "block" {
+        v.push(r("today-nc", None, [scan, docs, work, fin, 0]));
+        v.push(r("open-nc", None, [scan, 0, 0, fin, 0]));
+    }
+    v
 }
 
 struct Cell<'a> {
     layout: &'static str,
-    n: usize,
     index: &'a VerifiedIndex,
-    /// Allowed sets, used round-robin by query (empty: unfiltered).
-    allowed: Vec<Vec<usize>>,
+    /// Candidate sets (empty: unfiltered).
+    allowed: Vec<RoaringBitmap>,
     m: usize,
+    nq: usize,
 }
 
-/// How a setting decides single-query fan-out.
-#[derive(Clone, Copy, PartialEq)]
-enum Gate {
-    /// Threshold 0: every `threads > 1` call fans out.
-    Force,
-    /// The engine's threshold, `m >= 8192`.
-    Count,
+struct Run<'a> {
+    queries: &'a [f32],
+    dim: usize,
+    secs: f64,
+    gap: Duration,
 }
 
-fn set_gate(g: Gate) {
-    let min = match g {
-        Gate::Force => 0,
-        Gate::Count => 8192,
-    };
-    SCAN_PAR_MIN_DOCS_OVERRIDE.store(min, Ordering::Relaxed);
-}
-
-struct Setting {
-    name: String,
-    threads: Threads,
-    gate: Gate,
-}
-
-/// Runs one cell and returns its `count/best` ratio.
-fn run_cell(cell: &Cell<'_>, queries: &[f32], reps: usize, settings: &[Setting]) -> f64 {
-    let nq = queries.len() / DIM;
-    let search = |qi: usize, q: &[f32], t: Threads| {
-        if cell.allowed.is_empty() {
-            cell.index.search_f32(q, K, t).unwrap()
-        } else {
-            let ids = &cell.allowed[qi % cell.allowed.len()];
-            cell.index.search_filtered_f32(q, ids, K, t).unwrap()
-        }
-    };
-    // Warm-up: one pass per setting.
-    for qi in 0..nq.min(20) {
-        for st in settings {
-            set_gate(st.gate);
-            std::hint::black_box(search(qi, &queries[qi * DIM..(qi + 1) * DIM], st.threads));
-        }
-    }
-    let mut lat: Vec<Vec<f64>> = vec![Vec::with_capacity(nq * reps); settings.len()];
-    let mut rng = 0x5EED_u64;
-    let mut order: Vec<usize> = (0..settings.len()).collect();
-    let (mut boundary, mut exact) = (0usize, 0usize);
-    for _ in 0..reps {
-        for qi in 0..nq {
-            let q = &queries[qi * DIM..(qi + 1) * DIM];
-            let mut ids0: Option<Vec<usize>> = None;
-            for i in (1..order.len()).rev() {
-                order.swap(i, (next(&mut rng) % (i as u64 + 1)) as usize);
+impl Run<'_> {
+    fn cell(&self, cell: &Cell<'_>) {
+        let (dim, nq) = (self.dim, cell.nq);
+        let total = self.queries.len() / dim;
+        let rules = rules(nq, cell.layout, cell.index.padded_dim());
+        let search = |i: usize, q: &[f32], threads: Threads| -> Vec<SearchResult> {
+            match cell.allowed.get(i % SETS) {
+                Some(ids) => cell.index.search_batch_bitmap_f32(q, ids, K, threads),
+                None => cell.index.search_batch_f32(q, K, threads),
             }
-            for &si in &order {
-                set_gate(settings[si].gate);
+            .unwrap()
+        };
+        let mut lat: Vec<Vec<f64>> = vec![Vec::new(); rules.len()];
+        let mut order: Vec<usize> = (0..rules.len()).collect();
+        let mut rng = 0x5EED_u64;
+        let mut q = Vec::with_capacity(nq * dim);
+        let started = Instant::now();
+        let mut i = 0;
+        while i < WARM + 20 || started.elapsed().as_secs_f64() < self.secs {
+            q.clear();
+            for j in 0..nq {
+                let at = (i * nq + j) % total;
+                q.extend_from_slice(&self.queries[at * dim..(at + 1) * dim]);
+            }
+            for j in (1..order.len()).rev() {
+                order.swap(j, (next(&mut rng) % (j as u64 + 1)) as usize);
+            }
+            let mut first: Option<Vec<SearchResult>> = None;
+            for &ri in &order {
+                apply(rules[ri].limits);
+                let idle = Instant::now();
+                while idle.elapsed() < self.gap {
+                    std::hint::spin_loop();
+                }
                 let t0 = Instant::now();
-                let r = search(qi, q, settings[si].threads);
-                lat[si].push(t0.elapsed().as_secs_f64() * 1e3);
-                if si == 0 {
-                    boundary += r.cert.boundary_rescore_count;
-                    exact += r.cert.exact_reads_performed;
+                let res = search(i, &q, rules[ri].threads);
+                let ms = t0.elapsed().as_secs_f64() * 1e3;
+                if i >= WARM {
+                    lat[ri].push(ms);
                 }
-                match &ids0 {
-                    None => ids0 = Some(r.indices),
-                    Some(i0) => assert_eq!(i0, &r.indices, "ids differ across settings"),
+                let Some(want) = &first else {
+                    first = Some(res);
+                    continue;
+                };
+                for (a, b) in want.iter().zip(&res) {
+                    assert_eq!(a.indices, b.indices, "ids differ between rules");
+                    assert_eq!(a.raw_scores_i64, b.raw_scores_i64, "scores differ");
                 }
             }
+            i += 1;
+        }
+        for l in &mut lat {
+            l.sort_by(f64::total_cmp);
+        }
+        let today = pct(&lat[1], 0.5);
+        for (r, l) in rules.iter().zip(&lat) {
+            let p50 = pct(l, 0.5);
+            println!(
+                "{dim}\t{}\t{}\t{}\t{nq}\t{}\t{p50:.4}\t{:.4}\t{}\t{:.3}",
+                cell.index.len(),
+                cell.layout,
+                cell.m,
+                r.name,
+                pct(l, 0.99),
+                l.len(),
+                today / p50
+            );
         }
     }
-    for l in &mut lat {
-        l.sort_by(f64::total_cmp);
-    }
-    let base = pct(&lat[0], 0.5);
-    let mut line = format!("| {} | {} | {} |", cell.layout, cell.n, cell.m);
-    for (si, l) in lat.iter().enumerate() {
-        let p50 = pct(l, 0.5);
-        let p99 = pct(l, 0.99);
-        if si == 0 {
-            line += &format!(" {p50:.4} | {p99:.4} |");
-        } else {
-            line += &format!(" {p50:.4} | {p99:.4} | {:.2}x |", base / p50);
-        }
-    }
-    let p50_of = |name: &str| {
-        let i = settings.iter().position(|s| s.name == name).unwrap();
-        pct(&lat[i], 0.5)
-    };
-    let full = settings
-        .iter()
-        .rposition(|s| s.gate == Gate::Force)
-        .unwrap();
-    let best = base.min(pct(&lat[full], 0.5));
-    let ratio = p50_of("count") / best;
-    line += &format!(" {ratio:.2} |");
-    let calls = (nq * reps) as f64;
-    line += &format!(
-        " {:.0} | {:.0} |",
-        boundary as f64 / calls,
-        exact as f64 / calls
-    );
-    println!("{line}");
-    ratio
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let arg = |name: &str| -> Vec<String> {
-        args.windows(2)
-            .filter(|w| w[0] == name)
-            .map(|w| w[1].clone())
-            .collect()
+    let arg = |name: &str| args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone());
+    let list = |name: &str, default: &str| -> Vec<usize> {
+        let v = arg(name).unwrap_or_else(|| default.to_owned());
+        v.split(',').map(|x| x.parse().unwrap()).collect()
     };
-    let docs_path = arg("--docs").pop().expect("--docs PATH");
-    let queries_path = arg("--queries").pop().expect("--queries PATH");
-    let gens = arg("--gen");
-    let use_mmap = !args.iter().any(|a| a == "--ram");
-    let sets: usize = arg("--sets").pop().map_or(1, |s| s.parse().unwrap());
-    let reps: usize = arg("--reps").pop().map_or(5, |s| s.parse().unwrap());
-    let dense_m: Vec<usize> = arg("--dense-m")
-        .pop()
-        .map_or(vec![512, 1024, 2048, 4096, 8192, 16384, 32768], |s| {
-            s.split(',').map(|x| x.parse().unwrap()).collect()
-        });
-    let filt_m: Vec<usize> = arg("--filt-m")
-        .pop()
-        .map_or(vec![256, 512, 1024, 2048, 4096, 8192, 16384, 32768], |s| {
-            s.split(',').map(|x| x.parse().unwrap()).collect()
-        });
-
-    let pool = rayon::current_num_threads();
-    // 1T, then each `--widths` cap below the pool size, then the whole pool.
-    let widths: Vec<usize> = arg("--widths").pop().map_or(vec![2, 4, 8, 16], |s| {
-        s.split(',').map(|x| x.parse().unwrap()).collect()
-    });
-    assert!(pool > 1, "needs a rayon pool of at least 2 threads");
-    let force = |name: String, threads: Threads| Setting {
-        name,
-        threads,
-        gate: Gate::Force,
-    };
-    let mut settings = vec![force("1T".into(), INLINE)];
-    for w in widths.into_iter().filter(|&w| w > 1 && w < pool) {
-        settings.push(force(format!("{w}T"), NonZeroUsize::new(w)));
-    }
-    settings.push(force(format!("{pool}T"), None));
-    settings.push(Setting {
-        name: "count".into(),
-        threads: None,
-        gate: Gate::Count,
-    });
-
-    let queries = read_f32(&queries_path);
-    let docs = read_f32(&docs_path);
-    println!(
-        "### fan-out sweep: k={K}, d={DIM}, rayon pool {pool}, {} queries x {reps} reps per setting\n",
-        queries.len() / DIM
+    let dim = list("--dim", "768")[0];
+    let n = list("--n", "100000")[0];
+    let ms = list(
+        "--m",
+        "256,512,1024,2048,3072,4096,6144,8192,12288,16384,32768,49152,65536",
     );
-    let mut header = String::from("| layout | n | m | 1T p50 ms | 1T p99 ms |");
-    let mut rule = String::from("|---|---:|---:|---:|---:|");
-    for st in &settings[1..] {
-        let name = &st.name;
-        header += &format!(" {name} p50 | {name} p99 | {name} x |");
-        rule += "---:|---:|---:|";
-    }
-    header += " count/best | boundary | exact reads |";
-    rule += "---:|---:|---:|";
-    let mut worst = (0.0f64, String::new());
-    let mut note = |r: f64, what: String| {
-        if r > worst.0 {
-            worst = (r, what);
+    let nqs = list("--nq", "1,8,64");
+    let batch_max = list("--batch-max-m", "8192")[0];
+    let queries = read_f32(&arg("--queries").expect("--queries PATH"), 1000 * dim);
+    let docs = read_f32(&arg("--docs").expect("--docs PATH"), n * dim);
+    assert_eq!(docs.len(), n * dim, "the file holds fewer than --n rows");
+    let run = Run {
+        queries: &queries,
+        dim,
+        secs: arg("--secs").map_or(0.5, |s| s.parse().unwrap()),
+        gap: Duration::from_micros(list("--gap", "200")[0] as u64),
+    };
+    let threads = rayon::current_num_threads();
+    assert!(threads > 1, "needs a rayon pool of at least 2 threads");
+    eprintln!("k={K} threads={threads} gap={:?}", run.gap);
+    let cells = |layout, index: &VerifiedIndex, m, allowed: Vec<RoaringBitmap>| {
+        for &nq in nqs.iter().filter(|&&nq| nq == 1 || m <= batch_max) {
+            run.cell(&Cell {
+                layout,
+                index,
+                allowed: allowed.clone(),
+                m,
+                nq,
+            });
         }
     };
-    println!("{header}\n{rule}");
-
-    for &m in &dense_m {
-        if m * DIM > docs.len() {
-            continue;
-        }
-        let ix = VerifiedIndex::from_f32_in_memory(DIM, &docs[..m * DIM]).unwrap();
-        let cell = Cell {
-            layout: "dense",
-            n: m,
-            index: &ix,
-            allowed: Vec::new(),
-            m,
-        };
-        note(
-            run_cell(&cell, &queries, reps, &settings),
-            format!("dense m={m}"),
-        );
+    for &m in ms.iter().filter(|&&m| m <= n) {
+        let index = VerifiedIndex::from_f32_in_memory(dim, &docs[..m * dim]).unwrap();
+        cells("dense", &index, m, Vec::new());
     }
+    let index = VerifiedIndex::from_f32_in_memory(dim, &docs).unwrap();
     drop(docs);
-
-    for g in &gens {
-        let ix = VerifiedIndex::load(Path::new(g), use_mmap).unwrap();
-        let n = ix.len();
-        let full = Cell {
-            layout: "full",
-            n,
-            index: &ix,
-            allowed: Vec::new(),
-            m: n,
+    for &m in ms.iter().filter(|&&m| m < n) {
+        let seed = |i: usize| 2026 + m as u64 + 1000 * i as u64;
+        let sets = (0..SETS).map(|i| random_ids(n, m, seed(i))).collect();
+        cells("random", &index, m, sets);
+        let block = |i: usize| {
+            let start = (next(&mut seed(i)) as usize % (n - m + 1)) as u32;
+            (start..start + m as u32).collect()
         };
-        note(
-            run_cell(&full, &queries, reps, &settings),
-            format!("full n={n}"),
-        );
-        for &m in &filt_m {
-            if m > n {
-                continue;
-            }
-            let rnd = Cell {
-                layout: "random",
-                n,
-                index: &ix,
-                allowed: (0..sets)
-                    .map(|i| random_ids(n, m, 2026 + m as u64 + 1000 * i as u64))
-                    .collect(),
-                m,
-            };
-            note(
-                run_cell(&rnd, &queries, reps, &settings),
-                format!("random n={n} m={m}"),
-            );
-            let blk = Cell {
-                layout: "block",
-                n,
-                index: &ix,
-                allowed: (0..sets)
-                    .map(|i| {
-                        let start =
-                            (next(&mut (m as u64 * 7919 + i as u64)) as usize) % (n - m + 1);
-                        (start..start + m).collect()
-                    })
-                    .collect(),
-                m,
-            };
-            note(
-                run_cell(&blk, &queries, reps, &settings),
-                format!("block n={n} m={m}"),
-            );
-        }
+        cells("block", &index, m, (0..SETS).map(block).collect());
     }
-    println!("\nworst count/best: {:.2} ({})", worst.0, worst.1);
 }

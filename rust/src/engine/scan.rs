@@ -108,23 +108,53 @@ fn window_dead_mask<'a>(
 /// Pass 1 runs inline below this many candidates.
 pub(crate) const SCAN_PAR_MIN_DOCS: usize = 8192;
 
-/// Single-query Pass-1 fan-out threshold for `__internals` builds (benches sweep it); release
-/// builds read the constant [`SCAN_PAR_MIN_DOCS`].
-#[cfg(feature = "__internals")]
-pub static SCAN_PAR_MIN_DOCS_OVERRIDE: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(SCAN_PAR_MIN_DOCS);
+/// Minimum candidate count for `m`-split parallelism in batched scans.
+pub(super) const BATCH_SPLIT_MIN_DOCS: usize = 512;
 
-#[cfg(feature = "__internals")]
-#[inline]
-fn scan_par_min_docs() -> usize {
-    SCAN_PAR_MIN_DOCS_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed)
+/// Minimum `candidates * queries` for splitting a batched scan of fewer than
+/// [`SCAN_PAR_MIN_DOCS`] candidates.
+pub(super) const BATCH_SPLIT_MIN_WORK: usize = 4096;
+
+/// A split limit: release builds read the constant, `__internals` builds a static of the same
+/// default, which benches sweep.
+macro_rules! split_limit {
+    ($get:ident, $over:ident, $default:expr) => {
+        #[cfg(feature = "__internals")]
+        #[allow(missing_docs)]
+        pub static $over: std::sync::atomic::AtomicUsize =
+            std::sync::atomic::AtomicUsize::new($default);
+
+        #[inline(always)]
+        pub(super) fn $get() -> usize {
+            #[cfg(feature = "__internals")]
+            return $over.load(std::sync::atomic::Ordering::Relaxed);
+            #[cfg(not(feature = "__internals"))]
+            $default
+        }
+    };
 }
-
-#[cfg(not(feature = "__internals"))]
-#[inline(always)]
-const fn scan_par_min_docs() -> usize {
+split_limit!(
+    scan_par_min_docs,
+    SCAN_PAR_MIN_DOCS_OVERRIDE,
     SCAN_PAR_MIN_DOCS
-}
+);
+split_limit!(
+    batch_split_min_docs,
+    BATCH_SPLIT_MIN_DOCS_OVERRIDE,
+    BATCH_SPLIT_MIN_DOCS
+);
+split_limit!(
+    batch_split_min_work,
+    BATCH_SPLIT_MIN_WORK_OVERRIDE,
+    BATCH_SPLIT_MIN_WORK
+);
+split_limit!(
+    finish_par_min_docs,
+    FINISH_PAR_MIN_DOCS_OVERRIDE,
+    FINISH_PAR_MIN_DOCS
+);
+// 1: a batch over a clustered filter fans out over its queries; 0: it follows the general rule.
+split_limit!(clustered_rule, CLUSTERED_RULE_OVERRIDE, 1);
 
 /// `__internals` switch (benches set it): a single query with an id-list mask never fans out.
 /// Batches and unfiltered single queries keep the release rule.
@@ -149,9 +179,6 @@ fn single_chunk_size<M>(segs: &[Seg<'_, M>], threads: Threads, scan_len: usize) 
     scan_chunk_size(threads, scan_len)
 }
 
-/// Minimum candidate count for `m`-split parallelism in batched scans.
-pub(super) const BATCH_SPLIT_MIN_DOCS: usize = 512;
-
 /// Pass-1 chunk size over `m` candidates, or `None` to scan inline. With the whole pool the
 /// chunks are fine-grained (~4 per thread) for work stealing across asymmetric cores; with a
 /// cap `k` below the pool size there are exactly `k` contiguous chunks, so at most `k` threads
@@ -170,13 +197,13 @@ fn scan_chunk_size(threads: Threads, m: usize) -> Option<usize> {
 }
 
 /// Pass-1 chunk size for batched scans: matches [`scan_chunk_size`] above `SCAN_PAR_MIN_DOCS`,
-/// and splits medium batches (`m >= BATCH_SPLIT_MIN_DOCS`, `m * nq >= FINISH_PAR_MIN_DOCS`) evenly
+/// and splits medium batches (`m >= BATCH_SPLIT_MIN_DOCS`, `m * nq >= BATCH_SPLIT_MIN_WORK`) evenly
 /// across `n` threads so each thread reads its slice once and scores all queries together.
 fn scan_chunk_size_batch(threads: Threads, m: usize, nq: usize) -> Option<usize> {
-    if m >= SCAN_PAR_MIN_DOCS {
+    if m >= scan_par_min_docs() {
         return scan_chunk_size(threads, m);
     }
-    if m >= BATCH_SPLIT_MIN_DOCS && m * nq >= FINISH_PAR_MIN_DOCS {
+    if m >= batch_split_min_docs() && m * nq >= batch_split_min_work() {
         let n = fan_out(threads)?;
         return Some(m.div_ceil(n).next_multiple_of(TILE_DOCS));
     }

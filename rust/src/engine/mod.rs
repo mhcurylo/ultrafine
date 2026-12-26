@@ -42,7 +42,10 @@ pub(crate) use mmr::mmr_select;
 pub(crate) use rows::BULK_PAR_MIN_DOCS;
 use rows::QuantRows;
 #[cfg(feature = "__internals")]
-pub use scan::{SCAN_FILTERED_INLINE, SCAN_PAR_MIN_DOCS_OVERRIDE};
+pub use scan::{
+    BATCH_SPLIT_MIN_DOCS_OVERRIDE, BATCH_SPLIT_MIN_WORK_OVERRIDE, CLUSTERED_RULE_OVERRIDE,
+    FINISH_PAR_MIN_DOCS_OVERRIDE, SCAN_FILTERED_INLINE, SCAN_PAR_MIN_DOCS_OVERRIDE,
+};
 pub(crate) use scan::{SCAN_PAR_MIN_DOCS, ScanMask};
 #[cfg(feature = "__internals")]
 pub use segments::search_segments_f32;

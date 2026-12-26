@@ -1412,3 +1412,17 @@ Amends D-180 and closes item 5 of D-183.
 **Not measured:** the clean kernel in separate builds on c4 at the 2 KB hint, and in L2 on c4 in the engine.
 **Revive if:** one-query scans of indexes that fit in L2 matter, or a CPU gains 1.05x in separate builds.
 **Refs:** local commits `446f202` (switches) and `75cdec8` (clean kernel), not pushed; D-180, D-183.
+
+## D-193 KILLED: No new limits for splitting a scan across threads on the row layout (2026-12-27)
+Closes item 1 of D-183.
+**Decision:** `SCAN_PAR_MIN_DOCS` 8192, `BATCH_SPLIT_MIN_DOCS` 512, `FINISH_PAR_MIN_DOCS` 4096 and the clustered rule for batches stay, on all platforms.
+**Why:** The batch limits are right as they are; the finer splits are faster on average on an idle machine and slower with one caller per core. The rule was set before the run: faster on average on every machine, no idle p50 more than 10% slower, no p99 more than 10% worse up to 95% load. 128, 768 and 1536 dims, 4 callers on 4 cores.
+- Idle sweeps on c4a, c4d and c4, batches of 8: always splitting averages 0.98x, 0.99x and 1.00x of today (cells 0.41x to 1.46x), always finishing in parallel 0.96x, 1.01x and 1.00x (0.51x to 1.17x), no clustered rule 0.79x, 0.90x and 0.82x (0.53x to 1.30x). Batches of 64: 0.99x to 1.01x on average.
+- One query splits at 6 MiB of codes instead of 8,192 docs: 1.4x to 1.9x idle at 1536 dims (c4d). With unfiltered traffic at 30% load the p50 of 4,096 scattered docs goes from 1 ms to 1.8 s. Same as D-113.
+- Each thread takes 2 queries of a batch of 8: 1.2x to 1.5x idle; with scattered filters p99 7x to 13x worse at 80% filtered load, capacity 0.86x at 768 dims and 0.98x to 0.99x at the others (c4d).
+- Each thread takes 8 or more queries and reads all candidates, from 8,192 docs. Scattered, c4d: capacity 0.86x at 768 dims, 0.95x at 1536, 1.00x at 128. Contiguous, up to 2 MiB per query: capacity on c4d 1.04x to 1.17x at 128 and 768 dims and 0.98x at 1536, but on c4 at 1536 dims 0.80x, with a filtered p99 3.9x worse at 80% load and idle cells down to 0.86x.
+- Below 8,192 docs, shares of a batch are not rounded up to 8 queries: 1.1x to 1.5x idle for 33 to 65 queries (c4); with 33 queries capacity 0.90x (128 dims) and 0.95x (768), and p99 3.2x and 1.4x worse at 80% mixed load.
+**What limits it:** Probably the total CPU time: a finer split costs more of it (shares below 8 queries lose the 8-query kernel, whole-query shares read the candidates once per thread). It pays only while cores are idle. Counters were not read.
+**Not measured:** load on c4a (idle only); a second c4 host; 8 threads under load; L2 and Dot; several segments. The timings were taken on `79c2a1b`. Later code scans a contiguous filter like an unfiltered range and gathers scattered docs with fewer instructions, so the contiguous cells are the least certain.
+**Revive if:** a split no longer adds CPU time, or searches know how many cores are free without the costs found in D-115 and D-119.
+**Refs:** `rust/examples/fanout_sweep.rs`, `rust/examples/fanout_load.rs`, `bench/cloud/run_fanout.sh`; local commit `90d8cba` (prototype), not pushed; D-113, D-122, D-183.

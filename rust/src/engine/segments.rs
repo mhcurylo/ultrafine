@@ -1,10 +1,12 @@
 //! Segmented and single-index search drivers over a map spec and tie order.
 
 use super::certify::{BySlot, SearchCertificate, StreamingPartition, TieOrder};
-use super::finish::FINISH_PAR_MIN_DOCS;
 use super::metric::{Identity, MapBounds, MapSpec};
 use super::query::PreparedQuery;
-use super::scan::{BATCH_SPLIT_MIN_DOCS, SCAN_PAR_MIN_DOCS, ScanMask, Seg};
+use super::scan::{
+    SCAN_PAR_MIN_DOCS, ScanMask, Seg, batch_split_min_docs, batch_split_min_work, clustered_rule,
+    finish_par_min_docs,
+};
 use super::{PassTimings, SearchResult, VerifiedIndex};
 #[cfg(feature = "__internals")]
 use crate::error::{Result, UltrafineError};
@@ -126,11 +128,11 @@ pub(crate) fn search_segments_batch<S: MapSpec, T: TieOrder>(
     // workers, otherwise falling through to `scan_chunk_size_batch` (`m`-split).
     let scan_len: usize = parts.iter().map(|p| p.mask.scan_len(p.index.n_docs)).sum();
     if scan_len < SCAN_PAR_MIN_DOCS
-        && m * queries.len() >= FINISH_PAR_MIN_DOCS
+        && m * queries.len() >= batch_split_min_work()
         && let Some(n) = fan_out(threads)
     {
         let clustered_filter = match parts {
-            [p] => match p.mask {
+            [p] if clustered_rule() != 0 => match p.mask {
                 ScanMask::Slots(ids) => {
                     ids.len() >= 16
                         && ids[0] < ids[ids.len() / 2]
@@ -161,7 +163,7 @@ pub(crate) fn search_segments_batch<S: MapSpec, T: TieOrder>(
         }
         let use_query_fanout = chunk < queries.len()
             && (clustered_filter
-                || m < BATCH_SPLIT_MIN_DOCS
+                || m < batch_split_min_docs()
                 || queries.len().div_ceil(chunk) * 2 > n);
         if use_query_fanout {
             let parts_out: Vec<Vec<SearchResult>> = queries
@@ -217,7 +219,7 @@ pub(crate) fn search_segments_batch<S: MapSpec, T: TieOrder>(
     };
     // Finishing a query over a handful of candidates takes microseconds: below
     // `FINISH_PAR_MIN_DOCS` a rayon fan-out costs more than it saves (0.6-0.7x at m = 107, 5T).
-    let workers = (m >= FINISH_PAR_MIN_DOCS)
+    let workers = (m >= finish_par_min_docs())
         .then(|| fan_out(threads))
         .flatten();
     if let Some(n) = workers {
@@ -293,6 +295,36 @@ pub fn search_segments_f32(
 }
 
 impl VerifiedIndex {
+    /// Cosine search of `Q` row-major `f32` queries over the docs of `ids`, the way a store runs a
+    /// filtered search once its filter is evaluated.
+    ///
+    /// # Errors
+    /// As [`Self::search_batch_f32`]; `OutOfBoundsId` for an id `>= len()`.
+    #[cfg(feature = "__internals")]
+    pub fn search_batch_bitmap_f32(
+        &self,
+        queries: &[f32],
+        ids: &roaring::RoaringBitmap,
+        k: usize,
+        threads: Threads,
+    ) -> Result<Vec<SearchResult>> {
+        if let Some(id) = ids.max().map(|id| id as usize)
+            && id >= self.n_docs
+        {
+            let n_docs = self.n_docs;
+            return Err(UltrafineError::OutOfBoundsId { id, n_docs });
+        }
+        let padded = self.pad_float_batch(queries)?;
+        let mask = ScanMask::Bitmap {
+            bitmap: ids,
+            base: 0,
+            count: ids.len() as usize,
+        };
+        let q_slices: Vec<&[i16]> = padded.chunks_exact(self.padded_dim).collect();
+        let n_q = vec![0u64; q_slices.len()];
+        Ok(self.search_batch_mapped(&q_slices, &n_q, mask, k, threads, &Identity, &BySlot))
+    }
+
     /// Pre-padded search under a [`MapSpec`] (`n_q`: the query's Q20.20 norm); `mask` must be
     /// pre-validated.
     #[allow(clippy::too_many_arguments)]

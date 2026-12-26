@@ -1,26 +1,28 @@
-//! Open-loop single filtered queries from concurrent direct callers under two single-query
-//! fan-out gates (`--min-docs BASE,ALT`, default `8192,0`: the engine's rule against always
-//! fanning out; see `set_gate` for `inline` and `+rig`), with and without unfiltered traffic.
+//! Open-loop filtered requests from concurrent direct callers under two or more fan-out gates
+//! (`--min-docs BASE,ALT[,ALT...]`, default `8192,0`: the engine's rule against always fanning out;
+//! see `set_gate` for the forms), with and without unfiltered traffic.
 //!
 //! Filtered requests (one allowed set of `m` ids per request, `--sets` sets round-robin, layout
-//! `random` or `block`) are served by `--callers` threads (default: the rayon pool size), each
-//! calling `search_filtered_f32(.., None)`. In the `both` mix, unfiltered requests are served as
-//! the Rig adapter drains them: one thread takes every waiting request, up to 8, as one
-//! `search_batch_f32(.., None)` wave. Requests are due at fixed intervals; each latency is
-//! counted from its due time, so a late sender or server pays for every delayed request.
+//! `random` or `block`, as a bitmap) are served by `--callers` threads (default: the rayon pool
+//! size), each calling `search_batch_bitmap_f32(.., None)` with `--nq` queries (default 1). In the
+//! `both` mix, unfiltered requests are served as the Rig adapter drains them: one thread takes
+//! every waiting request, up to 8, as one `search_batch_f32(.., None)` wave. Requests are due at
+//! fixed intervals; each latency is counted from its due time, so a late sender or server pays for
+//! every delayed request. A gate that repeats `BASE` (`8192:512:4096:1`) shows the noise.
 //!
 //! Load is a fraction of capacity, measured once per cell under `BASE`: filtered capacity is
 //! `--callers` threads back to back, unfiltered capacity is waves of 8 back to back. `filtered`
-//! offers `L x` filtered capacity; `both` offers `L / 2 x` each. Both thresholds run every point
+//! offers `L x` filtered capacity; `both` offers `L / 2 x` each. All gates run every point
 //! on the same offered rates, in alternating order. The summary lists `ALT / BASE` p99 (filtered
 //! and unfiltered) at every load, worst first. `gate cap` is the filtered capacity measured under
 //! the row's own gate.
 //!
+//! The index holds the first `--n` rows of `--docs`, or is the generation directory `--gen` of a
+//! store.
+//!
 //! ```sh
-//! cargo build --release --example fanout_load -p ultrafine-vec
-//! bench/.venv/bin/python bench/run_pinned.py --cores 8 -- target/release/examples/fanout_load \
-//!     --queries bench/cache/cloud/arxiv768_100k/queries.f32 \
-//!     --gen bench/cache/cloud/arxiv768_100k/store/gen_000001
+//! RAYON_NUM_THREADS=8 cargo run --release -p ultrafine-vec --example fanout_load -- \
+//!     --docs docs.f32 --queries queries.f32 --dim 768 --n 100000
 //! ```
 
 use std::collections::VecDeque;
@@ -29,23 +31,25 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use ultrafine_vec::engine::{SCAN_FILTERED_INLINE, SCAN_PAR_MIN_DOCS_OVERRIDE};
+use roaring::RoaringBitmap;
+use ultrafine_vec::engine::{
+    BATCH_SPLIT_MIN_DOCS_OVERRIDE, BATCH_SPLIT_MIN_WORK_OVERRIDE, CLUSTERED_RULE_OVERRIDE,
+    SCAN_FILTERED_INLINE, SCAN_PAR_MIN_DOCS_OVERRIDE,
+};
 use ultrafine_vec::{INLINE, VerifiedIndex};
 
-const DIM: usize = 768;
 const K: usize = 10;
 const WAVE: usize = 8;
 /// Sender wake-up period: requests due by each wake-up are sent together.
 const SEND_TICK: Duration = Duration::from_micros(50);
 
-fn read_f32(path: &str) -> Vec<f32> {
-    let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{path}: {e}"));
-    bytes
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|c| f32::from_le_bytes(*c))
-        .collect()
+fn read_f32(path: &str, max: usize) -> Vec<f32> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let mut bytes = Vec::new();
+    file.take(max as u64 * 4).read_to_end(&mut bytes).unwrap();
+    let rows = bytes.as_chunks::<4>().0.iter();
+    rows.map(|c| f32::from_le_bytes(*c)).collect()
 }
 
 /// splitmix64
@@ -57,17 +61,17 @@ fn next(state: &mut u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// `m` distinct sorted ids below `n` (Floyd's sampling).
-fn random_ids(n: usize, m: usize, seed: u64) -> Vec<usize> {
+/// `m` distinct ids below `n` (Floyd's sampling).
+fn random_ids(n: usize, m: usize, seed: u64) -> RoaringBitmap {
     let mut s = seed;
-    let mut set = std::collections::BTreeSet::new();
+    let mut set = RoaringBitmap::new();
     for j in n - m..n {
-        let t = (next(&mut s) % (j as u64 + 1)) as usize;
+        let t = (next(&mut s) % (j as u64 + 1)) as u32;
         if !set.insert(t) {
-            set.insert(j);
+            set.insert(j as u32);
         }
     }
-    set.into_iter().collect()
+    set
 }
 
 fn pct(sorted: &[f64], p: f64) -> f64 {
@@ -77,7 +81,8 @@ fn pct(sorted: &[f64], p: f64) -> f64 {
     sorted[((sorted.len() as f64 - 1.0) * p).round() as usize]
 }
 
-/// Applies a `--min-docs` gate: `N` (the release rule at threshold `N`) or `inline` (a single
+/// Applies a `--min-docs` gate: `N` (the release rule at threshold `N`), `N:DOCS:WORK:CLUSTERED`
+/// (also the batch limits and the clustered rule, `0` or `1`) or `inline` (a single
 /// filtered query never fans out; batches and unfiltered Q = 1 keep the release rule). A `+rig`
 /// suffix applies the Rig adapter's rule on top: a filtered request that starts while an
 /// unfiltered wave runs scans inline (`threads = INLINE`) beside the pool.
@@ -88,13 +93,23 @@ fn set_gate(gate: &str) {
     };
     RIG.store(rig, Ordering::Relaxed);
     let inline = rule == "inline";
-    let m = if inline {
-        8192
-    } else {
-        rule.parse()
-            .expect("--min-docs N or inline, optionally +rig")
-    };
-    SCAN_PAR_MIN_DOCS_OVERRIDE.store(m, Ordering::Relaxed);
+    let mut limits = [8192, 512, 4096, 1];
+    if !inline {
+        for (l, v) in limits.iter_mut().zip(rule.split(':')) {
+            *l = v
+                .parse()
+                .expect("--min-docs N[:DOCS:WORK:CLUSTERED] or inline, optionally +rig");
+        }
+    }
+    let statics = [
+        &SCAN_PAR_MIN_DOCS_OVERRIDE,
+        &BATCH_SPLIT_MIN_DOCS_OVERRIDE,
+        &BATCH_SPLIT_MIN_WORK_OVERRIDE,
+        &CLUSTERED_RULE_OVERRIDE,
+    ];
+    for (l, v) in statics.into_iter().zip(limits) {
+        l.store(v, Ordering::Relaxed);
+    }
     SCAN_FILTERED_INLINE.store(inline, Ordering::Relaxed);
 }
 
@@ -180,7 +195,10 @@ struct Point {
 struct Ctx<'a> {
     ix: &'a VerifiedIndex,
     queries: &'a [f32],
-    sets: &'a [Vec<usize>],
+    dim: usize,
+    /// Queries per filtered request.
+    nq: usize,
+    sets: &'a [RoaringBitmap],
     callers: usize,
 }
 
@@ -191,17 +209,17 @@ impl Ctx<'_> {
         let threads = (RIG.load(Ordering::Relaxed) && WAVE_RUNNING.load(Ordering::Acquire))
             .then_some(INLINE)
             .flatten();
-        std::hint::black_box(
-            self.ix
-                .search_filtered_f32(self.query(i), ids, K, threads)
-                .unwrap(),
-        );
+        let mut qs = Vec::with_capacity(self.nq * self.dim);
+        for j in 0..self.nq {
+            qs.extend_from_slice(self.query(i * self.nq + j));
+        }
+        let res = self.ix.search_batch_bitmap_f32(&qs, ids, K, threads);
+        std::hint::black_box(res.unwrap());
     }
 
     fn query(&self, i: usize) -> &[f32] {
-        let nq = self.queries.len() / DIM;
-        let qi = i % nq;
-        &self.queries[qi * DIM..(qi + 1) * DIM]
+        let qi = i % (self.queries.len() / self.dim);
+        &self.queries[qi * self.dim..(qi + 1) * self.dim]
     }
 
     /// Filtered QPS of `callers` threads back to back for `secs`.
@@ -233,7 +251,7 @@ impl Ctx<'_> {
         let t0 = Instant::now();
         let mut n = 0;
         while t0.elapsed().as_secs_f64() < secs {
-            let mut qs = Vec::with_capacity(WAVE * DIM);
+            let mut qs = Vec::with_capacity(WAVE * self.dim);
             for j in 0..WAVE {
                 qs.extend_from_slice(self.query(n + j));
             }
@@ -272,7 +290,7 @@ impl Ctx<'_> {
                 let uq = &uq;
                 s.spawn(move || {
                     let mut lat = Vec::new();
-                    let mut qs = Vec::with_capacity(WAVE * DIM);
+                    let mut qs = Vec::with_capacity(WAVE * self.dim);
                     loop {
                         let got = uq.take(WAVE);
                         if got.is_empty() {
@@ -342,8 +360,21 @@ fn main() {
             .map(str::to_owned)
             .collect()
     };
-    let queries = read_f32(&arg("--queries").pop().expect("--queries PATH"));
-    let gens = arg("--gen");
+    let num = |name: &str, default: usize| -> usize {
+        arg(name).pop().map_or(default, |s| s.parse().unwrap())
+    };
+    let (dim, n, nq) = (num("--dim", 768), num("--n", 100_000), num("--nq", 1));
+    let path = |name: &str| arg(name).pop().unwrap_or_else(|| panic!("{name} PATH"));
+    let queries = read_f32(&path("--queries"), 1000 * dim);
+    let ix = match arg("--gen").pop() {
+        Some(dir) => VerifiedIndex::load(Path::new(&dir), true).unwrap(),
+        None => {
+            let docs = read_f32(&path("--docs"), n * dim);
+            assert_eq!(docs.len(), n * dim, "the file holds fewer than --n rows");
+            VerifiedIndex::from_f32_in_memory(dim, &docs).unwrap()
+        }
+    };
+    let n = ix.len();
     let n_sets: usize = arg("--sets").pop().map_or(8, |s| s.parse().unwrap());
     let secs: f64 = arg("--seconds").pop().map_or(4.0, |s| s.parse().unwrap());
     let pool = rayon::current_num_threads();
@@ -369,7 +400,7 @@ fn main() {
     let g_n = min_docs.len();
 
     println!(
-        "### fan-out under load: k={K}, d={DIM}, rayon pool {pool}, {callers} callers, \
+        "### fan-out under load: k={K}, d={dim}, nq={nq}, rayon pool {pool}, {callers} callers, \
          {n_sets} sets, {secs} s per point; latency ms from due time\n"
     );
     println!(
@@ -378,84 +409,81 @@ fn main() {
     println!("|---:|---|---:|---|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
     let mut verdicts = Vec::new();
     let mut flip = false;
-    for g in &gens {
-        let ix = VerifiedIndex::load(Path::new(g), true).unwrap();
-        let n = ix.len();
-        for (layout, m) in &cells {
-            let m = *m;
-            let sets: Vec<Vec<usize>> = (0..n_sets)
-                .map(|i| match layout.as_str() {
-                    "random" => random_ids(n, m, 2026 + m as u64 + 1000 * i as u64),
-                    "block" => {
-                        let start =
-                            (next(&mut (m as u64 * 7919 + i as u64)) as usize) % (n - m + 1);
-                        (start..start + m).collect()
-                    }
-                    other => panic!("layout {other}"),
-                })
-                .collect();
-            let ctx = Ctx {
-                ix: &ix,
-                queries: &queries,
-                sets: &sets,
-                callers,
-            };
-            let mut gate_cap = vec![0.0; g_n];
-            // BASE last, so its gate is set when the unfiltered capacity is measured.
-            for ri in (0..g_n).rev() {
-                set_gate(&min_docs[ri]);
-                ctx.filtered_capacity(0.5);
-                gate_cap[ri] = ctx.filtered_capacity(2.0);
-            }
-            let f_cap = gate_cap[0];
-            let u_cap = if mixes.iter().any(|x| x == "both") {
-                ctx.unfiltered_capacity(2.0)
-            } else {
-                0.0
-            };
-            for mix in &mixes {
-                for &load in &loads {
-                    let (f_rate, u_rate) = match mix.as_str() {
-                        "filtered" => (load * f_cap, 0.0),
-                        "both" => (load * f_cap / 2.0, load * u_cap / 2.0),
-                        other => panic!("mix {other}"),
-                    };
-                    flip = !flip;
-                    let order: Vec<usize> = if flip {
-                        (0..g_n).collect()
-                    } else {
-                        (0..g_n).rev().collect()
-                    };
-                    let mut p99 = vec![(0.0, 0.0); g_n];
-                    for ri in order {
-                        let name = &min_docs[ri];
-                        set_gate(name);
-                        let p = ctx.open_loop(f_rate, u_rate, secs);
-                        let (fp99, up99) = (pct(&p.f_lat, 0.99), pct(&p.u_lat, 0.99));
-                        p99[ri] = (fp99, up99);
-                        println!(
-                            "| {n} | {layout} | {m} | {mix} | {load:.2} | {f_cap:.0} | {u_cap:.0} | {name} | {:.0} | {:.3} | {fp99:.3} | {:.3} | {:.0} | {:.3} | {up99:.3} | {:.3} | {:.0} |",
-                            p.f_qps,
-                            pct(&p.f_lat, 0.5),
-                            pct(&p.f_lat, 0.999),
-                            p.u_qps,
-                            pct(&p.u_lat, 0.5),
-                            p.lag_p99,
-                            gate_cap[ri],
-                        );
-                    }
-                    let base = p99[0];
-                    for (ri, alt) in p99.iter().enumerate().skip(1) {
-                        let rf = alt.0 / base.0;
-                        let ru = if u_rate > 0.0 { alt.1 / base.1 } else { 0.0 };
-                        verdicts.push((
-                            rf.max(ru),
-                            format!(
-                                "{} n={n} {layout} m={m} {mix} L={load}: f {rf:.2}, u {ru:.2}",
-                                min_docs[ri]
-                            ),
-                        ));
-                    }
+    for (layout, m) in &cells {
+        let m = *m;
+        let sets: Vec<RoaringBitmap> = (0..n_sets)
+            .map(|i| match layout.as_str() {
+                "random" => random_ids(n, m, 2026 + m as u64 + 1000 * i as u64),
+                "block" => {
+                    let start = (next(&mut (m as u64 * 7919 + i as u64)) as usize) % (n - m + 1);
+                    (start as u32..(start + m) as u32).collect()
+                }
+                other => panic!("layout {other}"),
+            })
+            .collect();
+        let ctx = Ctx {
+            ix: &ix,
+            queries: &queries,
+            dim,
+            nq,
+            sets: &sets,
+            callers,
+        };
+        let mut gate_cap = vec![0.0; g_n];
+        // BASE last, so its gate is set when the unfiltered capacity is measured.
+        for ri in (0..g_n).rev() {
+            set_gate(&min_docs[ri]);
+            ctx.filtered_capacity(0.5);
+            gate_cap[ri] = ctx.filtered_capacity(2.0);
+        }
+        let f_cap = gate_cap[0];
+        let u_cap = if mixes.iter().any(|x| x == "both") {
+            ctx.unfiltered_capacity(2.0)
+        } else {
+            0.0
+        };
+        for mix in &mixes {
+            for &load in &loads {
+                let (f_rate, u_rate) = match mix.as_str() {
+                    "filtered" => (load * f_cap, 0.0),
+                    "both" => (load * f_cap / 2.0, load * u_cap / 2.0),
+                    other => panic!("mix {other}"),
+                };
+                flip = !flip;
+                let order: Vec<usize> = if flip {
+                    (0..g_n).collect()
+                } else {
+                    (0..g_n).rev().collect()
+                };
+                let mut p99 = vec![(0.0, 0.0); g_n];
+                for ri in order {
+                    let name = &min_docs[ri];
+                    set_gate(name);
+                    let p = ctx.open_loop(f_rate, u_rate, secs);
+                    let (fp99, up99) = (pct(&p.f_lat, 0.99), pct(&p.u_lat, 0.99));
+                    p99[ri] = (fp99, up99);
+                    println!(
+                        "| {n} | {layout} | {m} | {mix} | {load:.2} | {f_cap:.0} | {u_cap:.0} | {name} | {:.0} | {:.3} | {fp99:.3} | {:.3} | {:.0} | {:.3} | {up99:.3} | {:.3} | {:.0} |",
+                        p.f_qps,
+                        pct(&p.f_lat, 0.5),
+                        pct(&p.f_lat, 0.999),
+                        p.u_qps,
+                        pct(&p.u_lat, 0.5),
+                        p.lag_p99,
+                        gate_cap[ri],
+                    );
+                }
+                let base = p99[0];
+                for (ri, alt) in p99.iter().enumerate().skip(1) {
+                    let rf = alt.0 / base.0;
+                    let ru = if u_rate > 0.0 { alt.1 / base.1 } else { 0.0 };
+                    verdicts.push((
+                        rf.max(ru),
+                        format!(
+                            "{} n={n} {layout} m={m} {mix} L={load}: f {rf:.2}, u {ru:.2}",
+                            min_docs[ri]
+                        ),
+                    ));
                 }
             }
         }

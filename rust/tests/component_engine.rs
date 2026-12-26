@@ -825,6 +825,59 @@ fn f64_entry_points_equal_f32() {
 /// Sparse scratch-tile packing, direct `run >= 4` tile streaks, and medium/large batch chunking
 /// stay bit-identical to single-query `search_filtered_f32` across ragged sizes, unsorted IDs,
 /// and thread budgets.
+/// The split limits decide which thread scans what, never a hit or a score.
+#[test]
+fn batches_are_identical_under_every_split_limit() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use ultrafine_vec::engine::{
+        BATCH_SPLIT_MIN_DOCS_OVERRIDE, BATCH_SPLIT_MIN_WORK_OVERRIDE, CLUSTERED_RULE_OVERRIDE,
+        FINISH_PAR_MIN_DOCS_OVERRIDE, SCAN_PAR_MIN_DOCS_OVERRIDE,
+    };
+
+    let (dim, n) = (48, 12_000);
+    let idx = VerifiedIndex::from_f32_in_memory(dim, &gen_unit_f32(n, dim, 77)).unwrap();
+    let queries = gen_unit_f32(33, dim, 78);
+    let limits: [(&AtomicUsize, [usize; 2]); 5] = [
+        (&SCAN_PAR_MIN_DOCS_OVERRIDE, [0, usize::MAX]),
+        (&BATCH_SPLIT_MIN_DOCS_OVERRIDE, [0, usize::MAX]),
+        (&BATCH_SPLIT_MIN_WORK_OVERRIDE, [0, usize::MAX]),
+        (&FINISH_PAR_MIN_DOCS_OVERRIDE, [0, usize::MAX]),
+        (&CLUSTERED_RULE_OVERRIDE, [0, 1]),
+    ];
+    for ids in [
+        (100..700u32).collect::<Vec<_>>(),
+        (0..n as u32).step_by(17).collect(),
+        (0..n as u32).step_by(5).collect(),
+        (0..n as u32).collect(),
+    ] {
+        let allowed: Vec<usize> = ids.iter().map(|&i| i as usize).collect();
+        let bitmap: roaring::RoaringBitmap = ids.iter().copied().collect();
+        for nq in [1, 2, 9, 33] {
+            let qs = &queries[..nq * dim];
+            let want = idx
+                .search_batch_filtered_f32(qs, &allowed, 10, INLINE)
+                .unwrap();
+            for combination in 0..1 << limits.len() {
+                for (i, (limit, values)) in limits.iter().enumerate() {
+                    limit.store(values[(combination >> i) & 1], Ordering::Relaxed);
+                }
+                let got = idx.search_batch_bitmap_f32(qs, &bitmap, 10, None).unwrap();
+                assert_eq!(got.len(), nq);
+                for (g, w) in got.iter().zip(&want) {
+                    let at = (ids.len(), nq, combination);
+                    assert_eq!(g.indices, w.indices, "{at:?}");
+                    assert_eq!(g.raw_scores_i64, w.raw_scores_i64, "{at:?}");
+                }
+            }
+        }
+    }
+    let outside = roaring::RoaringBitmap::from_iter([n as u32]);
+    assert!(matches!(
+        idx.search_batch_bitmap_f32(&queries[..dim], &outside, 10, None),
+        Err(UltrafineError::OutOfBoundsId { id, n_docs }) if id == n && n_docs == n
+    ));
+}
+
 #[test]
 fn search_batch_filtered_sparse_scratch_and_dense_streak_parity() {
     use std::num::NonZeroUsize;
