@@ -431,8 +431,8 @@ impl VerifiedIndex {
     /// [`VerifiedStore`](crate::VerifiedStore) records checksums of both files.
     ///
     /// # Errors
-    /// `CorruptIndex` when `index.ufv` fails its CRC32, was written by another format version, or
-    /// holds values no index has, and when a file has the wrong length; `Io`.
+    /// `CorruptIndex` when `index.ufv` fails its CRC32, has a version that this build does not
+    /// read, or holds values no index has, and when a file has the wrong length; `Io`.
     pub fn load(dir: &Path, use_mmap: bool) -> Result<Self> {
         Self::load_checked(dir, use_mmap, UfvCheck::Trailer)
     }

@@ -119,7 +119,7 @@ fn exact_id(name: &str) -> Option<RecordId> {
 /// under [`ID_KEY`]. The key map holds one line `{"id": ..., "name": ...}` for every renamed
 /// record; it is not written if there is none.
 ///
-/// Payloads are JSON objects in format 2: null becomes `{}`, and any other payload `p` that is not
+/// Payloads are JSON objects since 0.4.0: null becomes `{}`, and any other payload `p` that is not
 /// an object becomes `{"value": p}` ([`VALUE_KEY`]).
 ///
 /// The store and the key map are written to hidden siblings of their final paths. The store is
@@ -185,7 +185,9 @@ fn open_source(src: &Path) -> Result<v1::VerifiedStore> {
         && version != 1
     {
         return refused(format!(
-            "'{}' has store format version {version}; this tool reads version 1 (0.2.x, 0.3.x)",
+            "'{}' has store format version {version}; this tool converts version 1 (0.2.x, 0.3.x). \
+             A store written by 0.4.0 or later needs no conversion: open it with the same or a \
+             newer release",
             src.display()
         ));
     }

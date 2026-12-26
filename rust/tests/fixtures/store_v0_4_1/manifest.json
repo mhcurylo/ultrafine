@@ -1,0 +1,1 @@
+{"format_version":2,"name":"v041","gen_id":4,"main_gen":2,"chunks":[3,4],"wal_file":"wal_000004.bin","last_seq":1079,"dim":8,"metric":"cosine","metadata":{"by":"0.4.1"},"cluster_key":null,"sparse_scale":64,"unique_doc_ids":true}

@@ -41,9 +41,11 @@ Old layout against new layout, as in the table:
 - **Stores are format version 3, and `index.ufv` is version 5.** Store version 2 and `index.ufv` version 4, written by `0.4.0` and `0.4.1`, are still read. `UnsupportedFormat.supported` is the newest version read.
 
 ### How to upgrade
-- Stores and saved indexes of `0.4.0` and `0.4.1` open without a conversion step. Loading 1M x 768 from an old file takes 0.2 to 0.4 s, once per open, until the file is rewritten.
-- **There is no way back.** The first checkpoint or compaction makes the store version 3. `0.4.1` then refuses it with `UnsupportedFormatError` and leaves it unchanged. A saved `VerifiedIndex` has no store version: `0.4.1` refuses one saved by this version with `CorruptIndexError` ("index.ufv has version 5"). Copy the store first if you may need to go back.
-- Stores of `0.2.x` and `0.3.x` still need `ultrafine-migrate`.
+- Stores and saved indexes of `0.4.0` and `0.4.1` open without a conversion step. Loading 1M x 768 from an old file takes 0.2 to 0.4 s at every open. A checkpoint can leave the large file as it is; `compact()` rewrites all of them.
+- **There is no way back.** The first checkpoint or compaction makes the store version 3. `0.4.1` then refuses it with `UnsupportedFormatError` and leaves it unchanged. Checkpoints also run on their own, by default once the log holds 4,096 operations or 16 MiB, and `create_payload_index` and `drop_payload_index` each run one.
+- **Keep a copy if you may need to go back.** Copy the directory of the closed store, or call `backup()` before the first checkpoint: it copies the files as they are. `snapshot()` and `save()` to another directory write version 3.
+- A saved `VerifiedIndex` has no store version: `0.4.1` refuses one saved by this version with `CorruptIndexError` ("index.ufv has version 5").
+- Stores of `0.2.x` and `0.3.x` still need `ultrafine-migrate`, which writes version 3. It refuses stores of `0.4.0` and later: they need no conversion.
 
 ## [0.4.1] - 2026-12-24
 

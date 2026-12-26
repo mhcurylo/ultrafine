@@ -76,7 +76,7 @@ pub enum UltrafineError {
     #[error(
         "store format version {found} is not supported (this build reads versions {oldest} to {supported}); \
          stores written before 0.4.0 use version 1: convert them with `ultrafine-migrate`, or rebuild \
-         them from their source data",
+         them from their source data; a higher version needs a newer release",
         oldest = crate::disk::manifest::OLDEST_FORMAT_VERSION
     )]
     UnsupportedFormat {

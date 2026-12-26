@@ -10,8 +10,8 @@ use serde_json::json;
 use tempfile::TempDir;
 use ultrafine_vec::Durability;
 use ultrafine_vec::{
-    FieldIndexType, FilterExpr, FsyncPolicy, Metric, SearchOptions, StoreOptions, UltrafineError,
-    UpsertRecord, VerifiedStore, payload,
+    ExactRecord, FieldIndexType, FilterExpr, FsyncPolicy, Metric, SearchOptions, StoreOptions,
+    UltrafineError, UpsertRecord, VerifiedStore, payload,
 };
 
 const DIM: usize = 8;
@@ -291,40 +291,116 @@ fn metadata_with_manual_durability_updates_existing_manifest_only() {
     assert_eq!(r.metadata(), md(&[("a", "2")]));
 }
 
-/// A store of version 2 opens, and keeps its version until a checkpoint writes files that a build
-/// for version 2 cannot read.
+/// A copy of `fixtures/store_v0_4_1`, written by 0.4.1: Main, two delta chunks and a WAL tail, with
+/// deletions, payload patches, expiries, sparse parts, a payload index and metadata.
+fn store_v0_4_1(dir: &Path) {
+    fn copy(src: &Path, dst: &Path) {
+        std::fs::create_dir_all(dst).unwrap();
+        for e in std::fs::read_dir(src).unwrap().map(Result::unwrap) {
+            let to = dst.join(e.file_name());
+            if e.path().is_dir() {
+                copy(&e.path(), &to);
+            } else {
+                std::fs::copy(e.path(), &to).unwrap();
+            }
+        }
+    }
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/store_v0_4_1");
+    copy(&src, dir);
+}
+
+/// The manifest's `format_version`, and the version of each `index.ufv`, Main first.
+fn versions(dir: &Path) -> (u32, Vec<u32>) {
+    let m = ultrafine_vec::disk::manifest::read_manifest(dir).unwrap();
+    let main = std::iter::once(format!("gen_{:06}", m.main_gen));
+    let files = main.chain(m.chunks.iter().map(|c| format!("delta_{c:06}")));
+    let version = |d: String| {
+        let bytes = std::fs::read(dir.join(d).join("index.ufv")).unwrap();
+        u32::from_le_bytes(bytes[8..12].try_into().unwrap())
+    };
+    (m.format_version, files.map(version).collect())
+}
+
+/// Every hit of `s` equals that of an in-memory store of the same exact vectors.
+fn assert_searches_right(s: &VerifiedStore) {
+    let page = s.list_page(None, usize::MAX, None, true).unwrap();
+    let rows = page.records.into_iter().zip(page.vectors.unwrap());
+    let fresh = VerifiedStore::in_memory(Some(DIM), Metric::Cosine).unwrap();
+    let rows = rows.map(|(r, v)| ExactRecord::new(r.id, v).with_payload(r.payload));
+    fresh.upsert_exact(rows.collect()).unwrap();
+    let opts = SearchOptions::default().with_k(20);
+    let filtered = opts.clone().with_filter(FilterExpr::eq("g", 1));
+    for seed in 0..20 {
+        for o in [&opts, &filtered] {
+            let [got, want] = [s, &fresh].map(|s| s.search(&vec_for(seed), o).unwrap().hits);
+            let key = |h: &ultrafine_vec::StoreSearchHit| (h.id, h.score.to_bits());
+            assert_eq!(got.len(), 20);
+            assert!(got.iter().map(key).eq(want.iter().map(key)), "query {seed}");
+        }
+    }
+}
+
+/// A store of 0.4.1 is read as 0.4.1 read it. It stays version 2, with files that 0.4.1 reads,
+/// until a checkpoint writes an `index.ufv` that 0.4.1 cannot read.
 #[test]
-fn a_version_2_store_opens_and_a_checkpoint_makes_it_version_3() {
+fn a_store_of_0_4_1_opens_and_a_checkpoint_makes_it_version_3() {
+    // `state_hash(now_ms=0)` of 0.4.1.
+    const HASH: &str = "e1fd7db87be6fc75a86fe30fea2ad7b41d87a866f91a0bdc84eb9fa6106175e7";
+    let hash = |s: &VerifiedStore| -> String {
+        let h = s.state_hash(Some(0)).unwrap();
+        h.iter().map(|b| format!("{b:02x}")).collect()
+    };
+    let load = |dir: &Path| VerifiedStore::options().load(dir).unwrap();
+    let check = |dir: &Path, want: &str| {
+        let rep = VerifiedStore::verify_dir(dir).unwrap();
+        assert!(rep.is_ok(), "{rep:#?}");
+        for mmap in [false, true] {
+            let o = VerifiedStore::options().mmap(mmap);
+            let s = o.open_readonly(dir).unwrap();
+            assert_eq!(hash(&s), want);
+            assert_searches_right(&s);
+        }
+        versions(dir)
+    };
     let tmp = TempDir::new().unwrap();
-    let store = open(tmp.path(), Durability::Wal, VerifiedStore::options());
-    store.upsert(vec![rec("a", 1), rec("b", 2)]).unwrap();
-    store.checkpoint().unwrap();
-    store.close().unwrap();
-    drop(store);
-    let path = tmp.path().join("manifest.json");
-    let read =
-        || -> serde_json::Value { serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap() };
-    let mut manifest = read();
-    assert_eq!(manifest["format_version"], json!(3));
-    manifest["format_version"] = json!(2);
-    std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let dir = tmp.path().join("s");
+    store_v0_4_1(&dir);
+    assert_eq!(check(&dir, HASH), (2, vec![4, 4, 4]));
 
-    let ro = VerifiedStore::options().open_readonly(tmp.path()).unwrap();
-    assert_eq!(ro.count(None).unwrap(), 2);
-    drop(ro);
-    let rep = VerifiedStore::verify_dir(tmp.path()).unwrap();
-    assert!(rep.is_ok(), "{rep:#?}");
-    assert_eq!(rep.format_version, Some(2));
+    // Writes that only log or only change the manifest.
+    let s = load(&dir);
+    assert_eq!((s.last_seq(), s.metadata()), (1084, md(&[("by", "0.4.1")])));
+    s.set_metadata(md(&[("by", "0.5.0")])).unwrap();
+    s.upsert(vec![rec("a", 1)]).unwrap();
+    let copy = tmp.path().join("backup");
+    s.backup(&copy).unwrap();
+    let want = hash(&s);
+    drop(s);
+    assert_eq!(check(&dir, &want), (2, vec![4, 4, 4]));
+    assert_eq!(check(&copy, &want), (2, vec![4, 4, 4]));
 
-    let store = open(tmp.path(), Durability::Wal, VerifiedStore::options());
-    store.upsert(vec![rec("c", 3)]).unwrap();
-    assert_eq!(read()["format_version"], json!(2));
-    store.checkpoint().unwrap();
-    assert_eq!(read()["format_version"], json!(3));
-    store.close().unwrap();
-    drop(store);
-    let store = open(tmp.path(), Durability::Wal, VerifiedStore::options());
-    assert_eq!(store.count(None).unwrap(), 3);
+    // A delta chunk on top of files of version 4.
+    let s = load(&dir);
+    s.checkpoint().unwrap();
+    drop(s);
+    let (version, files) = check(&dir, &want);
+    assert_eq!((version, files[0], files.last()), (3, 4, Some(&5)));
+
+    // A fold reads files of both versions and writes one of the current version.
+    let s = load(&dir);
+    s.upsert((0..1100).map(|i| rec(&format!("f{i}"), i)).collect())
+        .unwrap();
+    s.checkpoint().unwrap();
+    let want = hash(&s);
+    drop(s);
+    assert_eq!(check(&dir, &want), (3, vec![5]));
+
+    // A compaction without a checkpoint before it.
+    let s = load(&copy);
+    let want = hash(&s);
+    s.compact().unwrap();
+    drop(s);
+    assert_eq!(check(&copy, &want), (3, vec![5]));
 }
 
 /// A directory of another format version is refused by every way in, and left as it was.
