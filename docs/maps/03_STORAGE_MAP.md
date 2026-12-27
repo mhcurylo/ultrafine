@@ -1,0 +1,95 @@
+# Storage map
+
+Paths are relative to `rust/src/` unless they start with `rust/`, `python/`, `crates/` or `lean/`. Line numbers are those of the sources at `0dbf988`.
+
+## A store directory
+
+```
+store/
+  .lock               advisory lock, one writer or many readers    disk/wal/lock.rs:10
+  manifest.json       names every live file below                  disk/manifest.rs:36
+  wal_<gen>.bin       calls since the last checkpoint               disk/manifest.rs:91
+  gen_<n>/            Main: a full generation                      disk/manifest.rs:76
+  delta_<n>/          one chunk per incremental checkpoint         disk/manifest.rs:71
+  .fold_gen_<n>/      a fold being written, never live             store/chunks.rs:297
+```
+
+`gen_<n>/` and `delta_<n>/` are segments with the same five files and a checksum table. A chunk holds the rows appended since the checkpoint before it, plus changes to older slots (`store/chunks.rs:1`).
+
+## RAM and disk side by side
+
+| Data | In RAM | On disk | Read at open | Rebuilt, not stored |
+|---|---|---|---|---|
+| INT8 codes and error bounds | `Vectors`, parts of at most 65,536 rows after Main, `store/vectors.rs:96`, `store/vectors.rs:26`; row columns `engine/rows.rs:39` | `index.ufv`, magic `UFV3`, format 5 `engine/ufv.rs:26`, `engine/ufv.rs:28` | Every block CRC checked `store/persist.rs:62`, then mapped or copied | |
+| Exact INT16 rows | `ExactStore`, mapped or owned `engine/exact.rs:139` | `exact_i16.bin` | Only its length checked `engine/ufv.rs:408` | |
+| Record ids, doc ids, norms, tombstones, expiry | `StoreInner` columns `store/inner.rs:45`, `store/inner.rs:52`, `store/inner.rs:55` | `segment.bin`, magic `UFG1` `disk/segment.rs:37` | Read whole | |
+| Id to slot | Main hash and Delta shards `store/ids.rs:293` | none | | Lazily, by the first use `store/open.rs:260` |
+| Payloads | Spans into the maps, plus a Delta of changed slots `payload.rs:114`; or all in memory `payload.rs:188` | `payloads.bin`, magic `UFP1` `payload.rs:1` | Spans only | |
+| Payload indexes | Roaring keyword sets `filter/index/keyword.rs:99`; ordered keys, `BTreeMap` in the Delta `filter/index/ordered.rs:61`, sorted array in Main `filter/index/ordered.rs:174` | Field names and kinds, in `segment.bin` `disk/segment.rs:50` | | From payloads `store/open.rs:153` |
+| TTL | `ExpiryLayers` `ttl.rs:243` | Expiry times, in `segment.bin` `disk/segment.rs:58` | | Order by time |
+| Sparse vectors | `SparseLayers`, postings and rows `sparse/layers.rs:26` | `sparse.bin`, magic `UFS1` `sparse/index.rs:18`, only if there are terms `store/persist.rs:29` | Read whole | |
+| Calls since the checkpoint | Applied to the Delta | `wal_<gen>.bin`, magic `UFW1` `disk/wal/frame.rs:16` | Scanned and replayed `store/open.rs:143` | |
+| Block CRCs of the files above | none | `checksums.bin`, magic `UFC1`, 64 KiB blocks `disk/checksum.rs:59`, `disk/checksum.rs:61` | Read per segment `store/persist.rs:57` | |
+| Name, metric, scale, metadata, generation, chunks, last seq | `StoreInner` | `manifest.json` `disk/manifest.rs:36` | Read first | |
+
+Version 5 of `index.ufv` stores each document's codes together, in groups of four 32-dimension blocks (`simd/rows/mod.rs:1`). Tiles of 16 documents are the unit of scanning (`simd/mod.rs:19`) and the layout of format 4, which is still read but not written (`engine/ufv.rs:31`).
+
+Mapped files are never changed in place: a new version is a new file, put in place by a rename (`engine/exact.rs:157`).
+
+## Commit protocol
+
+```
+claim: remove leftovers, own the names   disk/manifest.rs:203
+  -> write segment files and checksums.bin, sync each, sync the directory   store/persist.rs:24
+  -> write an empty wal_<gen>.bin                                            store/inner.rs:545
+  -> write manifest temp file, sync it, sync the store directory             disk/manifest.rs:213
+  -> COMMIT: rename onto manifest.json, sync the directory                   disk/manifest.rs:240
+  -> swap the version in memory, then delete files the manifest no longer names
+```
+
+If the process fails before the commit, the staged files are removed on drop (`disk/manifest.rs:248`). After a power cut the next writable open removes them (`disk/manifest.rs:276`).
+
+## Power cut: what the next open finds
+
+| Cut during | On disk | Next writable open | Acknowledged data lost |
+|---|---|---|---|
+| WAL append, before the sync | A prefix of the call, or a mix of old and new sectors | The first bad frame ends the log; a call without its call-end frame is dropped `disk/wal/replay.rs:98`, `disk/wal/replay.rs:173`; the tail is cut `disk/wal/replay.rs:218` | None with `EveryOp`, which syncs before the call is visible `store/version.rs:255`, or with `GroupCommit`, which returns after the sync `store/version.rs:300`. With `Batched` and `None`, calls since the last sync `disk/config.rs:16` |
+| Checkpoint, before the rename | Old manifest, generation and WAL; new files unnamed | Old state and WAL replay; new files removed `store/open.rs:148` | None beyond the row above |
+| Checkpoint, after the rename | New manifest, chunk or generation, empty WAL; old files may remain | New state; old files removed `store/open.rs:148` | None |
+| Fold, while it is written | `.fold_gen_<n>`, partial `store/chunks.rs:341` | Old Main, chunks and WAL; the fold is removed `disk/manifest.rs:293` | None: a fold does not touch the WAL `store/chunks.rs:425` |
+| Fold, renamed but not committed | `gen_<n>` that no manifest names `store/chunks.rs:403` | Same; the directory is removed | None |
+| Compaction, before the rename | A new generation that no manifest names `store/inner.rs:908` | Old state with its tombstones, then WAL replay | None beyond the first row |
+| Compaction, after the rename | The compacted generation and an empty WAL | The compacted state, with new slots and the same records | None |
+| `backup` | A directory without `manifest.json` `store/lifecycle.rs:365` | Not openable as a store | None in the source |
+| Any point, `Durability::Manual` | The last committed state | That state | Everything since the last `checkpoint` or `save` `store/inner.rs:747` |
+
+Compaction writes files only for a WAL or mmap store; other stores swap it in RAM (`store/inner.rs:906`). A sync covers what the drive reports as written; a drive that lies about it is outside every row above.
+
+| Damage found later | Open | Way out |
+|---|---|---|
+| A WAL frame is bad and a later intact frame proves that it was synced | `CorruptWal`, and no file is changed `disk/wal/replay.rs:53`, `store/open.rs:144` | `open_readonly_at` the named seq, then `backup` to a new directory `store/lifecycle.rs:370` |
+| A bad frame without such proof | Read as a crash and cut `disk/wal/replay.rs:105` | None: the loss of synced frames at the end of the log is not detectable |
+| `index.ufv` differs from its CRCs | Refused `store/persist.rs:62` | A backup |
+| `exact_i16.bin` changed, length unchanged | Opens `engine/ufv.rs:408` | Found by `verify` or `scrub`; then a backup |
+
+In a running process a failed WAL append or sync, and any failure from the commit on, poisons the handle (`store/inner.rs:172`, `disk/wal/sync.rs:68`, `store/lifecycle.rs:90`). A failure before the commit leaves it usable (`store/maintenance.rs:91`).
+
+## `verify()` and `verify_dir()`
+
+Both run `verify_dir_unlocked`, which never writes (`store/integrity.rs:97`). `verify()` runs it on the open store under the writer mutex, so writes wait and searches do not (`store/admin.rs:116`). `verify_dir()` takes the shared directory lock of a store that no writer has open (`store/admin.rs:152`). `scrub()` checks block CRCs in steps with a byte budget and restarts when the generation changes (`store/admin.rs:171`, `store/admin.rs:213`).
+
+| Checked | Citation |
+|---|---|
+| The manifest parses and has a supported format | `store/integrity.rs:118`, `store/integrity.rs:133` |
+| Segments decode, and each starts where the one before ends | `store/integrity.rs:209` |
+| Payload frames: CRC32 and JSON | `store/integrity.rs:251` |
+| `index.ufv` header and row count; a segment with rows has one | `store/integrity.rs:271`, `store/integrity.rs:294` |
+| Block CRCs of every file in `checksums.bin`, `exact_i16.bin` included | `store/integrity.rs:302`, `disk/checksum.rs:61` |
+| WAL frames, synced or not (the writer has no buffer of its own, `disk/wal/writer.rs:163`); a torn tail is reported and is not an error | `store/integrity.rs:159`, `store/integrity.rs:168` |
+
+| Not checked, or not checkable | Why |
+|---|---|
+| Codes in `index.ufv` against `exact_i16.bin` | Not recomputed. A bound too small for its row prunes wrongly, and only a checksum finds it `engine/ufv.rs:286` |
+| Content that was wrong before its checksum was computed | The CRC covers the bytes as written `disk/checksum.rs:132` |
+| Damage to the last synced frames of the WAL | Reads as a torn tail: `wal_torn_tail` is set and `is_ok` stays true `store/admin.rs:122` |
+| The state in RAM | Only files are read `store/integrity.rs:100` |
