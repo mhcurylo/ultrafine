@@ -2,17 +2,18 @@
 
 use super::{
     BLOCK_SIZE, Docs, GROUP_BLOCKS, GROUP_CODES, GROUP_METAS, HALF, MAX_BATCH_Q, MAX_DOCS,
+    TILE_DOCS, Tops,
 };
 use super::{GATHER_AHEAD, QueryGroup, RowCodes, RowQuery, SCALE_AT, SUM_AT, hinted, zp_offset};
 use core::arch::aarch64::{
     int8x16_t, int32x4_t, uint8x16_t, vaddq_s64, vaddvq_s32, vaddvq_s64, vdupq_n_s32, vdupq_n_s64,
-    vdupq_n_u8, veorq_u8, vget_low_s16, vget_low_s32, vget_low_u8, vget_low_u16, vld1q_s8,
-    vld1q_s16, vld1q_s32, vld1q_u8, vmlal_high_s16, vmlal_high_s32, vmlal_s16, vmlal_s32,
-    vmlaq_n_s32, vmlaq_s32, vmovl_high_s16, vmovl_high_s32, vmovl_high_u8, vmovl_high_u16,
+    vdupq_n_u8, veorq_u8, vextq_s16, vget_low_s16, vget_low_s32, vget_low_u8, vget_low_u16,
+    vld1q_s8, vld1q_s16, vld1q_s32, vld1q_u8, vmaxvq_s32, vmlal_high_s16, vmlal_high_s32,
+    vmlal_s16, vmlal_s32, vmlaq_n_s32, vmlaq_s32, vmovl_high_s32, vmovl_high_u8, vmovl_high_u16,
     vmovl_s16, vmovl_s32, vmovl_u8, vmovl_u16, vmulq_s32, vpaddq_s32, vreinterpretq_s8_u8,
     vreinterpretq_s16_u16, vreinterpretq_s32_u32, vreinterpretq_u8_u64, vreinterpretq_u16_s16,
-    vreinterpretq_u64_u8, vst1q_s64, vtrn1q_u64, vtrn2q_u64, vuzp1q_s32, vuzp2q_s32, vzip1q_s16,
-    vzip1q_s32, vzip2q_s16, vzip2q_s32,
+    vreinterpretq_u64_u8, vst1q_s64, vtrn1q_u64, vtrn2q_u64, vuzp1q_s32, vuzp2q_s32, vzip1_s16,
+    vzip1_u16, vzip1q_s16, vzip2_s16, vzip2_u16, vzip2q_s16,
 };
 use core::arch::asm;
 
@@ -39,6 +40,14 @@ fn hint_l2(p: *const u8) {
     // SAFETY: a hint may name any address.
     unsafe {
         asm!("prfm pldl2keep, [{p}]", p = in(reg) p, options(nostack, readonly, preserves_flags));
+    }
+}
+
+/// Hint `n` metadata values at `p` into L1.
+#[inline(always)]
+fn hint_metas_l1(p: *const i16, n: usize) {
+    for i in (0..n).step_by(32) {
+        hint_l1(p.wrapping_add(i).cast());
     }
 }
 
@@ -330,10 +339,11 @@ macro_rules! define_doc_kernels {
             vals: &mut [[i64; MAX_DOCS]; MAX_BATCH_Q],
         ) {
             let ng = rows.n_groups;
+            let nm = ng * GROUP_METAS;
             for j in 0..count {
                 let ((c, m), (pc, pm)) = (rows.at(id(j)), rows.at(id(j + 2)));
                 if PF {
-                    hint_l1(pm.cast());
+                    hint_metas_l1(pm, nm);
                 }
                 for (qs, vals) in queries.chunks(PASS_Q).zip(vals.chunks_mut(PASS_Q)) {
                     let q = |i: usize| qs[i].groups().as_ptr();
@@ -431,8 +441,8 @@ pub(super) fn pack(queries: &[&RowQuery]) -> Vec<PairGroup> {
 }
 
 /// 4 docs against `P` query pairs modulo `2^32`: one `usmmla` scores 2 docs x 2 queries x 8 codes.
-/// The score of doc `d` for query `q` goes to `vals[q][j + d]`. Hints the same offsets of the codes
-/// at `ahead`.
+/// The score of doc `d` for query `q` goes to `vals[q][j + d]`, and the returned array holds the
+/// per-query `i32` max across these 4 docs. Hints the same offsets of the codes at `ahead`.
 ///
 /// # Safety
 /// `c` and `m` hold `ng` groups each, `t` holds `ng * P`, and `j + 4 <= MAX_DOCS`.
@@ -446,7 +456,7 @@ unsafe fn four<const P: usize>(
     t: *const PairGroup,
     j: usize,
     vals: &mut [[i64; MAX_DOCS]; MAX_BATCH_Q],
-) {
+) -> [[i32; 2]; P] {
     // [doc 0 q a, doc 0 q b, doc 1 q a, doc 1 q b] and the same of docs 2 and 3.
     let mut acc01 = [vdupq_n_s32(0); P];
     let mut acc23 = [vdupq_n_s32(0); P];
@@ -461,25 +471,17 @@ unsafe fn four<const P: usize>(
             let t = t.add(g * P);
             let load = |d: usize| vld1q_s16(m[d].add(g * GROUP_METAS));
             let meta = [load(0), load(1), load(2), load(3)];
-            // Per block, the values of two docs side by side.
-            let (z01, z23) = (vzip1q_s16(meta[0], meta[1]), vzip1q_s16(meta[2], meta[3]));
-            let (s01, s23) = (vzip2q_s16(meta[0], meta[1]), vzip2q_s16(meta[2], meta[3]));
-            let zps = [
-                (vmovl_s16(vget_low_s16(z01)), vmovl_s16(vget_low_s16(z23))),
-                (vmovl_high_s16(z01), vmovl_high_s16(z23)),
-            ];
-            let u = |x| vreinterpretq_u16_s16(x);
-            let w = |x| vreinterpretq_s32_u32(x);
-            let steps = [
-                (
-                    w(vmovl_u16(vget_low_u16(u(s01)))),
-                    w(vmovl_u16(vget_low_u16(u(s23)))),
-                ),
-                (w(vmovl_high_u16(u(s01))), w(vmovl_high_u16(u(s23)))),
-            ];
+            // Keep metadata packed in 4 16-bit registers (`[d0_b0, d1_b0, d0_b1, d1_b1, ...]`).
+            // `P <= 2` pairs two blocks per iteration (`0` spills, `ldp`-paired doc loads); `P >= 3`
+            // loops one block at a time (`vextq_s16::<2>`) so live registers stay within 32 NEON
+            // regs with zero inner-loop spills and zero `k % 2` branches.
+            let (mut z01_16, mut z23_16) =
+                (vzip1q_s16(meta[0], meta[1]), vzip1q_s16(meta[2], meta[3]));
+            let (mut s01_16, mut s23_16) =
+                (vzip2q_s16(meta[0], meta[1]), vzip2q_s16(meta[2], meta[3]));
             macro_rules! block {
-                ($k:expr) => {{
-                    let k: usize = $k;
+                ($k:expr, $zips:ident, $zipu:ident) => {{
+                    let k = $k;
                     let at = g * GROUP_CODES + k * HALF;
                     let load = |d: usize, h: usize| {
                         vreinterpretq_u64_u8(vld1q_u8(c[d].add(at + h * (GROUP_CODES / 2))))
@@ -495,15 +497,16 @@ unsafe fn four<const P: usize>(
                     };
                     let d01 = [pair(0, 0), pair(0, 1), pair(0, 2), pair(0, 3)];
                     let d23 = [pair(2, 0), pair(2, 1), pair(2, 2), pair(2, 3)];
-                    let twice = |x| {
-                        if k % 2 == 0 {
-                            vzip1q_s32(x, x)
-                        } else {
-                            vzip2q_s32(x, x)
-                        }
+                    let widen_z = |x| {
+                        let lo = vget_low_s16(x);
+                        vmovl_s16($zips(lo, lo))
                     };
-                    let (z, s) = (zps[k / 2], steps[k / 2]);
-                    let (z01, z23, s01, s23) = (twice(z.0), twice(z.1), twice(s.0), twice(s.1));
+                    let widen_s = |x| {
+                        let lo = vget_low_u16(vreinterpretq_u16_s16(x));
+                        vreinterpretq_s32_u32(vmovl_u16($zipu(lo, lo)))
+                    };
+                    let (z01, z23) = (widen_z(z01_16), widen_z(z23_16));
+                    let (s01, s23) = (widen_s(s01_16), widen_s(s23_16));
                     for p in 0..P {
                         let q = &*t.add(p);
                         let mut r01 = vdupq_n_s32(0);
@@ -522,26 +525,34 @@ unsafe fn four<const P: usize>(
                     }
                 }};
             }
-            // Up to 2 pairs the rolled loop costs a fifth more instructions; with more pairs the
-            // unrolled one is slower.
             if P <= 2 {
-                block!(0);
-                block!(1);
-                block!(2);
-                block!(3);
+                for half in 0..2 {
+                    block!(half * 2, vzip1_s16, vzip1_u16);
+                    block!(half * 2 + 1, vzip2_s16, vzip2_u16);
+                    z01_16 = vextq_s16::<4>(z01_16, z01_16);
+                    z23_16 = vextq_s16::<4>(z23_16, z23_16);
+                    s01_16 = vextq_s16::<4>(s01_16, s01_16);
+                    s23_16 = vextq_s16::<4>(s23_16, s23_16);
+                }
             } else {
                 for k in 0..GROUP_BLOCKS {
-                    block!(k);
+                    block!(k, vzip1_s16, vzip1_u16);
+                    z01_16 = vextq_s16::<2>(z01_16, z01_16);
+                    z23_16 = vextq_s16::<2>(z23_16, z23_16);
+                    s01_16 = vextq_s16::<2>(s01_16, s01_16);
+                    s23_16 = vextq_s16::<2>(s23_16, s23_16);
                 }
             }
         }
     }
+    let mut step_max = [[0i32; 2]; P];
     for p in 0..P {
         let halves = [
             vuzp1q_s32(acc01[p], acc23[p]),
             vuzp2q_s32(acc01[p], acc23[p]),
         ];
         for (i, v) in halves.into_iter().enumerate() {
+            step_max[p][i] = vmaxvq_s32(v);
             let out: &mut [i64] = &mut vals[2 * p + i][j..j + DOCS];
             // SAFETY: `out` has 4 elements.
             unsafe {
@@ -550,6 +561,7 @@ unsafe fn four<const P: usize>(
             }
         }
     }
+    step_max
 }
 
 /// # Safety
@@ -563,14 +575,15 @@ pub(super) unsafe fn batch_i8mm(
     docs: Docs<'_>,
     count: usize,
     vals: &mut [[i64; MAX_DOCS]; MAX_BATCH_Q],
+    tops: &mut [Tops; MAX_BATCH_Q],
 ) {
     // SAFETY (all arms): the caller's contract.
     unsafe {
         match nq.div_ceil(2) {
-            1 => batch_p::<1>(rows, t, docs, count, vals),
-            2 => batch_p::<2>(rows, t, docs, count, vals),
-            3 => batch_p::<3>(rows, t, docs, count, vals),
-            _ => batch_p::<4>(rows, t, docs, count, vals),
+            1 => batch_p::<1>(rows, t, docs, count, vals, tops),
+            2 => batch_p::<2>(rows, t, docs, count, vals, tops),
+            3 => batch_p::<3>(rows, t, docs, count, vals, tops),
+            _ => batch_p::<4>(rows, t, docs, count, vals, tops),
         }
     }
 }
@@ -585,31 +598,49 @@ unsafe fn batch_p<const P: usize>(
     docs: Docs<'_>,
     count: usize,
     vals: &mut [[i64; MAX_DOCS]; MAX_BATCH_Q],
+    tops: &mut [Tops; MAX_BATCH_Q],
 ) {
     let ng = rows.n_groups;
     assert!(t.len() == ng * P);
     let (nc, nm) = (ng * GROUP_CODES, ng * GROUP_METAS);
     let docs_ahead = SCAN_AHEAD.div_ceil(nc);
-    for j in (0..count).step_by(DOCS) {
-        let (mut c, mut m, mut ahead) = (
-            [core::ptr::null(); DOCS],
-            [core::ptr::null(); DOCS],
-            [core::ptr::null(); DOCS],
-        );
-        // A short last step repeats its last doc.
-        let last = count - 1 - j;
-        for d in 0..DOCS {
-            let (id, next) = match docs {
-                Docs::From(s) => (s + j + d.min(last), s + j + d + docs_ahead),
-                Docs::Ids(ids) => (ids[j + d.min(last)], hinted(ids, j + d + 2 * DOCS)),
-            };
-            (c[d], m[d]) = rows.at(id);
-            let (pc, pm) = rows.at(next);
-            ahead[d] = pc;
-            hint_metas(pm, nm);
+    for (tile, t0) in (0..count).step_by(TILE_DOCS).enumerate() {
+        let mut tile_max = [[0i32; 2]; P];
+        let tile_end = (t0 + TILE_DOCS).min(count);
+        for j in (t0..tile_end).step_by(DOCS) {
+            let (mut c, mut m, mut ahead) = (
+                [core::ptr::null(); DOCS],
+                [core::ptr::null(); DOCS],
+                [core::ptr::null(); DOCS],
+            );
+            // A short last step repeats its last doc, leaving `tile_max` exact.
+            let last = count - 1 - j;
+            for d in 0..DOCS {
+                let (id, next) = match docs {
+                    Docs::From(s) => (s + j + d.min(last), s + j + d + docs_ahead),
+                    Docs::Ids(ids) => (ids[j + d.min(last)], hinted(ids, j + d + 2 * DOCS)),
+                };
+                (c[d], m[d]) = rows.at(id);
+                let (pc, pm) = rows.at(next);
+                ahead[d] = pc;
+                hint_metas(pm, nm);
+            }
+            // SAFETY: the pointers are those of docs, and `j + 4 <= MAX_DOCS`, a multiple of 4.
+            let step_max = unsafe { four::<P>(ng, c, m, ahead, t.as_ptr(), j, vals) };
+            for p in 0..P {
+                for i in 0..2 {
+                    tile_max[p][i] = if j == t0 {
+                        step_max[p][i]
+                    } else {
+                        tile_max[p][i].max(step_max[p][i])
+                    };
+                }
+            }
         }
-        // SAFETY: the pointers are those of docs, and `j + 4 <= MAX_DOCS`, a multiple of 4.
-        unsafe { four::<P>(ng, c, m, ahead, t.as_ptr(), j, vals) };
+        for p in 0..P {
+            tops[2 * p][tile] = i64::from(tile_max[p][0]);
+            tops[2 * p + 1][tile] = i64::from(tile_max[p][1]);
+        }
     }
 }
 
@@ -618,29 +649,66 @@ unsafe fn batch_p<const P: usize>(
 #[target_feature(enable = "neon")]
 pub(super) unsafe fn value_i16(rows: &RowCodes<'_>, id: usize, q: &[i16], q_sums: &[i32]) -> i64 {
     let (c, m) = rows.at(id);
-    let mut v = 0i64;
-    for (b, (q, &sum)) in q.as_chunks::<BLOCK_SIZE>().0.iter().zip(q_sums).enumerate() {
-        // SAFETY: block `b` lies in the doc's groups; `q` has 32 values.
+    let blocks = q.as_chunks::<BLOCK_SIZE>().0;
+    let full_groups = q_sums.len() / GROUP_BLOCKS;
+    let (mut lo_acc, mut hi_acc) = (vdupq_n_s64(0), vdupq_n_s64(0));
+    for g in 0..full_groups {
+        // SAFETY: group `g` lies in `rows`, `q`, and `q_sums`.
         unsafe {
-            let c = c.add(super::code_offset(b, 0));
-            // `32 * 255 * 32768 < 2^31`.
+            let cg = c.add(g * GROUP_CODES);
+            let block_dot = |k: usize| {
+                let ck = cg.add(k * HALF);
+                let qk = blocks.get_unchecked(g * GROUP_BLOCKS + k).as_ptr();
+                let mut dot = vdupq_n_s32(0);
+                for h in 0..2 {
+                    let codes = vld1q_u8(ck.add(h * (GROUP_CODES / 2)));
+                    let lo = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(codes)));
+                    let hi = vreinterpretq_s16_u16(vmovl_high_u8(codes));
+                    let (q0, q1) = (vld1q_s16(qk.add(h * HALF)), vld1q_s16(qk.add(h * HALF + 8)));
+                    dot = vmlal_s16(dot, vget_low_s16(lo), vget_low_s16(q0));
+                    dot = vmlal_high_s16(dot, lo, q0);
+                    dot = vmlal_s16(dot, vget_low_s16(hi), vget_low_s16(q1));
+                    dot = vmlal_high_s16(dot, hi, q1);
+                }
+                dot
+            };
+            // `32 * 255 * 32768 < 2^31`: each block dot fits `i32`.
+            let dots = vpaddq_s32(
+                vpaddq_s32(block_dot(0), block_dot(1)),
+                vpaddq_s32(block_dot(2), block_dot(3)),
+            );
+            let meta = vld1q_s16(m.add(g * GROUP_METAS));
+            let zps = vmovl_s16(vget_low_s16(meta));
+            let steps = vreinterpretq_s32_u32(vmovl_high_u16(vreinterpretq_u16_s16(meta)));
+            let sums = vld1q_s32(q_sums.as_ptr().add(g * GROUP_BLOCKS));
+            lo_acc = vmlal_s32(lo_acc, vget_low_s32(zps), vget_low_s32(sums));
+            hi_acc = vmlal_high_s32(hi_acc, zps, sums);
+            lo_acc = vmlal_s32(lo_acc, vget_low_s32(steps), vget_low_s32(dots));
+            hi_acc = vmlal_high_s32(hi_acc, steps, dots);
+        }
+    }
+    let mut v = vaddvq_s64(vaddq_s64(lo_acc, hi_acc));
+    for b in full_groups * GROUP_BLOCKS..q_sums.len() {
+        // SAFETY: block `b` lies in the doc's groups; `blocks[b]` has 32 values.
+        unsafe {
+            let cb = c.add(super::code_offset(b, 0));
             let mut dot = vdupq_n_s32(0);
             for h in 0..2 {
-                let codes = vld1q_u8(c.add(h * (GROUP_CODES / 2)));
+                let codes = vld1q_u8(cb.add(h * (GROUP_CODES / 2)));
                 let lo = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(codes)));
                 let hi = vreinterpretq_s16_u16(vmovl_high_u8(codes));
                 let (q0, q1) = (
-                    vld1q_s16(q.as_ptr().add(h * HALF)),
-                    vld1q_s16(q.as_ptr().add(h * HALF + 8)),
+                    vld1q_s16(blocks[b].as_ptr().add(h * HALF)),
+                    vld1q_s16(blocks[b].as_ptr().add(h * HALF + 8)),
                 );
                 dot = vmlal_s16(dot, vget_low_s16(lo), vget_low_s16(q0));
                 dot = vmlal_high_s16(dot, lo, q0);
                 dot = vmlal_s16(dot, vget_low_s16(hi), vget_low_s16(q1));
                 dot = vmlal_high_s16(dot, hi, q1);
             }
-            let m = m.add(zp_offset(b));
-            v += i64::from(*m) * i64::from(sum)
-                + i64::from(*m.add(GROUP_BLOCKS) as u16) * i64::from(vaddvq_s32(dot));
+            let mb = m.add(zp_offset(b));
+            v += i64::from(*mb) * i64::from(q_sums[b])
+                + i64::from(*mb.add(GROUP_BLOCKS) as u16) * i64::from(vaddvq_s32(dot));
         }
     }
     v

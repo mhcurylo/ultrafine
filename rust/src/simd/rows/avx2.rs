@@ -7,10 +7,11 @@ use super::{GATHER_AHEAD, QueryGroup, RowCodes, RowQuery, hinted, zp_offset};
 use core::arch::x86_64::{
     _MM_HINT_T0, _mm_add_epi32, _mm_add_epi64, _mm_cvtsi128_si32, _mm_cvtsi128_si64,
     _mm_load_si128, _mm_loadu_si128, _mm_prefetch, _mm_shuffle_epi32, _mm_unpackhi_epi64,
-    _mm256_add_epi32, _mm256_add_epi64, _mm256_castsi256_si128, _mm256_cvtepi8_epi16,
-    _mm256_cvtepi16_epi64, _mm256_cvtepi32_epi64, _mm256_cvtepu8_epi16, _mm256_cvtepu16_epi64,
-    _mm256_extracti128_si256, _mm256_hadd_epi32, _mm256_load_si256, _mm256_loadu_si256,
-    _mm256_madd_epi16, _mm256_mul_epi32, _mm256_permute4x64_epi64, _mm256_setzero_si256,
+    _mm256_add_epi32, _mm256_add_epi64, _mm256_blendv_epi8, _mm256_castsi256_si128,
+    _mm256_cmpgt_epi64, _mm256_cvtepi8_epi16, _mm256_cvtepi16_epi64, _mm256_cvtepi32_epi64,
+    _mm256_cvtepu8_epi16, _mm256_cvtepu16_epi64, _mm256_extracti128_si256, _mm256_hadd_epi32,
+    _mm256_load_si256, _mm256_loadu_si256, _mm256_madd_epi16, _mm256_mul_epi32,
+    _mm256_permute4x64_epi64, _mm256_setzero_si256, _mm256_storeu_si256,
 };
 
 /// How far ahead of the codes being scored a scan hints.
@@ -186,8 +187,32 @@ pub(super) unsafe fn value_i16(rows: &RowCodes<'_>, id: usize, q: &[i16], q_sums
     v
 }
 
-/// [`super::tile_tops`] with this module's registers.
+/// [`super::tile_tops`] with 256-bit signed comparisons.
 #[target_feature(enable = "avx2")]
 pub(super) fn tile_tops(vals: &[i64]) -> [i64; MAX_DOCS / super::TILE_DOCS] {
-    super::tops_of(vals)
+    let mut tops = [i64::MIN; MAX_DOCS / super::TILE_DOCS];
+    let (tiles, rest) = vals.as_chunks::<{ super::TILE_DOCS }>();
+    let max4 = |a, b| _mm256_blendv_epi8(b, a, _mm256_cmpgt_epi64(a, b));
+    for (top, tile) in tops.iter_mut().zip(tiles) {
+        // SAFETY: `tile` holds `TILE_DOCS == 16` `i64`s.
+        unsafe {
+            let p = tile.as_ptr();
+            let a = max4(
+                _mm256_loadu_si256(p.cast()),
+                _mm256_loadu_si256(p.add(4).cast()),
+            );
+            let b = max4(
+                _mm256_loadu_si256(p.add(8).cast()),
+                _mm256_loadu_si256(p.add(12).cast()),
+            );
+            let m = max4(a, b);
+            let mut lanes = [0i64; 4];
+            _mm256_storeu_si256(lanes.as_mut_ptr().cast(), m);
+            *top = lanes[0].max(lanes[1]).max(lanes[2].max(lanes[3]));
+        }
+    }
+    if let Some(top) = tops.get_mut(tiles.len()) {
+        *top = rest.iter().fold(i64::MIN, |m, &v| m.max(v));
+    }
+    tops
 }

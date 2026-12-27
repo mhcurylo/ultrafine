@@ -114,14 +114,37 @@ pub(super) enum OrderedOp<'a> {
 }
 
 /// Every slot of `sets`. Merging sets one by one copies the result so far for each of them, which
-/// is quadratic in their number; [`MultiOps::union`] has a fixed cost per 65,536 slots instead.
+/// is quadratic in their number; [`MultiOps::union`] has a fixed cost per 65,536-slot container,
+/// so when many sets hold few slots altogether, collecting and sorting avoids sweeping sparse
+/// containers.
 fn union<S: Borrow<RoaringBitmap>>(sets: &[S]) -> RoaringBitmap {
     const MANY: usize = 16;
-    let sets = sets.iter().map(Borrow::borrow);
+    const SMALL_TOTAL: u64 = 2048;
     if sets.len() >= MANY {
-        return sets.union();
+        let mut total = 0u64;
+        let mut small = true;
+        for s in sets {
+            total += s.borrow().len();
+            if total > SMALL_TOTAL {
+                small = false;
+                break;
+            }
+        }
+        if small {
+            let mut slots = Vec::with_capacity(total as usize);
+            for s in sets {
+                slots.extend(s.borrow().iter());
+            }
+            slots.sort_unstable();
+            slots.dedup();
+            return RoaringBitmap::from_sorted_iter(slots)
+                .expect("sorted and deduplicated slots ascend strictly");
+        }
+        return sets.iter().map(Borrow::borrow).union();
     }
-    sets.fold(RoaringBitmap::new(), |out, s| out | s)
+    sets.iter()
+        .map(Borrow::borrow)
+        .fold(RoaringBitmap::new(), |out, s| out | s)
 }
 
 /// The maps of a keyword field: `scalar` for string values, `elem` for the items of arrays of
@@ -601,4 +624,26 @@ pub(super) fn field_leaf(expr: &FilterExpr) -> Option<(&str, FieldLeaf<'_>)> {
         | FilterExpr::Not { .. } => return None,
     };
     Some((key.as_str(), leaf))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn union_matches_pairwise_for_small_and_large_many_sets() {
+        // >= 16 sparse sets with small total cardinality across high slot IDs (`<= SMALL_TOTAL`).
+        let small: Vec<RoaringBitmap> = (0u32..20)
+            .map(|i| RoaringBitmap::from_iter((0u32..25).map(|j| i * 100_000 + j * 3)))
+            .collect();
+        let want_small = small.iter().fold(RoaringBitmap::new(), |acc, b| acc | b);
+        assert_eq!(union(&small), want_small);
+
+        // >= 16 sets exceeding `SMALL_TOTAL` (`MultiOps::union` path).
+        let large: Vec<RoaringBitmap> = (0u32..20)
+            .map(|i| RoaringBitmap::from_iter((0u32..200).map(|j| i * 150 + j)))
+            .collect();
+        let want_large = large.iter().fold(RoaringBitmap::new(), |acc, b| acc | b);
+        assert_eq!(union(&large), want_large);
+    }
 }

@@ -202,16 +202,16 @@ pub(super) trait Searches: Versioned {
             .as_ref()
             .expect("vectors initialized when dim is set");
         let (q_padded, n_q) = T::prepare_unit_padded(query, vectors.padded_dim())?;
-        let (scores, sparse_max, postings_scored) = guard.sparse.scores_all(sparse);
         let cands = guard.scan_candidates(opts.scope(), guard.clock.now_ms())?;
         let total = cands.len(vectors.len());
         if total == 0 || opts.k == 0 {
             return Ok(HybridSearchResult {
                 hits: Vec::new(),
                 cert: SearchCertificate::empty(opts.k, total),
-                postings_scored,
+                postings_scored: 0,
             });
         }
+        let (scores, sparse_max, postings_scored) = guard.sparse.scores_all(sparse);
         let tie = ById::new(&guard.slot_to_id, policy);
         let k = opts.k.min(total);
         let (q, mask) = (&q_padded, cands.as_mask(&guard.tombstones));

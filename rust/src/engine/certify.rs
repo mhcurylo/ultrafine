@@ -96,6 +96,72 @@ impl SearchCertificate {
     }
 }
 
+/// Inline descending top-`cap` capacity: covers `k <= 15` (`top_hi` needs `k + 1 <= 16`)
+/// without heap allocation per query worker.
+const INLINE_TOP: usize = 16;
+
+enum TopDesc {
+    Inline { buf: [i64; INLINE_TOP], len: usize },
+    Heap(Vec<i64>),
+}
+
+impl TopDesc {
+    #[inline]
+    fn with_capacity(cap: usize) -> Self {
+        if cap <= INLINE_TOP {
+            Self::Inline {
+                buf: [0; INLINE_TOP],
+                len: 0,
+            }
+        } else {
+            Self::Heap(Vec::with_capacity(cap))
+        }
+    }
+
+    #[inline(always)]
+    fn as_slice(&self) -> &[i64] {
+        match self {
+            Self::Inline { buf, len } => &buf[..*len],
+            Self::Heap(v) => v,
+        }
+    }
+
+    #[inline(always)]
+    fn len(&self) -> usize {
+        self.as_slice().len()
+    }
+
+    #[inline(always)]
+    fn last(&self) -> Option<i64> {
+        self.as_slice().last().copied()
+    }
+
+    #[inline]
+    fn insert(&mut self, cap: usize, v: i64) {
+        debug_assert!(cap > 0);
+        match self {
+            Self::Inline { buf, len } => {
+                if *len == cap && v <= buf[*len - 1] {
+                    return;
+                }
+                let pos = buf[..*len].partition_point(|&x| x >= v);
+                let new_len = (*len + 1).min(cap);
+                buf.copy_within(pos..new_len - 1, pos + 1);
+                buf[pos] = v;
+                *len = new_len;
+            }
+            Self::Heap(vec) => insert_top_desc(vec, cap, v),
+        }
+    }
+
+    #[inline]
+    fn merge(&mut self, src: &Self, cap: usize) {
+        for &v in src.as_slice() {
+            self.insert(cap, v);
+        }
+    }
+}
+
 /// Maintain a small descending top-`cap` buffer of `i64` values (matches Lean `insertTopDesc`).
 #[inline]
 fn insert_top_desc(buf: &mut Vec<i64>, cap: usize, v: i64) {
@@ -110,13 +176,6 @@ fn insert_top_desc(buf: &mut Vec<i64>, cap: usize, v: i64) {
     buf.insert(pos, v);
 }
 
-#[inline]
-fn merge_top_desc(dst: &mut Vec<i64>, src: &[i64], cap: usize) {
-    for &v in src {
-        insert_top_desc(dst, cap, v);
-    }
-}
-
 pub(crate) struct StreamingPartition {
     pub(crate) sure_winners: Vec<(usize, i64)>,
     pub(crate) boundary: Vec<usize>,
@@ -128,24 +187,36 @@ pub(crate) struct StreamingPartition {
 pub(crate) struct StreamingTopK {
     eff_k: usize,
     allow_prune: bool,
-    top_lo: Vec<i64>,
-    top_hi: Vec<i64>,
+    top_lo: TopDesc,
+    top_hi: TopDesc,
     min_lo: i64,
     running_cutoff: i64,
     survivors: Vec<(usize, i64, u64)>,
+    /// Length of `survivors` at which entries below `running_cutoff` are next dropped. At least
+    /// twice what the last compaction kept, keeping total rescans `O(pushes)`.
+    compact_at: usize,
+    /// `running_cutoff` at the last compaction; rescanning without a higher cutoff drops nothing.
+    compact_cutoff: i64,
 }
 
 impl StreamingTopK {
+    #[inline]
+    fn min_compact_at(eff_k: usize) -> usize {
+        eff_k.saturating_mul(16).max(256)
+    }
+
     #[inline]
     pub(crate) fn new(eff_k: usize, total_m: usize) -> Self {
         Self {
             eff_k,
             allow_prune: total_m > eff_k,
-            top_lo: Vec::with_capacity(eff_k),
-            top_hi: Vec::with_capacity(eff_k + 1),
+            top_lo: TopDesc::with_capacity(eff_k),
+            top_hi: TopDesc::with_capacity(eff_k + 1),
             min_lo: i64::MAX,
             running_cutoff: i64::MIN,
-            survivors: Vec::with_capacity((eff_k * 8).clamp(64, 1024)),
+            survivors: Vec::with_capacity(eff_k.saturating_mul(4).clamp(32, 256)),
+            compact_at: Self::min_compact_at(eff_k),
+            compact_cutoff: i64::MIN,
         }
     }
 
@@ -203,12 +274,12 @@ impl StreamingTopK {
             self.min_lo = lo;
         }
         let mut updated = false;
-        if self.top_lo.len() < self.eff_k || lo > *self.top_lo.last().unwrap() {
-            insert_top_desc(&mut self.top_lo, self.eff_k, lo);
+        if self.top_lo.len() < self.eff_k || lo > self.top_lo.last().unwrap() {
+            self.top_lo.insert(self.eff_k, lo);
             updated = true;
         }
-        if self.top_hi.len() < self.eff_k + 1 || hi > *self.top_hi.last().unwrap() {
-            insert_top_desc(&mut self.top_hi, self.eff_k + 1, hi);
+        if self.top_hi.len() < self.eff_k + 1 || hi > self.top_hi.last().unwrap() {
+            self.top_hi.insert(self.eff_k + 1, hi);
             updated = true;
         }
         if updated
@@ -218,15 +289,21 @@ impl StreamingTopK {
         {
             self.running_cutoff = self
                 .running_cutoff
-                .max((*self.top_lo.last().unwrap()).min(*self.top_hi.last().unwrap()));
+                .max(self.top_lo.last().unwrap().min(self.top_hi.last().unwrap()));
         }
         self.survivors.push((pos, v, e));
+        if self.running_cutoff > self.compact_cutoff && self.survivors.len() >= self.compact_at {
+            let cutoff = self.running_cutoff;
+            self.survivors.retain(|&(_, v, e)| v + e as i64 >= cutoff);
+            self.compact_cutoff = cutoff;
+            self.compact_at = (self.survivors.len() * 2).max(Self::min_compact_at(self.eff_k));
+        }
     }
 
     #[inline]
     pub(crate) fn merge(&mut self, other: Self) {
-        merge_top_desc(&mut self.top_lo, &other.top_lo, self.eff_k);
-        merge_top_desc(&mut self.top_hi, &other.top_hi, self.eff_k + 1);
+        self.top_lo.merge(&other.top_lo, self.eff_k);
+        self.top_hi.merge(&other.top_hi, self.eff_k + 1);
         if other.min_lo < self.min_lo {
             self.min_lo = other.min_lo;
         }
@@ -236,7 +313,7 @@ impl StreamingTopK {
         {
             self.running_cutoff = self
                 .running_cutoff
-                .max((*self.top_lo.last().unwrap()).min(*self.top_hi.last().unwrap()));
+                .max(self.top_lo.last().unwrap().min(self.top_hi.last().unwrap()));
         }
         let cutoff = self.running_cutoff;
         self.survivors.retain(|&(_, v, e)| v + e as i64 >= cutoff);
@@ -246,15 +323,17 @@ impl StreamingTopK {
                 .into_iter()
                 .filter(|&(_, v, e)| v + e as i64 >= cutoff),
         );
+        self.compact_cutoff = cutoff;
+        self.compact_at = (self.survivors.len() * 2).max(Self::min_compact_at(self.eff_k));
     }
 
     #[inline]
     pub(crate) fn finalize(self, total_m: usize) -> StreamingPartition {
-        let tau = *self.top_lo.last().unwrap_or(&0);
+        let tau = self.top_lo.last().unwrap_or(0);
         let sigma = if total_m <= self.eff_k {
             self.min_lo - 1
         } else {
-            *self.top_hi.last().unwrap_or(&0)
+            self.top_hi.last().unwrap_or(0)
         };
 
         let mut count_lo_ge = 0usize;
@@ -403,5 +482,56 @@ mod tests {
         // Overflowing `e_max > u64::MAX` or underflowing `cut - e_max <= i64::MIN` -> `i64::MIN`.
         assert_eq!(st.cosine_lazy_v_thresh(u128::from(u64::MAX) + 1), i64::MIN);
         assert_eq!(st.cosine_lazy_v_thresh(u128::from(u64::MAX)), i64::MIN);
+    }
+
+    #[test]
+    fn streaming_topk_inline_heap_and_compaction_match_certify() {
+        // Ascending scores trigger repeated survivor compaction (`survivors.len() >= compact_at`)
+        // for both `TopDesc::Inline` (`k <= 15`) and `TopDesc::Heap` (`k > 15`).
+        let scores: Vec<(i64, u64)> = (0..600).map(|i| (i * 10, (i % 7) as u64)).collect();
+        for k in [5usize, 15, 20] {
+            let mut st = StreamingTopK::new(k, scores.len());
+            for (pos, &(v, e)) in scores.iter().enumerate() {
+                st.push(pos, v, e);
+            }
+            let part = st.finalize(scores.len());
+            let exact = certify_topk_scores(k, &scores);
+            let mut got_w: Vec<usize> = part.sure_winners.iter().map(|&(p, _)| p).collect();
+            got_w.sort_unstable();
+            let mut got_b = part.boundary;
+            got_b.sort_unstable();
+            assert_eq!(got_w, exact.sure_winners, "k={k}");
+            assert_eq!(got_b, exact.boundary, "k={k}");
+            assert_eq!(
+                (part.tau, part.sigma, part.pruned_count),
+                (exact.tau, exact.sigma, exact.pruned_count),
+                "k={k}"
+            );
+
+            // Split merge exercises `TopDesc::merge` (including discarding values <= tail) for
+            // both `Inline` and `Heap`.
+            let mid = scores.len() / 2;
+            let mut left = StreamingTopK::new(k, scores.len());
+            let mut right = StreamingTopK::new(k, scores.len());
+            for (pos, &(v, e)) in scores[..mid].iter().enumerate() {
+                left.push(pos, v, e);
+            }
+            for (off, &(v, e)) in scores[mid..].iter().enumerate() {
+                right.push(mid + off, v, e);
+            }
+            left.merge(right);
+            let merged = left.finalize(scores.len());
+            let mut got_w: Vec<usize> = merged.sure_winners.iter().map(|&(p, _)| p).collect();
+            got_w.sort_unstable();
+            let mut got_b = merged.boundary;
+            got_b.sort_unstable();
+            assert_eq!(got_w, exact.sure_winners, "merged k={k}");
+            assert_eq!(got_b, exact.boundary, "merged k={k}");
+            assert_eq!(
+                (merged.tau, merged.sigma, merged.pruned_count),
+                (exact.tau, exact.sigma, exact.pruned_count),
+                "merged k={k}"
+            );
+        }
     }
 }

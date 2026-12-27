@@ -193,7 +193,7 @@ fn in_span(pos: &[u32], cand: &RoaringBitmap, i: u32, j: u32) -> RoaringBitmap {
     let mut buf = [0u32; 256];
     loop {
         let block = slots.next_many(&mut buf);
-        if block.is_empty() {
+        if block.is_empty() || block[0] as usize >= pos.len() {
             return out;
         }
         let mut kept = 0;

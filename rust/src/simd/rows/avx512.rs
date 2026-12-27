@@ -8,10 +8,11 @@ use super::{
     zp_offset,
 };
 use core::arch::x86_64::{
-    __m128i, __m256i, __m512i, _MM_HINT_T0, _mm_add_epi64, _mm_cvtsi128_si64, _mm_loadu_si128,
-    _mm_prefetch, _mm_set1_epi32, _mm_storeu_si128, _mm_unpackhi_epi64, _mm256_add_epi32,
-    _mm256_add_epi64, _mm256_castsi128_si256, _mm256_castsi256_si128, _mm256_cvtepi16_epi64,
-    _mm256_extracti128_si256, _mm256_inserti128_si256, _mm256_load_si256, _mm256_maskz_loadu_epi32,
+    __m128i, __m256i, __m512i, _MM_HINT_T0, _mm_add_epi32, _mm_add_epi64, _mm_cvtsi128_si64,
+    _mm_loadu_si128, _mm_prefetch, _mm_set1_epi32, _mm_storeu_si128, _mm_unpackhi_epi64,
+    _mm256_add_epi32, _mm256_add_epi64, _mm256_castsi128_si256, _mm256_castsi256_si128,
+    _mm256_cvtepi16_epi64, _mm256_cvtepi32_epi64, _mm256_cvtepu16_epi64, _mm256_extracti128_si256,
+    _mm256_inserti128_si256, _mm256_load_si256, _mm256_maskz_loadu_epi32,
     _mm256_maskz_permutexvar_epi16, _mm256_mul_epi32, _mm256_setr_epi16, _mm256_setzero_si256,
     _mm256_srli_epi64, _mm256_storeu_si256, _mm256_unpackhi_epi64, _mm256_unpacklo_epi64,
     _mm512_add_epi32, _mm512_add_epi64, _mm512_castsi128_si512, _mm512_castsi256_si512,
@@ -19,12 +20,12 @@ use core::arch::x86_64::{
     _mm512_cvtepu32_epi64, _mm512_dpbusd_epi32, _mm512_dpwssd_epi32, _mm512_extracti64x4_epi64,
     _mm512_inserti32x4, _mm512_load_si512, _mm512_loadu_si512, _mm512_madd_epi16,
     _mm512_mask_storeu_epi64, _mm512_maskz_loadu_epi64, _mm512_maskz_permutexvar_epi16,
-    _mm512_max_epi32, _mm512_mul_epi32, _mm512_mul_epu32, _mm512_mullo_epi32,
+    _mm512_max_epi32, _mm512_max_epi64, _mm512_mul_epi32, _mm512_mul_epu32, _mm512_mullo_epi32,
     _mm512_permutex2var_epi64, _mm512_permutexvar_epi32, _mm512_reduce_add_epi32,
-    _mm512_set1_epi32, _mm512_set1_epi64, _mm512_setr_epi32, _mm512_setr_epi64,
-    _mm512_setzero_si512, _mm512_shuffle_i32x4, _mm512_slli_epi32, _mm512_srai_epi32,
-    _mm512_srli_epi64, _mm512_storeu_si512, _mm512_unpackhi_epi32, _mm512_unpackhi_epi64,
-    _mm512_unpacklo_epi32, _mm512_unpacklo_epi64, _mm512_zextsi128_si512,
+    _mm512_reduce_max_epi64, _mm512_set1_epi32, _mm512_set1_epi64, _mm512_setr_epi32,
+    _mm512_setr_epi64, _mm512_setzero_si512, _mm512_shuffle_i32x4, _mm512_slli_epi32,
+    _mm512_srai_epi32, _mm512_srli_epi64, _mm512_storeu_si512, _mm512_unpackhi_epi32,
+    _mm512_unpackhi_epi64, _mm512_unpacklo_epi32, _mm512_unpacklo_epi64, _mm512_zextsi128_si512,
 };
 
 /// How far ahead of the codes being scored a scan for one query hints.
@@ -328,12 +329,16 @@ pub(super) fn pack(queries: &[&RowQuery]) -> Vec<BatchGroup> {
     for g in 0..ng {
         for q in queries {
             let q = &q.groups()[g];
-            let scale = |i: usize| q.scales[SCALE_AT[i / 4]];
+            let [sc0, sc1, sc2, sc3] = SCALE_AT.map(|at| q.scales[at]);
+            let [su0, su1, su2, su3] = SUM_AT.map(|at| q.scaled_sums[at + 1]);
             table.push(BatchGroup {
                 codes: q.codes,
-                scales: core::array::from_fn(scale),
-                // A block past the query's last one has scale 0.
-                sums: core::array::from_fn(|i| q.scaled_sums[SUM_AT[i / 4]] / scale(i).max(1)),
+                scales: [
+                    sc0, sc0, sc0, sc0, sc1, sc1, sc1, sc1, sc2, sc2, sc2, sc2, sc3, sc3, sc3, sc3,
+                ],
+                sums: [
+                    su0, su0, su0, su0, su1, su1, su1, su1, su2, su2, su2, su2, su3, su3, su3, su3,
+                ],
             });
         }
     }
@@ -582,25 +587,66 @@ unsafe fn batch_q<const Q: usize>(
 
 /// # Safety
 /// The CPU has the features, `id` is a doc, and `q` and `q_sums` have the rows' groups.
-#[target_feature(enable = "avx512f,avx512bw")]
+#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
 pub(super) unsafe fn value_i16(rows: &RowCodes<'_>, id: usize, q: &[i16], q_sums: &[i32]) -> i64 {
     let (c, m) = rows.at(id);
-    let mut v = 0i64;
-    for (b, (q, &sum)) in q.as_chunks::<BLOCK_SIZE>().0.iter().zip(q_sums).enumerate() {
-        // SAFETY: block `b` lies in the doc's groups; `q` has 32 values.
+    let blocks = q.as_chunks::<BLOCK_SIZE>().0;
+    let full_groups = q_sums.len() / GROUP_BLOCKS;
+    let mut acc = _mm256_setzero_si256();
+    for g in 0..full_groups {
+        // SAFETY: group `g` lies in `rows`, `q`, and `q_sums`.
         unsafe {
-            let c = c.add(super::code_offset(b, 0));
-            let half = _mm256_castsi128_si256(_mm_loadu_si128(c.cast()));
+            let cg = c.add(g * GROUP_CODES);
+            let madd = |k: usize| {
+                let ck = cg.add(k * HALF);
+                let half = _mm256_castsi128_si256(_mm_loadu_si128(ck.cast()));
+                let codes = _mm256_inserti128_si256::<1>(
+                    half,
+                    _mm_loadu_si128(ck.add(GROUP_CODES / 2).cast()),
+                );
+                let qk = blocks.get_unchecked(g * GROUP_BLOCKS + k).as_ptr();
+                _mm512_madd_epi16(_mm512_cvtepu8_epi16(codes), _mm512_loadu_si512(qk.cast()))
+            };
+            // `32 * 255 * 32768 < 2^31`: each block dot fits `i32`.
+            let p = fold_partials(madd(0), madd(1), madd(2), madd(3));
+            let p256 =
+                _mm256_add_epi32(_mm512_castsi512_si256(p), _mm512_extracti64x4_epi64::<1>(p));
+            let dots = _mm_add_epi32(
+                _mm256_castsi256_si128(p256),
+                _mm256_extracti128_si256::<1>(p256),
+            );
+            let meta = _mm_loadu_si128(m.add(g * GROUP_METAS).cast());
+            let zps = _mm256_cvtepi16_epi64(meta);
+            let steps = _mm256_cvtepu16_epi64(_mm_unpackhi_epi64(meta, meta));
+            let sums = _mm256_cvtepi32_epi64(_mm_loadu_si128(
+                q_sums.as_ptr().add(g * GROUP_BLOCKS).cast(),
+            ));
+            let dots64 = _mm256_cvtepi32_epi64(dots);
+            acc = _mm256_add_epi64(
+                acc,
+                _mm256_add_epi64(_mm256_mul_epi32(zps, sums), _mm256_mul_epi32(steps, dots64)),
+            );
+        }
+    }
+    let s = _mm_add_epi64(
+        _mm256_castsi256_si128(acc),
+        _mm256_extracti128_si256::<1>(acc),
+    );
+    let mut v = _mm_cvtsi128_si64(_mm_add_epi64(s, _mm_unpackhi_epi64(s, s)));
+    for b in full_groups * GROUP_BLOCKS..q_sums.len() {
+        // SAFETY: block `b` lies in the doc's groups; `blocks[b]` has 32 values.
+        unsafe {
+            let cb = c.add(super::code_offset(b, 0));
+            let half = _mm256_castsi128_si256(_mm_loadu_si128(cb.cast()));
             let codes =
-                _mm256_inserti128_si256::<1>(half, _mm_loadu_si128(c.add(GROUP_CODES / 2).cast()));
-            // `32 * 255 * 32768 < 2^31`.
+                _mm256_inserti128_si256::<1>(half, _mm_loadu_si128(cb.add(GROUP_CODES / 2).cast()));
             let dot = _mm512_reduce_add_epi32(_mm512_madd_epi16(
                 _mm512_cvtepu8_epi16(codes),
-                _mm512_loadu_si512(q.as_ptr().cast()),
+                _mm512_loadu_si512(blocks[b].as_ptr().cast()),
             ));
-            let m = m.add(zp_offset(b));
-            v += i64::from(*m) * i64::from(sum)
-                + i64::from(*m.add(GROUP_BLOCKS) as u16) * i64::from(dot);
+            let mb = m.add(zp_offset(b));
+            v += i64::from(*mb) * i64::from(q_sums[b])
+                + i64::from(*mb.add(GROUP_BLOCKS) as u16) * i64::from(dot);
         }
     }
     v
@@ -608,8 +654,21 @@ pub(super) unsafe fn value_i16(rows: &RowCodes<'_>, id: usize, q: &[i16], q_sums
 
 const _: () = assert!(HALF == 16);
 
-/// [`super::tile_tops`] with this module's registers.
+/// [`super::tile_tops`] with 512-bit integer maximums.
 #[target_feature(enable = "avx512f,avx512vl")]
 pub(super) fn tile_tops(vals: &[i64]) -> Tops {
-    super::tops_of(vals)
+    let mut tops = [i64::MIN; MAX_DOCS / TILE_DOCS];
+    let (tiles, rest) = vals.as_chunks::<TILE_DOCS>();
+    for (top, tile) in tops.iter_mut().zip(tiles) {
+        // SAFETY: `tile` holds `TILE_DOCS == 16` `i64`s.
+        unsafe {
+            let a = _mm512_loadu_si512(tile.as_ptr().cast());
+            let b = _mm512_loadu_si512(tile.as_ptr().add(8).cast());
+            *top = _mm512_reduce_max_epi64(_mm512_max_epi64(a, b));
+        }
+    }
+    if let Some(top) = tops.get_mut(tiles.len()) {
+        *top = rest.iter().fold(i64::MIN, |m, &v| m.max(v));
+    }
+    tops
 }

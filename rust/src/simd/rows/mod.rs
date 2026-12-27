@@ -176,6 +176,12 @@ impl RowQuery {
         }
         g.scales[SCALE_AT[k]] = scale;
         g.scaled_sums[SUM_AT[k]] = scale * sum;
+        // On x86_64, `vpmuldq` and `sum_order` only read even lanes (`SUM_AT`); the odd lanes
+        // carry the unscaled code sum so `avx512::pack` avoids dividing back by `scale`.
+        #[cfg(target_arch = "x86_64")]
+        {
+            g.scaled_sums[SUM_AT[k] + 1] = sum;
+        }
     }
 
     #[inline(always)]
@@ -681,7 +687,10 @@ impl<'a> RowBatch<'a> {
             #[cfg(target_arch = "x86_64")]
             Table::Avx2 => unsafe { avx2::batch(rows, &self.queries, docs, count, vals) },
             #[cfg(target_arch = "aarch64")]
-            Table::I8mm(t) => unsafe { neon::batch_i8mm(rows, t, self.len(), docs, count, vals) },
+            Table::I8mm(t) => unsafe {
+                neon::batch_i8mm(rows, t, self.len(), docs, count, vals, tops);
+                return true;
+            },
             #[cfg(target_arch = "aarch64")]
             Table::Dotprod => unsafe {
                 if self.tier.kind() == TierKind::NeonI8mm {

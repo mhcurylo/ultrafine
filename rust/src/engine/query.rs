@@ -15,14 +15,39 @@ const MAX_INLINE_BLOCKS: usize = 64;
 /// Maximum `q_scale = ((max_abs + 126) / 127).max(1)` over all `i16` values (`i16::MIN` -> `259`).
 const MAX_Q_SCALE: usize = 32_768_usize.div_ceil(127);
 
-/// Exact Barrett multipliers `ceil(2^32 / d)` for `d in 1..=259`.
-/// For every `d in 1..=259` and `n in 0..=32_897` (max `|i16| + 259 / 2`),
-/// `((n as u64) * BARRETT_M[d]) >> 32 == (n / d) as u64`.
-const BARRETT_M: [u64; MAX_Q_SCALE + 1] = {
-    let mut t = [0u64; MAX_Q_SCALE + 1];
-    let mut d = 1usize;
+/// Exact 16-bit Granlund-Montgomery multipliers `(m, sh)` for `d in 2..=259`:
+/// for every `n in 0..=32_897` (max `|i16| + 259 / 2`),
+/// `(((u32::from(n) * u32::from(m)) >> 16) >> sh) == u32::from(n) / d`.
+/// Every element stays 16-bit so LLVM emits `vpmulhuw` / `umull` across a 32-element block.
+const GM16: [(u16, u8); MAX_Q_SCALE + 1] = {
+    let mut t = [(0u16, 0u8); MAX_Q_SCALE + 1];
+    let mut d = 2usize;
     while d <= MAX_Q_SCALE {
-        t[d] = (1u64 << 32).div_ceil(d as u64);
+        let mut sh = 0u8;
+        let mut best = (0u16, 0u8);
+        while sh < 16 {
+            let num = 1u64 << (16 + sh as u32);
+            let m = num.div_ceil(d as u64);
+            if m > u16::MAX as u64 {
+                break;
+            }
+            best = (m as u16, sh);
+            sh += 1;
+        }
+        t[d] = best;
+        d += 1;
+    }
+    t
+};
+
+/// Exact 32-bit Barrett multipliers `ceil(2^32 / d)` for `d in 2..=259`:
+/// for every `n in 0..=65_663` (max `span + 257 / 2`),
+/// `((u64::from(n) * u64::from(BARRETT_M32[d])) >> 32) == u64::from(n / d)`.
+pub(super) const BARRETT_M32: [u32; MAX_Q_SCALE + 1] = {
+    let mut t = [0u32; MAX_Q_SCALE + 1];
+    let mut d = 2usize;
+    while d <= MAX_Q_SCALE {
+        t[d] = (1u64 << 32).div_ceil(d as u64) as u32;
         d += 1;
     }
     t
@@ -191,15 +216,25 @@ impl VerifiedIndex {
         let mut q_sums_i16 = SmallI32::zeroed(self.n_blocks);
         let mut codes = RowQuery::zeroed(self.n_blocks);
         let sums = q_sums_i16.as_mut_slice();
-        let (q_sq, q_res_sq) = match SimdTier::detect().kind() {
-            // SAFETY (both arms): the tier has the feature.
+        let (q_sq, q_res_sq) = {
+            #[cfg(target_arch = "aarch64")]
+            {
+                // SAFETY: NEON is baseline on aarch64.
+                unsafe { fill_query_neon(q_padded, sums, &mut codes) }
+            }
             #[cfg(target_arch = "x86_64")]
-            TierKind::Avx512Vnni | TierKind::Avx512 => unsafe {
-                fill_query_avx512(q_padded, sums, &mut codes)
-            },
-            #[cfg(target_arch = "x86_64")]
-            TierKind::Avx2 => unsafe { fill_query_avx2(q_padded, sums, &mut codes) },
-            _ => fill_query(q_padded, sums, &mut codes),
+            match SimdTier::detect().kind() {
+                // SAFETY (both arms): the tier has the feature.
+                TierKind::Avx512Vnni | TierKind::Avx512 => unsafe {
+                    fill_query_avx512(q_padded, sums, &mut codes)
+                },
+                TierKind::Avx2 => unsafe { fill_query_avx2(q_padded, sums, &mut codes) },
+                TierKind::Scalar => fill_query_scalar(q_padded, sums, &mut codes),
+            }
+            #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+            {
+                fill_query_scalar(q_padded, sums, &mut codes)
+            }
         };
         codes.q_l2 = ceilsqrt_u64(q_sq);
         codes.q_res_l2 = ceilsqrt_u64(q_res_sq);
@@ -228,8 +263,9 @@ impl VerifiedIndex {
 
 /// Fill the block sums of `q_padded` and its `i8` codes; returns the squared norms of the query and
 /// of what the codes leave out.
+#[cfg(not(target_arch = "aarch64"))]
 #[inline(always)]
-fn fill_query(q_padded: &[i16], sums: &mut [i32], codes: &mut RowQuery) -> (u64, u64) {
+fn fill_query_scalar(q_padded: &[i16], sums: &mut [i32], codes: &mut RowQuery) -> (u64, u64) {
     let (mut q_sq, mut q_res_sq) = (0u64, 0u64);
     let blocks = q_padded.as_chunks::<BLOCK_SIZE>().0;
     for (b, (q_blk, sum)) in blocks.iter().zip(sums).enumerate() {
@@ -244,20 +280,27 @@ fn fill_query(q_padded: &[i16], sums: &mut [i32], codes: &mut RowQuery) -> (u64,
         q_sq += sq;
 
         let q_scale = ((max_abs + 126) / 127).max(1);
-        let half = (q_scale / 2).unsigned_abs();
-        let mult = BARRETT_M[q_scale as usize];
-
         let mut blk_i8 = [0i8; BLOCK_SIZE];
-        // A residual is at most 129, so its square fits.
         let mut res_sq = 0i32;
-        for (dst, &v) in blk_i8.iter_mut().zip(q_blk) {
-            let x = i32::from(v);
-            let mag = ((u64::from(x.unsigned_abs() + half) * mult) >> 32) as i32;
-            let qs = if x >= 0 { mag } else { -mag };
-            debug_assert!((-127..=127).contains(&qs));
-            *dst = qs as i8;
-            let r = x - qs * q_scale;
-            res_sq += r * r;
+        if q_scale == 1 {
+            for (dst, &v) in blk_i8.iter_mut().zip(q_blk) {
+                *dst = v as i8;
+            }
+        } else {
+            let half = (q_scale / 2) as u16;
+            let (mult, sh) = GM16[q_scale as usize];
+            let scale_i16 = q_scale as i16;
+            for (dst, &v) in blk_i8.iter_mut().zip(q_blk) {
+                let n = v.unsigned_abs().wrapping_add(half);
+                let mag = (((u32::from(n) * u32::from(mult)) >> 16) >> sh) as i16;
+                let qs = if v >= 0 { mag } else { -mag };
+                debug_assert!((-127..=127).contains(&qs));
+                *dst = qs as i8;
+                // True residual lies in `[-129, 129]`, so wrapping 16-bit subtraction is exact
+                // even when `qs * q_scale` reaches `-32_893` (`v == i16::MIN, q_scale == 259`).
+                let r = i32::from(v.wrapping_sub(qs.wrapping_mul(scale_i16)));
+                res_sq += r * r;
+            }
         }
         q_res_sq += u64::from(res_sq.unsigned_abs());
         codes.set_block(b, &blk_i8, q_scale);
@@ -265,18 +308,282 @@ fn fill_query(q_padded: &[i16], sums: &mut [i32], codes: &mut RowQuery) -> (u64,
     (q_sq, q_res_sq)
 }
 
-/// [`fill_query`] with AVX-512 registers.
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
-fn fill_query_avx512(q: &[i16], sums: &mut [i32], codes: &mut RowQuery) -> (u64, u64) {
-    fill_query(q, sums, codes)
+/// Fill the block sums of `q_padded` and its `i8` codes with NEON 16-bit arithmetic.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+#[inline]
+fn fill_query_neon(q_padded: &[i16], sums: &mut [i32], codes: &mut RowQuery) -> (u64, u64) {
+    use core::arch::aarch64::{
+        vabsq_s16, vaddq_s32, vaddq_u16, vaddvq_s32, vaddvq_u64, vbslq_s16, vcltzq_s16,
+        vcombine_s8, vcombine_u16, vdupq_n_s16, vdupq_n_s32, vdupq_n_u16, vdupq_n_u64,
+        vget_low_s16, vget_low_u16, vld1q_s16, vmaxq_u16, vmaxvq_u16, vmlal_high_s16, vmlal_s16,
+        vmovn_s16, vmull_high_s16, vmull_high_u16, vmull_s16, vmull_u16, vmulq_s16, vnegq_s16,
+        vpadalq_u32, vpaddlq_s16, vreinterpretq_s16_u16, vreinterpretq_u16_s16,
+        vreinterpretq_u32_s32, vshlq_u16, vshrn_n_u32, vst1q_s8, vsubq_s16,
+    };
+    let mut q_sq_vec = vdupq_n_u64(0);
+    let mut q_res_sq = 0u64;
+    let blocks = q_padded.as_chunks::<BLOCK_SIZE>().0;
+    for (b, (q_blk, sum)) in blocks.iter().zip(sums).enumerate() {
+        let mut blk_i8 = [0i8; BLOCK_SIZE];
+        // SAFETY: `q_blk` has 32 `i16`s and `blk_i8` has 32 `i8`s.
+        let q_scale = unsafe {
+            let p = q_blk.as_ptr();
+            let v = [
+                vld1q_s16(p),
+                vld1q_s16(p.add(8)),
+                vld1q_s16(p.add(16)),
+                vld1q_s16(p.add(24)),
+            ];
+            // `vabsq_s16(i16::MIN)` wraps to `0x8000 == 32768u16`.
+            let a = [
+                vreinterpretq_u16_s16(vabsq_s16(v[0])),
+                vreinterpretq_u16_s16(vabsq_s16(v[1])),
+                vreinterpretq_u16_s16(vabsq_s16(v[2])),
+                vreinterpretq_u16_s16(vabsq_s16(v[3])),
+            ];
+            let max_abs = i32::from(vmaxvq_u16(vmaxq_u16(
+                vmaxq_u16(a[0], a[1]),
+                vmaxq_u16(a[2], a[3]),
+            )));
+            let s01 = vaddq_s32(vpaddlq_s16(v[0]), vpaddlq_s16(v[1]));
+            let s23 = vaddq_s32(vpaddlq_s16(v[2]), vpaddlq_s16(v[3]));
+            *sum = vaddvq_s32(vaddq_s32(s01, s23));
+            for vi in v {
+                let sq_lo = vreinterpretq_u32_s32(vmull_s16(vget_low_s16(vi), vget_low_s16(vi)));
+                let sq_hi = vreinterpretq_u32_s32(vmull_high_s16(vi, vi));
+                q_sq_vec = vpadalq_u32(vpadalq_u32(q_sq_vec, sq_lo), sq_hi);
+            }
+
+            let q_scale = ((max_abs + 126) / 127).max(1);
+            if q_scale == 1 {
+                vst1q_s8(
+                    blk_i8.as_mut_ptr(),
+                    vcombine_s8(vmovn_s16(v[0]), vmovn_s16(v[1])),
+                );
+                vst1q_s8(
+                    blk_i8.as_mut_ptr().add(16),
+                    vcombine_s8(vmovn_s16(v[2]), vmovn_s16(v[3])),
+                );
+            } else {
+                let half = vdupq_n_u16((q_scale / 2) as u16);
+                let (mult, sh) = GM16[q_scale as usize];
+                let vmult = vdupq_n_u16(mult);
+                let vmult_lo = vget_low_u16(vmult);
+                let vneg_sh = vdupq_n_s16(-i16::from(sh));
+                let vscale = vdupq_n_s16(q_scale as i16);
+                let mut res_acc = vdupq_n_s32(0);
+                let mut qs = [vdupq_n_s16(0); 4];
+                for i in 0..4 {
+                    let n = vaddq_u16(a[i], half);
+                    let lo = vshrn_n_u32::<16>(vmull_u16(vget_low_u16(n), vmult_lo));
+                    let hi = vshrn_n_u32::<16>(vmull_high_u16(n, vmult));
+                    let mag = vreinterpretq_s16_u16(vshlq_u16(vcombine_u16(lo, hi), vneg_sh));
+                    let q = vbslq_s16(vcltzq_s16(v[i]), vnegq_s16(mag), mag);
+                    qs[i] = q;
+                    let r = vsubq_s16(v[i], vmulq_s16(q, vscale));
+                    res_acc = vmlal_s16(res_acc, vget_low_s16(r), vget_low_s16(r));
+                    res_acc = vmlal_high_s16(res_acc, r, r);
+                }
+                vst1q_s8(
+                    blk_i8.as_mut_ptr(),
+                    vcombine_s8(vmovn_s16(qs[0]), vmovn_s16(qs[1])),
+                );
+                vst1q_s8(
+                    blk_i8.as_mut_ptr().add(16),
+                    vcombine_s8(vmovn_s16(qs[2]), vmovn_s16(qs[3])),
+                );
+                q_res_sq += u64::from(vaddvq_s32(res_acc).unsigned_abs());
+            }
+            q_scale
+        };
+        codes.set_block(b, &blk_i8, q_scale);
+    }
+    (vaddvq_u64(q_sq_vec), q_res_sq)
 }
 
-/// [`fill_query`] with AVX-2 registers.
+/// Fill the block sums of `q_padded` and its `i8` codes with AVX-512 16-bit arithmetic.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
+fn fill_query_avx512(q_padded: &[i16], sums: &mut [i32], codes: &mut RowQuery) -> (u64, u64) {
+    use core::arch::x86_64::{
+        _mm_cvtsi32_si128, _mm_cvtsi128_si32, _mm_max_epu16, _mm_shuffle_epi32, _mm_srli_epi32,
+        _mm_unpackhi_epi64, _mm256_castsi256_si128, _mm256_extracti128_si256, _mm256_max_epu16,
+        _mm256_storeu_si256, _mm512_abs_epi16, _mm512_add_epi16, _mm512_add_epi32,
+        _mm512_add_epi64, _mm512_castsi512_si256, _mm512_cvtepi16_epi8, _mm512_cvtepi16_epi32,
+        _mm512_cvtepu32_epi64, _mm512_extracti64x4_epi64, _mm512_loadu_si512, _mm512_madd_epi16,
+        _mm512_mask_sub_epi16, _mm512_movepi16_mask, _mm512_mulhi_epu16, _mm512_mullo_epi16,
+        _mm512_mullo_epi32, _mm512_reduce_add_epi32, _mm512_reduce_add_epi64, _mm512_set1_epi16,
+        _mm512_setzero_si512, _mm512_srl_epi16, _mm512_sub_epi16,
+    };
+    let zero = _mm512_setzero_si512();
+    let ones = _mm512_set1_epi16(1);
+    let mut q_sq_vec = zero;
+    let mut q_res_sq = 0u64;
+    let blocks = q_padded.as_chunks::<BLOCK_SIZE>().0;
+    for (b, (q_blk, sum)) in blocks.iter().zip(sums).enumerate() {
+        let mut blk_i8 = [0i8; BLOCK_SIZE];
+        // SAFETY: `q_blk` has 32 `i16`s and `blk_i8` has 32 `i8`s.
+        let q_scale = unsafe {
+            let v = _mm512_loadu_si512(q_blk.as_ptr().cast());
+            let vabs = _mm512_abs_epi16(v);
+            let m256 = _mm256_max_epu16(
+                _mm512_castsi512_si256(vabs),
+                _mm512_extracti64x4_epi64::<1>(vabs),
+            );
+            let m128 = _mm_max_epu16(
+                _mm256_castsi256_si128(m256),
+                _mm256_extracti128_si256::<1>(m256),
+            );
+            let m128 = _mm_max_epu16(m128, _mm_unpackhi_epi64(m128, m128));
+            let m128 = _mm_max_epu16(m128, _mm_shuffle_epi32::<0x01>(m128));
+            let m128 = _mm_max_epu16(m128, _mm_srli_epi32::<16>(m128));
+            let max_abs = _mm_cvtsi128_si32(m128) & 0xffff;
+            *sum = _mm512_reduce_add_epi32(_mm512_madd_epi16(v, ones));
+
+            let lo = _mm512_cvtepi16_epi32(_mm512_castsi512_si256(v));
+            let hi = _mm512_cvtepi16_epi32(_mm512_extracti64x4_epi64::<1>(v));
+            let sq32 = _mm512_add_epi32(_mm512_mullo_epi32(lo, lo), _mm512_mullo_epi32(hi, hi));
+            q_sq_vec = _mm512_add_epi64(
+                q_sq_vec,
+                _mm512_add_epi64(
+                    _mm512_cvtepu32_epi64(_mm512_castsi512_si256(sq32)),
+                    _mm512_cvtepu32_epi64(_mm512_extracti64x4_epi64::<1>(sq32)),
+                ),
+            );
+
+            let q_scale = ((max_abs + 126) / 127).max(1);
+            if q_scale == 1 {
+                _mm256_storeu_si256(blk_i8.as_mut_ptr().cast(), _mm512_cvtepi16_epi8(v));
+            } else {
+                let half = _mm512_set1_epi16((q_scale / 2) as i16);
+                let (mult, sh) = GM16[q_scale as usize];
+                let n = _mm512_add_epi16(vabs, half);
+                let mag = _mm512_srl_epi16(
+                    _mm512_mulhi_epu16(n, _mm512_set1_epi16(mult as i16)),
+                    _mm_cvtsi32_si128(i32::from(sh)),
+                );
+                let qs = _mm512_mask_sub_epi16(mag, _mm512_movepi16_mask(v), zero, mag);
+                _mm256_storeu_si256(blk_i8.as_mut_ptr().cast(), _mm512_cvtepi16_epi8(qs));
+                let r =
+                    _mm512_sub_epi16(v, _mm512_mullo_epi16(qs, _mm512_set1_epi16(q_scale as i16)));
+                q_res_sq +=
+                    u64::from(_mm512_reduce_add_epi32(_mm512_madd_epi16(r, r)).unsigned_abs());
+            }
+            q_scale
+        };
+        codes.set_block(b, &blk_i8, q_scale);
+    }
+    (_mm512_reduce_add_epi64(q_sq_vec) as u64, q_res_sq)
+}
+
+/// Fill the block sums of `q_padded` and its `i8` codes with AVX2 16-bit arithmetic.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-fn fill_query_avx2(q: &[i16], sums: &mut [i32], codes: &mut RowQuery) -> (u64, u64) {
-    fill_query(q, sums, codes)
+fn fill_query_avx2(q_padded: &[i16], sums: &mut [i32], codes: &mut RowQuery) -> (u64, u64) {
+    use core::arch::x86_64::{
+        _mm_add_epi32, _mm_add_epi64, _mm_cvtsi32_si128, _mm_cvtsi128_si32, _mm_cvtsi128_si64,
+        _mm_max_epu16, _mm_shuffle_epi32, _mm_srli_epi32, _mm_unpackhi_epi64, _mm256_abs_epi16,
+        _mm256_add_epi16, _mm256_add_epi32, _mm256_add_epi64, _mm256_castsi256_si128,
+        _mm256_cvtepi16_epi32, _mm256_cvtepu32_epi64, _mm256_extracti128_si256, _mm256_loadu_si256,
+        _mm256_madd_epi16, _mm256_max_epu16, _mm256_mulhi_epu16, _mm256_mullo_epi16,
+        _mm256_mullo_epi32, _mm256_packs_epi16, _mm256_permute4x64_epi64, _mm256_set1_epi16,
+        _mm256_setzero_si256, _mm256_sign_epi16, _mm256_srl_epi16, _mm256_storeu_si256,
+        _mm256_sub_epi16,
+    };
+    let hsum_i32 = |v| {
+        let s = _mm_add_epi32(_mm256_castsi256_si128(v), _mm256_extracti128_si256::<1>(v));
+        let s = _mm_add_epi32(s, _mm_unpackhi_epi64(s, s));
+        _mm_cvtsi128_si32(_mm_add_epi32(s, _mm_shuffle_epi32::<0x01>(s)))
+    };
+    let ones = _mm256_set1_epi16(1);
+    let mut q_sq_vec = _mm256_setzero_si256();
+    let mut q_res_sq = 0u64;
+    let blocks = q_padded.as_chunks::<BLOCK_SIZE>().0;
+    for (b, (q_blk, sum)) in blocks.iter().zip(sums).enumerate() {
+        let mut blk_i8 = [0i8; BLOCK_SIZE];
+        // SAFETY: `q_blk` has 32 `i16`s and `blk_i8` has 32 `i8`s.
+        let q_scale = unsafe {
+            let p = q_blk.as_ptr();
+            let v0 = _mm256_loadu_si256(p.cast());
+            let v1 = _mm256_loadu_si256(p.add(16).cast());
+            let a0 = _mm256_abs_epi16(v0);
+            let a1 = _mm256_abs_epi16(v1);
+            let m256 = _mm256_max_epu16(a0, a1);
+            let m128 = _mm_max_epu16(
+                _mm256_castsi256_si128(m256),
+                _mm256_extracti128_si256::<1>(m256),
+            );
+            let m128 = _mm_max_epu16(m128, _mm_unpackhi_epi64(m128, m128));
+            let m128 = _mm_max_epu16(m128, _mm_shuffle_epi32::<0x01>(m128));
+            let m128 = _mm_max_epu16(m128, _mm_srli_epi32::<16>(m128));
+            let max_abs = _mm_cvtsi128_si32(m128) & 0xffff;
+            *sum = hsum_i32(_mm256_add_epi32(
+                _mm256_madd_epi16(v0, ones),
+                _mm256_madd_epi16(v1, ones),
+            ));
+
+            let sq_pair = |x, y| {
+                let x = _mm256_cvtepi16_epi32(x);
+                let y = _mm256_cvtepi16_epi32(y);
+                let s = _mm256_add_epi32(_mm256_mullo_epi32(x, x), _mm256_mullo_epi32(y, y));
+                _mm256_add_epi64(
+                    _mm256_cvtepu32_epi64(_mm256_castsi256_si128(s)),
+                    _mm256_cvtepu32_epi64(_mm256_extracti128_si256::<1>(s)),
+                )
+            };
+            q_sq_vec = _mm256_add_epi64(
+                q_sq_vec,
+                _mm256_add_epi64(
+                    sq_pair(
+                        _mm256_castsi256_si128(v0),
+                        _mm256_extracti128_si256::<1>(v0),
+                    ),
+                    sq_pair(
+                        _mm256_castsi256_si128(v1),
+                        _mm256_extracti128_si256::<1>(v1),
+                    ),
+                ),
+            );
+
+            let q_scale = ((max_abs + 126) / 127).max(1);
+            if q_scale == 1 {
+                let packed = _mm256_permute4x64_epi64::<0xD8>(_mm256_packs_epi16(v0, v1));
+                _mm256_storeu_si256(blk_i8.as_mut_ptr().cast(), packed);
+            } else {
+                let half = _mm256_set1_epi16((q_scale / 2) as i16);
+                let (mult, sh) = GM16[q_scale as usize];
+                let vmult = _mm256_set1_epi16(mult as i16);
+                let vsh = _mm_cvtsi32_si128(i32::from(sh));
+                let vscale = _mm256_set1_epi16(q_scale as i16);
+                let q0 = _mm256_sign_epi16(
+                    _mm256_srl_epi16(_mm256_mulhi_epu16(_mm256_add_epi16(a0, half), vmult), vsh),
+                    v0,
+                );
+                let q1 = _mm256_sign_epi16(
+                    _mm256_srl_epi16(_mm256_mulhi_epu16(_mm256_add_epi16(a1, half), vmult), vsh),
+                    v1,
+                );
+                let packed = _mm256_permute4x64_epi64::<0xD8>(_mm256_packs_epi16(q0, q1));
+                _mm256_storeu_si256(blk_i8.as_mut_ptr().cast(), packed);
+                let r0 = _mm256_sub_epi16(v0, _mm256_mullo_epi16(q0, vscale));
+                let r1 = _mm256_sub_epi16(v1, _mm256_mullo_epi16(q1, vscale));
+                let res = hsum_i32(_mm256_add_epi32(
+                    _mm256_madd_epi16(r0, r0),
+                    _mm256_madd_epi16(r1, r1),
+                ));
+                q_res_sq += u64::from(res.unsigned_abs());
+            }
+            q_scale
+        };
+        codes.set_block(b, &blk_i8, q_scale);
+    }
+    let s = _mm_add_epi64(
+        _mm256_castsi256_si128(q_sq_vec),
+        _mm256_extracti128_si256::<1>(q_sq_vec),
+    );
+    let q_sq = _mm_cvtsi128_si64(_mm_add_epi64(s, _mm_unpackhi_epi64(s, s))) as u64;
+    (q_sq, q_res_sq)
 }
 
 #[cfg(test)]
@@ -291,19 +598,31 @@ mod tests {
 
     #[test]
     fn barrett_table_matches_exact_division_exhaustively() {
-        for q_scale in 1..=(MAX_Q_SCALE as i32) {
-            let half = q_scale / 2;
-            let mult = BARRETT_M[q_scale as usize];
+        for q_scale in 2..=(MAX_Q_SCALE as i32) {
+            let half = (q_scale / 2) as u16;
+            let (mult, sh) = GM16[q_scale as usize];
+            let scale_i16 = q_scale as i16;
             for v in i16::MIN..=i16::MAX {
                 let x = v as i32;
                 let exact = if x >= 0 {
-                    (x + half) / q_scale
+                    (x + i32::from(half)) / q_scale
                 } else {
-                    -((-x + half) / q_scale)
+                    -((-x + i32::from(half)) / q_scale)
                 };
-                let mag = (((x.unsigned_abs() + half as u32) as u64 * mult) >> 32) as i32;
-                let got = if x >= 0 { mag } else { -mag };
-                assert_eq!(got, exact, "q_scale={q_scale} v={v}");
+                let n = v.unsigned_abs().wrapping_add(half);
+                let mag = (((u32::from(n) * u32::from(mult)) >> 16) >> sh) as i16;
+                let got = if v >= 0 { mag } else { -mag };
+                assert_eq!(i32::from(got), exact, "q_scale={q_scale} v={v}");
+                let r = i32::from(v.wrapping_sub(got.wrapping_mul(scale_i16)));
+                assert_eq!(r, x - exact * q_scale, "residual q_scale={q_scale} v={v}");
+            }
+        }
+        for (step, &m) in BARRETT_M32.iter().enumerate().take(258).skip(2) {
+            let mult = u64::from(m);
+            let max_n = 65_535 + step / 2;
+            for n in 0..=max_n {
+                let got = ((n as u64 * mult) >> 32) as usize;
+                assert_eq!(got, n / step, "step={step} n={n}");
             }
         }
     }
@@ -361,6 +680,53 @@ mod tests {
                 ix.stage1_errs(&prep, base, &mut errs);
                 let got: Vec<_> = vals.into_iter().zip(errs).collect();
                 assert_eq!(got, want, "{tier:?} base={base}");
+            }
+        }
+    }
+
+    #[test]
+    fn step_one_and_scale_one_and_value_i16_groups_match_scalar() {
+        use crate::simd::TierKind;
+        // 5 blocks (160 dims = 1 full 4-block group + 1 tail block), covering `q_scale == 1`,
+        // `step == 1`, `step >= 2`, and `value_i16` group+tail paths on every supported tier.
+        let dim = 5 * BLOCK_SIZE;
+        let mut docs = vec![0i16; 3 * dim];
+        for (i, d) in docs.iter_mut().enumerate() {
+            // Doc 0: small span (`step == 1`); Doc 1: wide span (`step >= 2`); Doc 2: extreme i16.
+            let doc = i / dim;
+            *d = match doc {
+                0 => ((i % 100) as i16) - 50,
+                1 => (((i * 7919) % 40_000) as i32 - 20_000) as i16,
+                _ => {
+                    if i % 2 == 0 {
+                        i16::MIN
+                    } else {
+                        i16::MAX
+                    }
+                }
+            };
+        }
+        let ix = VerifiedIndex::from_i16_in_memory(dim, docs).unwrap();
+        let q_small: Vec<i16> = (0..dim).map(|i| ((i % 50) as i16) - 25).collect();
+        let q_wide: Vec<i16> = (0..dim)
+            .map(|i| {
+                if i % 7 == 0 {
+                    i16::MIN
+                } else {
+                    ((i * 997) % 30_000) as i16 - 15_000
+                }
+            })
+            .collect();
+        let scalar = SimdTier::try_new(TierKind::Scalar).unwrap();
+        for q in [&q_small, &q_wide] {
+            let prep = ix.prepare_query(q);
+            let sums = prep.q_sums_i16.as_slice();
+            for id in 0..3 {
+                let want = ix.rows.view().value_i16(scalar, id, q, sums);
+                for tier in SimdTier::supported() {
+                    let got = ix.rows.view().value_i16(tier, id, q, sums);
+                    assert_eq!(got, want, "tier={tier:?} id={id}");
+                }
             }
         }
     }

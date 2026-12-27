@@ -357,6 +357,8 @@ impl<const L2: bool> ScoreMap for IntMap<'_, L2> {
     ) {
         let mut cut = acc.running_cutoff();
         let mut tau = skip_threshold(cut, self.shift);
+        let mut cached_blk = usize::MAX;
+        let mut cached = (0i128, 0i128, 0i128);
         for (t, tile) in vals.chunks(TILE_DOCS).enumerate() {
             let at = t * TILE_DOCS;
             let c = acc.running_cutoff();
@@ -364,9 +366,15 @@ impl<const L2: bool> ScoreMap for IntMap<'_, L2> {
                 cut = c;
                 tau = skip_threshold(c, self.shift);
             }
-            let bound = self.bounds[(doc0 + at) / BOUND_DOCS];
-            if self.skips_block(bound, top(t) + e_max, tau) {
-                continue;
+            if cut != i64::MIN {
+                let blk = (doc0 + at) / BOUND_DOCS;
+                if blk != cached_blk {
+                    cached_blk = blk;
+                    cached = self.block_coeff(self.bounds[blk]);
+                }
+                if Self::block_ub(cached, top(t) + e_max) < tau {
+                    continue;
+                }
             }
             let mut errs = [0u64; TILE_DOCS];
             let errs = &mut errs[..tile.len()];
@@ -470,20 +478,44 @@ impl<const L2: bool> IntMap<'_, L2> {
         }
     }
 
-    /// Upper bound on [`Self::key`] at any dot `<= d` over the docs of `b`:
-    /// `N (a d) - N^2 U <= N* (a d) - min N^2 U`, `N*` the norm that maximizes `N (a d)`.
+    /// Per-block coefficients `(a * max_norm, a * min_norm, min_n2_u)` for [`Self::block_ub`],
+    /// computed once per [`BOUND_DOCS`] block instead of once per [`TILE_DOCS`] tile.
+    #[inline(always)]
+    fn block_coeff(&self, b: BlockBound) -> (i128, i128, i128) {
+        if L2 {
+            let a = i128::from(self.a);
+            (
+                a * i128::from(b.max_norm),
+                a * i128::from(b.min_norm),
+                b.min_n2_u,
+            )
+        } else {
+            (i128::from(b.max_norm), i128::from(b.min_norm), 0)
+        }
+    }
+
+    /// Upper bound on [`Self::key`] at any dot `<= d` over the docs of a block whose cached
+    /// coefficients are `c`: `N (a d) - N^2 U <= N* (a d) - min N^2 U`.
+    #[inline(always)]
+    fn block_ub((a_max, a_min, min_n2_u): (i128, i128, i128), d: i64) -> i128 {
+        let a_n = if d >= 0 { a_max } else { a_min };
+        if L2 {
+            i128::from(d) * a_n - min_n2_u
+        } else {
+            i128::from(d) * a_n
+        }
+    }
+
+    /// Upper bound on [`Self::key`] at any dot `<= d` over the docs of `b`.
+    #[cfg(any(test, feature = "__internals"))]
     #[inline(always)]
     fn block_key(&self, b: BlockBound, d: i64) -> i128 {
-        let n = i128::from(if d >= 0 { b.max_norm } else { b.min_norm });
-        if L2 {
-            i128::from(self.a) * i128::from(d) * n - b.min_n2_u
-        } else {
-            n * i128::from(d)
-        }
+        Self::block_ub(self.block_coeff(b), d)
     }
 
     /// Whether [`Self::skips`] holds for every doc of `b` whose upper end `v + e` is at most `d`
     /// (Lean `blockOk_skips`, `Guard/MetricCheck.lean`).
+    #[cfg(any(test, feature = "__internals"))]
     #[inline(always)]
     fn skips_block(&self, b: BlockBound, d: i64, tau: i128) -> bool {
         self.block_key(b, d) < tau

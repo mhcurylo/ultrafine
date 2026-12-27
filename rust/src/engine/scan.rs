@@ -301,6 +301,38 @@ fn chunk_at<M>(segs: &[Seg<'_, M>], chunk_size: usize, mut ci: usize) -> (usize,
     }
 }
 
+/// First local doc when a `ScanMask::Bitmap` is a single contiguous run inside a segment of
+/// `seg_n_docs` docs (`count > 0` and `last - first + 1 == count`).
+#[inline]
+fn contiguous_bitmap_start(seg_n_docs: usize, mask: ScanMask<'_>) -> Option<usize> {
+    let ScanMask::Bitmap {
+        bitmap,
+        base,
+        count,
+    } = mask
+    else {
+        return None;
+    };
+    let lo = base as u32;
+    let hi = (base + seg_n_docs) as u32;
+    let mut it = bitmap.range(lo..hi);
+    let first = it.next()?;
+    let last = it.next_back().unwrap_or(first);
+    ((last - first) as usize + 1 == count).then_some((first - lo) as usize)
+}
+
+/// Window length at `doc_start` (with `rem` docs left) so that every 16-doc tile stays inside one
+/// `BOUND_DOCS` block: unaligned starts peel up to the next `TILE_DOCS` boundary first.
+#[inline(always)]
+fn aligned_window(doc_start: usize, rem: usize) -> usize {
+    let rem_tile = doc_start % TILE_DOCS;
+    if rem_tile != 0 {
+        rem.min(TILE_DOCS - rem_tile)
+    } else {
+        rem.min(STREAM_BATCH_DOCS)
+    }
+}
+
 /// Cosine (`M::IDENTITY`) lazy error-skip threshold; `i64::MIN` (disabled) for other metrics.
 #[inline(always)]
 fn lazy_v_skip<M: ScoreMap>(acc: &StreamingTopK, e_max: u128) -> i64 {
@@ -324,7 +356,12 @@ impl VerifiedIndex {
         threads: Threads,
     ) -> StreamingPartition {
         let scan_len: usize = segs.iter().map(Seg::scan_len).sum();
+        let bm_run: Vec<Option<usize>> = segs
+            .iter()
+            .map(|seg| contiguous_bitmap_start(seg.index.n_docs, seg.mask))
+            .collect();
         let scan_range = |seg: &Seg<'_, M>,
+                          run_start: Option<usize>,
                           acc: &mut StreamingTopK,
                           start: usize,
                           end: usize,
@@ -346,14 +383,10 @@ impl VerifiedIndex {
                 if let Some(shared) = shared {
                     acc.sync_cutoff(shared);
                 }
-                let count = (end - pos).min(STREAM_BATCH_DOCS);
-                let buf = &mut batch[..count];
                 match seg.mask {
-                    ScanMask::All | ScanMask::DeadMask { .. } if tile_reject => {
-                        let bufs = (&mut vals, &mut dead_scratch);
-                        seg.push_tiles(acc, tier, prepared, pos, count, e_max_i64, bufs);
-                    }
-                    ScanMask::Bitmap { .. } => {
+                    ScanMask::Bitmap { .. } if run_start.is_none() => {
+                        let count = (end - pos).min(STREAM_BATCH_DOCS);
+                        let buf = &mut batch[..count];
                         let lookahead = (end - pos).min(STREAM_BATCH_DOCS + GATHER_AHEAD);
                         let ids = &mut id_buf[..lookahead];
                         for (dst, &s) in ids.iter_mut().zip(&bm_u32[pos..pos + lookahead]) {
@@ -362,29 +395,44 @@ impl VerifiedIndex {
                         let v_skip = lazy_v_skip::<M>(acc, e_max);
                         rows.score_ids(tier, &prepared.codes, v_skip, ids, buf);
                         map.push_range(acc, |j| seg.pos_base + ids[j], |j| ids[j], buf);
-                    }
-                    ScanMask::All | ScanMask::DeadMask { .. } => {
-                        seg.push_docs(acc, tier, prepared, pos, buf, &mut dead_scratch);
+                        pos += count;
                     }
                     ScanMask::Slots(ids) => {
+                        let count = (end - pos).min(STREAM_BATCH_DOCS);
+                        let buf = &mut batch[..count];
                         let v_skip = lazy_v_skip::<M>(acc, e_max);
                         rows.score_ids(tier, &prepared.codes, v_skip, &ids[pos..end], buf);
                         let at = seg.pos_base + pos;
                         map.push_range(acc, |j| at + j, |j| ids[pos + j], buf);
+                        pos += count;
+                    }
+                    ScanMask::All | ScanMask::DeadMask { .. } | ScanMask::Bitmap { .. } => {
+                        let (doc_pos, count) = match run_start {
+                            Some(doc0) => (doc0 + pos, aligned_window(doc0 + pos, end - pos)),
+                            None => (pos, (end - pos).min(STREAM_BATCH_DOCS)),
+                        };
+                        if tile_reject {
+                            let bufs = (&mut vals, &mut dead_scratch);
+                            seg.push_tiles(acc, tier, prepared, doc_pos, count, e_max_i64, bufs);
+                        } else {
+                            let buf = &mut batch[..count];
+                            seg.push_docs(acc, tier, prepared, doc_pos, buf, &mut dead_scratch);
+                        }
+                        pos += count;
                     }
                 }
-                pos += count;
             }
         };
         let acc = if let Some(chunk_size) = single_chunk_size(segs, threads, scan_len) {
             let par_u32: Vec<Vec<u32>> = segs
                 .iter()
-                .map(|seg| match seg.mask {
+                .zip(&bm_run)
+                .map(|(seg, &run)| match seg.mask {
                     ScanMask::Bitmap {
                         bitmap,
                         base,
                         count,
-                    } => {
+                    } if run.is_none() => {
                         let lo = base as u32;
                         let hi = (base + seg.index.n_docs) as u32;
                         let mut v = Vec::with_capacity(count);
@@ -402,7 +450,15 @@ impl VerifiedIndex {
                     || StreamingTopK::new(eff_k, m),
                     |mut acc, ci| {
                         let (si, start, end) = chunk_at(segs, chunk_size, ci);
-                        scan_range(&segs[si], &mut acc, start, end, Some(&shared), &par_u32[si]);
+                        scan_range(
+                            &segs[si],
+                            bm_run[si],
+                            &mut acc,
+                            start,
+                            end,
+                            Some(&shared),
+                            &par_u32[si],
+                        );
                         acc
                     },
                 )
@@ -417,12 +473,13 @@ impl VerifiedIndex {
             let mut acc = StreamingTopK::new(eff_k, m);
             let mut batch = [(0i64, 0u64); STREAM_BATCH_DOCS];
             let mut id_buf = [0usize; STREAM_BATCH_DOCS + GATHER_AHEAD];
-            for seg in segs {
-                if let ScanMask::Bitmap {
-                    bitmap,
-                    base,
-                    count,
-                } = seg.mask
+            for (seg, &run) in segs.iter().zip(&bm_run) {
+                if run.is_none()
+                    && let ScanMask::Bitmap {
+                        bitmap,
+                        base,
+                        count,
+                    } = seg.mask
                 {
                     if count == 0 {
                         continue;
@@ -458,7 +515,7 @@ impl VerifiedIndex {
                         buffered = rem;
                     }
                 } else {
-                    scan_range(seg, &mut acc, 0, seg.scan_len(), None, &[]);
+                    scan_range(seg, run, &mut acc, 0, seg.scan_len(), None, &[]);
                 }
             }
             acc
@@ -502,30 +559,29 @@ impl VerifiedIndex {
                 M::TILE_REJECT && segs.iter().all(fits)
             })
             .collect();
-        // Materialize bitmap segments once across all `Q` queries in the batch.
-        let bm_ids: Vec<Vec<usize>> = segs
+        let bm_run: Vec<Option<usize>> = segs
             .iter()
-            .map(|s| match s.mask {
+            .map(|s| contiguous_bitmap_start(s.index.n_docs, s.mask))
+            .collect();
+        // Materialize non-contiguous bitmap segments once across all `Q` queries as `u32` (4 B/doc).
+        let bm_u32: Vec<Vec<u32>> = segs
+            .iter()
+            .zip(&bm_run)
+            .map(|(s, &run)| match s.mask {
                 ScanMask::Bitmap {
                     bitmap,
                     base,
                     count,
-                } => {
+                } if run.is_none() => {
                     let lo = base as u32;
                     let hi = (base + s.index.n_docs) as u32;
                     let mut v = Vec::with_capacity(count);
-                    v.extend(bitmap.range(lo..hi).map(|x| (x - lo) as usize));
+                    v.extend(bitmap.range(lo..hi).map(|x| x - lo));
                     v
                 }
                 _ => Vec::new(),
             })
             .collect();
-        let seg_ids = |si: usize| -> Option<&[usize]> {
-            segs[si]
-                .mask
-                .allowed_ids()
-                .or_else(|| matches!(segs[si].mask, ScanMask::Bitmap { .. }).then_some(&bm_ids[si]))
-        };
         let new_accs =
             || -> Vec<StreamingTopK> { (0..nq).map(|_| StreamingTopK::new(eff_k, m)).collect() };
         // One cutoff per query shared by the fold pieces; `None` when the scan is serial.
@@ -539,20 +595,28 @@ impl VerifiedIndex {
         };
         let scan_range = |si: usize,
                           accs: &mut Vec<StreamingTopK>,
+                          bufs: &mut BatchBufs,
                           start: usize,
                           end: usize,
                           shared: Option<&[AtomicI64]>| {
             let seg = &segs[si];
             let rows = seg.index.rows.view();
+            let run = bm_run[si];
             let is_bitmap = matches!(seg.mask, ScanMask::Bitmap { .. });
-            let allowed_ids = seg_ids(si);
-            let mut bufs = BatchBufs::new();
+            let slots_ids = seg.mask.allowed_ids();
+            let bm_ids = (!bm_u32[si].is_empty()).then_some(bm_u32[si].as_slice());
             let max_rd = seg.index.max_rd();
             let mut dead_scratch = [false; STREAM_BATCH_DOCS];
+            let mut id_buf = [0usize; STREAM_BATCH_DOCS + GATHER_AHEAD];
             let mut pos = start;
             while pos < end {
                 sync(accs, shared);
-                let count = (end - pos).min(STREAM_BATCH_DOCS);
+                let (doc_pos, count) = if let Some(doc0) = run {
+                    let dp = doc0 + pos;
+                    (dp, aligned_window(dp, end - pos))
+                } else {
+                    (pos, (end - pos).min(STREAM_BATCH_DOCS))
+                };
                 let dead = match seg.mask {
                     ScanMask::DeadMask {
                         tombstones,
@@ -569,19 +633,30 @@ impl VerifiedIndex {
                     )),
                     ScanMask::All | ScanMask::Slots(_) | ScanMask::Bitmap { .. } => None,
                 };
-                let ids = allowed_ids.map(|ids| &ids[pos..end]);
-                let docs = ids.map_or(Docs::From(pos), Docs::Ids);
-                let at = seg.pos_base + pos;
+                let ids: Option<&[usize]> = if let Some(ids) = slots_ids {
+                    Some(&ids[pos..end])
+                } else if let Some(bm) = bm_ids {
+                    let lookahead = (end - pos).min(STREAM_BATCH_DOCS + GATHER_AHEAD);
+                    let dst = &mut id_buf[..lookahead];
+                    for (d, &s) in dst.iter_mut().zip(&bm[pos..pos + lookahead]) {
+                        *d = s as usize;
+                    }
+                    Some(dst)
+                } else {
+                    None
+                };
+                let docs = ids.map_or(Docs::From(doc_pos), Docs::Ids);
+                let at = seg.pos_base + doc_pos;
                 for (gi, group) in groups.iter().enumerate() {
                     let q0 = gi * MAX_BATCH_Q;
                     if tile_reject[gi] && ids.is_none() {
-                        let (centres, tops) = group.values(&rows, docs, count, &mut bufs);
+                        let (centres, tops) = group.values(&rows, docs, count, bufs);
                         for (qi, (vals, tops)) in (q0..).zip(centres.iter().zip(tops)) {
                             let (p, vals) = (&prepared[qi], &vals[..count]);
                             seg.maps[qi].push_tiles(
                                 &mut accs[qi],
                                 at,
-                                pos,
+                                doc_pos,
                                 dead,
                                 vals,
                                 |t| tops[t],
@@ -591,11 +666,11 @@ impl VerifiedIndex {
                         }
                         continue;
                     }
-                    let scores = group.score(&rows, docs, count, &mut bufs);
+                    let scores = group.score(&rows, docs, count, bufs);
                     for (qi, buf) in (q0..).zip(scores) {
                         let (acc, map, buf) = (&mut accs[qi], &seg.maps[qi], &buf[..count]);
                         if let Some(dead) = dead {
-                            map.push_range_masked(acc, at, pos, dead, buf);
+                            map.push_range_masked(acc, at, doc_pos, dead, buf);
                         } else if let Some(ids) = ids {
                             let pos_of = |j| {
                                 if is_bitmap {
@@ -606,7 +681,7 @@ impl VerifiedIndex {
                             };
                             map.push_range(acc, pos_of, |j| ids[j], buf);
                         } else {
-                            map.push_range(acc, |j| at + j, |j| pos + j, buf);
+                            map.push_range(acc, |j| at + j, |j| doc_pos + j, buf);
                         }
                     }
                 }
@@ -617,11 +692,15 @@ impl VerifiedIndex {
             let n_chunks: usize = segs.iter().map(|s| s.scan_len().div_ceil(chunk_size)).sum();
             (0..n_chunks)
                 .into_par_iter()
-                .fold(new_accs, |mut accs, ci| {
-                    let (si, start, end) = chunk_at(segs, chunk_size, ci);
-                    scan_range(si, &mut accs, start, end, Some(&shared));
-                    accs
-                })
+                .fold(
+                    || (new_accs(), BatchBufs::new()),
+                    |(mut accs, mut bufs), ci| {
+                        let (si, start, end) = chunk_at(segs, chunk_size, ci);
+                        scan_range(si, &mut accs, &mut bufs, start, end, Some(&shared));
+                        (accs, bufs)
+                    },
+                )
+                .map(|(accs, _)| accs)
                 .reduce(new_accs, |mut a, b| {
                     for (x, y) in a.iter_mut().zip(b) {
                         x.merge(y);
@@ -630,8 +709,9 @@ impl VerifiedIndex {
                 })
         } else {
             let mut accs = new_accs();
+            let mut bufs = BatchBufs::new();
             for (si, seg) in segs.iter().enumerate() {
-                scan_range(si, &mut accs, 0, seg.scan_len(), None);
+                scan_range(si, &mut accs, &mut bufs, 0, seg.scan_len(), None);
             }
             accs
         };
@@ -711,5 +791,87 @@ mod tests {
             assert_eq!(got(), [true, false, false]);
             SCAN_FILTERED_INLINE.store(false, Relaxed);
         });
+    }
+
+    /// Contiguous filtered bitmaps (both aligned and unaligned starts across 128-doc block
+    /// boundaries) match `allowed_ids` exact results across Cosine, Dot, L2, and Hybrid, for
+    /// single queries and batches.
+    #[test]
+    fn contiguous_bitmap_matches_brute_force_across_metrics() {
+        use crate::{FilterExpr, HybridSearchOptions, Payload, SparseVector};
+        const N: usize = 400;
+        const DIM: usize = 64;
+        let mut x = 11u64;
+        let mut next = || {
+            x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (x >> 40) as f32 / (1u64 << 24) as f32 - 0.5
+        };
+        let recs: Vec<_> = (0..N)
+            .map(|i| {
+                // Group "b" is [7..311): unaligned start spanning 3 `BOUND_DOCS` blocks.
+                let grp = if i < 7 {
+                    "a"
+                } else if i < 311 {
+                    "b"
+                } else {
+                    "c"
+                };
+                let scale = 1.0 + (i % 5) as f32 * 0.25;
+                let v: Vec<f32> = (0..DIM).map(|_| next() * scale).collect();
+                let payload = Payload::try_from(serde_json::json!({ "grp": grp })).unwrap();
+                UpsertRecord::new(v)
+                    .with_id(i as u64)
+                    .with_payload(payload)
+                    .with_sparse(
+                        SparseVector::new(vec![(i % 4) as u32], vec![(i % 10 + 1) as u16]).unwrap(),
+                    )
+            })
+            .collect();
+        let qs: Vec<Vec<f32>> = (0..4).map(|_| (0..DIM).map(|_| next()).collect()).collect();
+        let filter = FilterExpr::eq("grp", "b");
+        let b_ids: Vec<u64> = (7..311).collect();
+        for metric in [Metric::Cosine, Metric::Dot, Metric::L2] {
+            let s = VerifiedStore::in_memory(Some(DIM), metric).unwrap();
+            s.create_payload_index("grp", crate::FieldIndexType::Keyword)
+                .unwrap();
+            s.upsert(recs.clone()).unwrap();
+            let opts = SearchOptions::default()
+                .with_k(5)
+                .with_filter(filter.clone());
+            let r_single = s.search(&qs[0], &opts).unwrap();
+            let r_batch = s.search_batch(&qs.concat(), DIM, &opts).unwrap();
+            let r_ref = s
+                .search(
+                    &qs[0],
+                    &SearchOptions::default()
+                        .with_k(5)
+                        .with_allowed_ids(b_ids.clone()),
+                )
+                .unwrap();
+            assert_eq!(r_single.hits.len(), 5);
+            assert_eq!(r_single.hits, r_ref.hits, "{metric:?}");
+            assert_eq!(r_single.hits, r_batch[0].hits, "{metric:?}");
+            for h in &r_single.hits {
+                assert_eq!(
+                    h.payload.as_ref().unwrap(),
+                    &serde_json::json!({ "grp": "b" })
+                );
+            }
+            if metric == Metric::Cosine {
+                let sp = SparseVector::new(vec![1], vec![10u16]).unwrap();
+                let hy = HybridSearchOptions::default()
+                    .with_k(5)
+                    .with_filter(filter.clone());
+                let hr = s.search_hybrid(&qs[0], &sp, &hy).unwrap();
+                assert_eq!(hr.hits.len(), 5);
+                // Empty filter short-circuits before scoring sparse postings.
+                let empty_hy = HybridSearchOptions::default()
+                    .with_k(5)
+                    .with_filter(FilterExpr::eq("grp", "missing"));
+                let empty_r = s.search_hybrid(&qs[0], &sp, &empty_hy).unwrap();
+                assert!(empty_r.hits.is_empty());
+                assert_eq!(empty_r.postings_scored, 0);
+            }
+        }
     }
 }
