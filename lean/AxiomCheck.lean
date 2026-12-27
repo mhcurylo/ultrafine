@@ -216,6 +216,15 @@ open Ultrafine Blur
 #print axioms blockOk_skips
 #print axioms skipSpec_later
 #print axioms blockOk_later
+#print axioms hybridBlockKey
+#print axioms hybrid_key_le_blockKey
+#print axioms SparseBoundsCert
+#print axioms instDecidableSparseBoundsCert
+#print axioms HybridBlockOk
+#print axioms instDecidableHybridBlockOk
+#print axioms sparseBoundsCert_mem
+#print axioms hybridBlockOk_skips
+#print axioms hybridBlockOk_later
 
 -- `Guard/Streaming.lean`: the scan in pieces against `certifyTopK`
 #print axioms Stream.push
@@ -233,6 +242,8 @@ open Ultrafine Blur
 #print axioms push_cut_ge
 #print axioms cosine_tile_drop_is_push
 #print axioms block_drop_is_push_later
+#print axioms hybrid_block_drop_is_push
+#print axioms hybrid_block_drop_is_push_later
 #print axioms lazyVThresh
 #print axioms lazyVThresh_skip_is_push
 
@@ -288,6 +299,8 @@ open Ultrafine Blur
 #print axioms Spec.push_cut_ge
 #print axioms Spec.cosine_tile_drop_is_push
 #print axioms Spec.block_drop_is_push_later
+#print axioms Spec.hybrid_block_drop_is_push
+#print axioms Spec.hybrid_block_drop_is_push_later
 #print axioms Spec.cosine_lazy_v_thresh_sound
 #print axioms Spec.cosine_checked_skip_is_push
 -- Spec/Rrf
@@ -705,6 +718,8 @@ open Ultrafine Blur
 #print axioms Spec.block_skip_sound
 #print axioms Spec.skip_monotone_in_cutoff
 #print axioms Spec.block_drop_monotone_in_cutoff
+#print axioms Spec.hybrid_block_checked_skip
+#print axioms Spec.hybrid_block_drop_monotone_in_cutoff
 #print axioms Spec.block_over_covers
 #print axioms Spec.skip_of_le_err
 #print axioms Spec.cosine_fits_i64

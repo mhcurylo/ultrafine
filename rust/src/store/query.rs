@@ -222,26 +222,33 @@ pub(super) trait Searches: Versioned {
         let (scores, sparse_max, postings_scored) = match &cands {
             OwnedCandidates::Bitmap(bm) => guard.sparse.scores_for_bitmap(sparse, bm),
             OwnedCandidates::All | OwnedCandidates::DeadMask { .. } => {
-                let (s, max, p) = guard.sparse.scores_all(sparse);
-                (HybridScores::from(s), max, p)
+                guard.sparse.scores_all_hybrid(sparse)
             }
         };
         let tie = ById::new(&guard.slot_to_id, policy);
         let k = opts.k.min(total);
         let (q, mask) = (&q_padded, cands.as_mask(&guard.tombstones));
         let res = self.budget().run(opts.threads, |par| match &scores {
-            HybridScores::DenseU32 { base, scores: v } => {
+            HybridScores::DenseU32 {
+                base,
+                scores: v,
+                tile_max,
+            } => {
                 let spec = |p, b| HybridMapSpec {
-                    sparse: OffsetScores::for_segment(v, *base, b, VectorPart::len(p)),
+                    sparse: OffsetScores::for_segment(v, tile_max, *base, b, VectorPart::len(p)),
                     sparse_max,
                     w_dense,
                     w_sparse,
                 };
                 vectors.search(mask, spec, q, n_q, k, par, &tie)
             }
-            HybridScores::DenseU64 { base, scores: v } => {
+            HybridScores::DenseU64 {
+                base,
+                scores: v,
+                tile_max,
+            } => {
                 let spec = |p, b| HybridMapSpec {
-                    sparse: OffsetScores::for_segment(v, *base, b, VectorPart::len(p)),
+                    sparse: OffsetScores::for_segment(v, tile_max, *base, b, VectorPart::len(p)),
                     sparse_max,
                     w_dense,
                     w_sparse,

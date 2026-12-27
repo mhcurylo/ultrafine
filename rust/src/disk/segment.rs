@@ -26,7 +26,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
-use crate::disk::checksum::CrcWriter;
+use crate::disk::checksum::{BlockCrcWriter, CrcWriter, FileChecksums};
 use crate::error::{Result, UltrafineError};
 use crate::filter::index::FieldIndexType;
 use crate::payload::PayloadSpan;
@@ -193,18 +193,27 @@ pub fn encode(s: &Segment, w: impl Write) -> std::io::Result<()> {
     w.finish().map(drop)
 }
 
-/// Encode `s` into `dir/segment.bin` and fsync it. No reader sees `dir` before a manifest names
-/// it, so the file is written in place; the caller syncs the directory.
-pub fn write(dir: &Path, s: &Segment) -> Result<()> {
+/// Encode `s` into `dir/segment.bin`, fsync it, and return its block checksums. No reader sees
+/// `dir` before a manifest names it, so the file is written in place; the caller syncs the
+/// directory.
+pub(crate) fn write_hashed(dir: &Path, s: &Segment) -> Result<FileChecksums> {
     let file = OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(true)
         .open(dir.join(SEGMENT_FILE))?;
-    let mut w = BufWriter::with_capacity(1 << 20, file);
+    let mut w = BufWriter::with_capacity(1 << 20, BlockCrcWriter::new(file, SEGMENT_FILE));
     encode(s, &mut w)?;
-    crate::disk::durable::sync_all(&w.into_inner().map_err(|e| e.into_error())?)?;
-    Ok(())
+    let (file, crcs) = w.into_inner().map_err(|e| e.into_error())?.finish();
+    crate::disk::durable::sync_all(&file)?;
+    Ok(crcs)
+}
+
+/// Encode `s` into `dir/segment.bin` and fsync it. No reader sees `dir` before a manifest names
+/// it, so the file is written in place; the caller syncs the directory.
+#[cfg(any(test, feature = "__internals"))]
+pub fn write(dir: &Path, s: &Segment) -> Result<()> {
+    write_hashed(dir, s).map(drop)
 }
 
 fn corrupt(why: impl std::fmt::Display) -> UltrafineError {

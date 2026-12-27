@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
+use crate::disk::checksum::{BlockCrcWriter, FileChecksums};
 use crate::disk::durable::frame_len_u32;
 use crate::error::{Result, UltrafineError};
 use crate::record_id::RecordId;
@@ -463,27 +464,29 @@ impl PayloadStore {
     }
 
     /// Stream payloads for `slots_to_write` (`None` = tombstone) into `out_path` atomically,
-    /// copying untouched disk frames raw without JSON re-parse/re-serialize. `id_of(slot)` names
-    /// the record in the error for a payload of 4 GiB or more.
-    pub fn write_generation(
+    /// copying untouched disk frames raw without JSON re-parse/re-serialize, and return the spans
+    /// with per-block CRC32s of the written file. `id_of(slot)` names the record in the error for
+    /// a payload of 4 GiB or more.
+    pub(crate) fn write_generation_hashed(
         &self,
         slots_to_write: &[Option<usize>],
         out_path: &Path,
         id_of: impl Fn(usize) -> RecordId,
-    ) -> Result<Vec<Option<PayloadSpan>>> {
+    ) -> Result<(Vec<Option<PayloadSpan>>, FileChecksums)> {
         if let Some(parent) = out_path.parent() {
             fs::create_dir_all(parent)?;
         }
         let tmp = temp_payload_path(out_path);
         let mut spans = Vec::with_capacity(slots_to_write.len());
 
-        {
+        let crcs = {
             let file = OpenOptions::new()
                 .create(true)
                 .write(true)
                 .truncate(true)
                 .open(&tmp.0)?;
-            let mut w = BufWriter::with_capacity(1024 * 1024, file);
+            let mut w =
+                BufWriter::with_capacity(1024 * 1024, BlockCrcWriter::new(file, "payloads.bin"));
             w.write_all(PAYLOAD_MAGIC)?;
             w.write_all(&PAYLOAD_VERSION.to_le_bytes())?;
             let mut offset = PAYLOAD_HEADER_LEN;
@@ -523,10 +526,26 @@ impl PayloadStore {
                 offset += 4 + u64::from(len) + 4;
             }
             w.flush()?;
-            crate::disk::durable::sync_all(&w.into_inner().expect("flushed BufWriter"))?;
-        }
+            let (file, crcs) = w.into_inner().ok().expect("flushed BufWriter").finish();
+            crate::disk::durable::sync_all(&file)?;
+            crcs
+        };
 
         fs::rename(&tmp.0, out_path)?;
-        Ok(spans)
+        Ok((spans, crcs))
+    }
+
+    /// Stream payloads for `slots_to_write` (`None` = tombstone) into `out_path` atomically,
+    /// copying untouched disk frames raw without JSON re-parse/re-serialize. `id_of(slot)` names
+    /// the record in the error for a payload of 4 GiB or more.
+    #[cfg(any(test, feature = "__internals"))]
+    pub fn write_generation(
+        &self,
+        slots_to_write: &[Option<usize>],
+        out_path: &Path,
+        id_of: impl Fn(usize) -> RecordId,
+    ) -> Result<Vec<Option<PayloadSpan>>> {
+        self.write_generation_hashed(slots_to_write, out_path, id_of)
+            .map(|(spans, _)| spans)
     }
 }

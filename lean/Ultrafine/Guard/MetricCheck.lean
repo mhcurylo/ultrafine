@@ -318,6 +318,62 @@ theorem blockOk_later {b : BlockKind} {s lo hi m : Nat} {d c c' : Int}
     BlockOk b s lo hi m d (some c') docs true :=
   ⟨h.1, (skipSpec_later hcc h.2.symm).symm⟩
 
+/-! ### Hybrid tile rejection (`HybridMap::push_tiles`, `ultrafine-guard --mode hybrid-block`) -/
+
+/-- Tile upper bound of the hybrid key `W·d + C·S` at dots `≤ d` and sparse scores `≤ sMax`. -/
+def hybridBlockKey (W C sMax : Nat) (d : Int) : Int :=
+  Int.ofNat W * d + Int.ofNat C * Int.ofNat sMax
+
+theorem hybrid_key_le_blockKey (W C : Nat) {sMax S : Nat} (hS : S ≤ sMax)
+    {x d : Int} (hx : x ≤ d) :
+    (MetricKind.hybrid W C S).key x ≤ hybridBlockKey W C sMax d :=
+  int_add_le_add (int_ofNat_mul_le_mul W hx)
+    (int_ofNat_le_ofNat (Nat.mul_le_mul_left C hS))
+
+/-- Every document of a tile has sparse score at most `sMax`. -/
+def SparseBoundsCert (sMax : Nat) : List Nat → Prop
+  | [] => True
+  | s :: ss => s ≤ sMax ∧ SparseBoundsCert sMax ss
+
+instance instDecidableSparseBoundsCert (sMax : Nat) :
+    ∀ ss : List Nat, Decidable (SparseBoundsCert sMax ss)
+  | [] => isTrue trivial
+  | _ :: ss =>
+    match instDecidableSparseBoundsCert sMax ss with
+    | isTrue h => decidable_of_decidable_of_iff ⟨fun h1 => ⟨h1, h⟩, fun h2 => h2.1⟩
+    | isFalse h => isFalse fun h2 => h h2.2
+
+/-- The tile's sparse bound `sMax` holds for every document of the tile, and the decision is
+    the skip test at `W·d + C·sMax`. -/
+def HybridBlockOk (W C s sMax : Nat) (d : Int) (cut : Option Int)
+    (scores : List Nat) (skip : Bool) : Prop :=
+  SparseBoundsCert sMax scores ∧
+    skip = skipSpec (2 ^ s) (hybridBlockKey W C sMax d) cut
+
+instance instDecidableHybridBlockOk (W C s sMax : Nat) (d : Int) (cut : Option Int)
+    (scores : List Nat) (skip : Bool) :
+    Decidable (HybridBlockOk W C s sMax d cut scores skip) :=
+  inferInstanceAs (Decidable (_ ∧ _))
+
+theorem sparseBoundsCert_mem {sMax : Nat} {ss : List Nat} {S : Nat}
+    (h : SparseBoundsCert sMax ss) (hS : Mem S ss) : S ≤ sMax := by
+  induction hS with
+  | head => exact h.1
+  | tail _ ih => exact ih h.2
+
+/-- A checked hybrid tile drop skips each of its documents at every dot `x ≤ d`. -/
+theorem hybridBlockOk_skips {W C s sMax : Nat} {d cut : Int} {scores : List Nat}
+    (h : HybridBlockOk W C s sMax d (some cut) scores true)
+    {S : Nat} (hS : Mem S scores) {x : Int} (hx : x ≤ d) :
+    skipSpec (2 ^ s) ((MetricKind.hybrid W C S).key x) (some cut) = true :=
+  block_skip_implies_skip (hybrid_key_le_blockKey W C (sparseBoundsCert_mem h.1 hS) hx) h.2.symm
+
+/-- A checked hybrid tile drop at `c` remains valid at every higher cutoff `c'`. -/
+theorem hybridBlockOk_later {W C s sMax : Nat} {d c c' : Int} {scores : List Nat}
+    (hcc : c ≤ c') (h : HybridBlockOk W C s sMax d (some c) scores true) :
+    HybridBlockOk W C s sMax d (some c') scores true :=
+  ⟨h.1, (skipSpec_later hcc h.2.symm).symm⟩
+
 /-! ### Merged block bounds (`BlockBound::over`) and per-doc `e_max` pre-skip -/
 
 /-- Minimum of two naturals without `propext`. -/

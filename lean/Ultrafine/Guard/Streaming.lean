@@ -1229,6 +1229,19 @@ theorem block_drop_is_push {b : BlockKind} {s lo hi mn : Nat} {d : Int} {docs : 
   | none => rw [hcut] at h; exact h.2
   | some c => rw [hcut] at h; exact (blockOk_skips h hd hx).symm
 
+/-- Every document of a dropped hybrid tile whose upper end `v + e` is at most the tested dot `d`
+    would have left the accumulator unchanged. -/
+theorem hybrid_block_drop_is_push {W C s sMax : Nat} {d : Int} {scores : List Nat}
+    (st : Stream) (h : HybridBlockOk W C s sMax d st.cut scores true) {S : Nat}
+    (hS : Mem S scores) {v : Int} {e : Nat} (hx : v + Int.ofNat e ≤ d) (k i : Nat) {cq : Int}
+    {rq2 : Nat} (hc : FloorCert (2 ^ s) ((MetricKind.hybrid W C S).key v) cq)
+    (hr : RadiusCert (2 ^ s) ((MetricKind.hybrid W C S).radius e) rq2) :
+    st.push k (i, ⟨cq, rq2⟩) = st := by
+  refine lazy_skip_is_push (.hybrid W C S) s v e k i st ⟨cq, rq2, true⟩ ⟨hc, hr, ?_⟩ rfl
+  cases hcut : st.cut with
+  | none => rw [hcut] at h; exact h.2
+  | some c => rw [hcut] at h; exact (hybridBlockOk_skips h hS hx).symm
+
 /-- Cosine (identity map): when `v < c - eMax`, `v + eMax < c`. -/
 theorem cosine_lazy_v_thresh_sound (v c : Int) (eMax : Nat)
     (h : v < c - Int.ofNat eMax) : v + Int.ofNat eMax < c := by
@@ -1309,6 +1322,16 @@ theorem block_drop_is_push_later {b : BlockKind} {s lo hi mn : Nat} {d c c' : In
     (hr : RadiusCert (2 ^ s) ((b.doc doc.1 doc.2).radius e) rq2) :
     st.push k (i, ⟨cq, rq2⟩) = st :=
   block_drop_is_push st (by rw [hcut]; exact blockOk_later hcc h) hd hx k i hc hr
+
+/-- [`hybrid_block_drop_is_push`] for a tile dropped at an earlier cutoff `c`. -/
+theorem hybrid_block_drop_is_push_later {W C s sMax : Nat} {d c c' : Int}
+    {scores : List Nat} (st : Stream) (h : HybridBlockOk W C s sMax d (some c) scores true)
+    (hcut : st.cut = some c') (hcc : c ≤ c') {S : Nat} (hS : Mem S scores) {v : Int}
+    {e : Nat} (hx : v + Int.ofNat e ≤ d) (k i : Nat) {cq : Int} {rq2 : Nat}
+    (hc : FloorCert (2 ^ s) ((MetricKind.hybrid W C S).key v) cq)
+    (hr : RadiusCert (2 ^ s) ((MetricKind.hybrid W C S).radius e) rq2) :
+    st.push k (i, ⟨cq, rq2⟩) = st :=
+  hybrid_block_drop_is_push st (by rw [hcut]; exact hybridBlockOk_later hcc h) hS hx k i hc hr
 
 /-- `StreamingTopK::cosine_lazy_v_thresh`: the engine skips a document with `v` below it. `-2^63`,
     below which there is no `i64`, stands for "never", as when there is no cutoff yet. -/

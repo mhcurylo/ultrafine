@@ -6,7 +6,7 @@ use super::options::Durability;
 use super::persist::{fresh_layout_epoch, map_written, write_segment};
 use super::types::ExactVector;
 use super::vectors::Vectors;
-use crate::disk::checksum::read_checksums;
+use crate::disk::checksum::ChecksumTable;
 use crate::disk::config::{FsyncPolicy, StoreConfig};
 use crate::disk::manifest::{
     FORMAT_VERSION, Manifest, Staging, cleanup_orphaned_files, gen_dir_name, next_gen_id,
@@ -31,6 +31,15 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+/// One full generation staged into a directory and ready to commit.
+struct StagedGen {
+    manifest: Manifest,
+    gen_dir: PathBuf,
+    spans: Vec<Option<PayloadSpan>>,
+    table: ChecksumTable,
+    wal: WalWriter,
+}
 
 /// One published version of the store. A clone shares every column (copy-on-write), so a clone
 /// costs `O(slots / 4096)` reference-count increments; see [`crate::util::cow_vec`].
@@ -479,26 +488,29 @@ impl StoreInner {
         self.register_pushed_slot(slot, id, doc_id, norm_q20, payload, sparse)
     }
 
-    /// Write this version's Main files into `gen_dir`. `proceed` runs between files; its error
-    /// ends the write and is returned.
+    /// Write this version's Main files into `gen_dir`, returning the payload spans and the
+    /// streaming block checksums written to `checksums.bin`. `proceed` runs between files; its
+    /// error ends the write and is returned.
     pub(super) fn save_gen_files(
         &self,
         gen_dir: &Path,
         proceed: impl Fn() -> Result<()>,
-    ) -> Result<Vec<Option<PayloadSpan>>> {
+    ) -> Result<(Vec<Option<PayloadSpan>>, ChecksumTable)> {
         fs::create_dir_all(gen_dir)?;
+        let mut files = Vec::with_capacity(5);
         if let Some(v) = &self.vectors {
-            v.save(gen_dir)?;
+            files.extend(v.save(gen_dir)?);
         }
         proceed()?;
         let slots_to_write: Vec<Option<usize>> = (0..self.tombstones.len())
             .map(|s| (!self.tombstones.get(s)).then_some(s))
             .collect();
-        let spans = self.payloads.write_generation(
+        let (spans, payload_crcs) = self.payloads.write_generation_hashed(
             &slots_to_write,
             &gen_dir.join("payloads.bin"),
             |s| self.slot_to_id[s],
         )?;
+        files.push(payload_crcs);
         proceed()?;
         let segment = Segment {
             from: 0,
@@ -513,22 +525,24 @@ impl StoreInner {
             expiries: self.expiry.entries(),
             tombstone_words: self.tombstones.words(),
         };
-        write_segment(gen_dir, &segment, |path| self.sparse.write(path))?;
-        Ok(segment.payload_spans)
+        let table = write_segment(gen_dir, &segment, files, |path| self.sparse.write(path))?;
+        Ok((segment.payload_spans, table))
     }
 
     /// Write this version as generation `gen_id` with a fresh WAL into `staging`, ready to commit.
-    fn stage_generation(
-        &self,
-        staging: &mut Staging,
-        gen_id: u64,
-    ) -> Result<(Manifest, PathBuf, Vec<Option<PayloadSpan>>, WalWriter)> {
+    fn stage_generation(&self, staging: &mut Staging, gen_id: u64) -> Result<StagedGen> {
         let gen_dir = staging.claim(&gen_dir_name(gen_id))?;
-        let spans = self.save_gen_files(&gen_dir, || Ok(()))?;
+        let (spans, table) = self.save_gen_files(&gen_dir, || Ok(()))?;
         let wal = self.stage_wal(staging, gen_id)?;
         let manifest = self.manifest(gen_id, gen_id, Vec::new());
         staging.ready(&manifest)?;
-        Ok((manifest, gen_dir, spans, wal))
+        Ok(StagedGen {
+            manifest,
+            gen_dir,
+            spans,
+            table,
+            wal,
+        })
     }
 
     /// The empty WAL of checkpoint `gen_id`.
@@ -546,9 +560,9 @@ impl StoreInner {
             0
         };
         let mut staging = Staging::new(dir);
-        let (manifest, ..) = self.stage_generation(&mut staging, next_gen_id(old_gen)?)?;
+        let staged = self.stage_generation(&mut staging, next_gen_id(old_gen)?)?;
         staging.commit()?;
-        let _ = cleanup_orphaned_files(dir, &manifest);
+        let _ = cleanup_orphaned_files(dir, &staged.manifest);
         Ok(())
     }
 
@@ -580,13 +594,18 @@ impl StoreInner {
         let files = if let Some(plan) = self.chunk_plan() {
             CheckpointFiles::Delta(self.write_chunk(&mut staging, plan)?)
         } else {
-            let (manifest, gen_dir, spans, wal) =
-                self.stage_generation(&mut staging, next_gen_id(self.gen_id)?)?;
+            let StagedGen {
+                manifest,
+                gen_dir,
+                spans,
+                table,
+                wal,
+            } = self.stage_generation(&mut staging, next_gen_id(self.gen_id)?)?;
             // Map the new files here, so the install is a swap of fields.
             let vectors = match self.vectors.as_ref() {
                 Some(_) if self.use_mmap => {
                     let norms = self.doc_norms_q20.to_vec();
-                    Some(Vectors::new(map_written(&gen_dir)?, &norms)?)
+                    Some(Vectors::new(map_written(&gen_dir, &table)?, &norms)?)
                 }
                 _ => None,
             };
@@ -900,12 +919,15 @@ impl StoreInner {
             let next_gen = next_gen_id(self.gen_id)?;
             let staging = staging.insert(Staging::new(&dir));
             let gen_dir = staging.claim(&gen_dir_name(next_gen))?;
-            let index = vectors.gather_to_dir(&live_slots, &gen_dir, self.use_mmap)?;
+            let (index, vec_crcs) = vectors.gather_to_dir(&live_slots, &gen_dir, self.use_mmap)?;
             let opt_slots: Vec<Option<usize>> = live_slots.iter().copied().map(Some).collect();
             let payload_path = gen_dir.join("payloads.bin");
-            let spans = self
-                .payloads
-                .write_generation(&opt_slots, &payload_path, |s| self.slot_to_id[s])?;
+            let (spans, payload_crcs) =
+                self.payloads
+                    .write_generation_hashed(&opt_slots, &payload_path, |s| self.slot_to_id[s])?;
+            let mut files = Vec::with_capacity(5);
+            files.extend(vec_crcs);
+            files.push(payload_crcs);
             let segment = Segment {
                 from: 0,
                 dim: self.dim,
@@ -919,8 +941,8 @@ impl StoreInner {
                 expiries: expiry.entries(),
                 tombstone_words,
             };
-            write_segment(&gen_dir, &segment, |path| sparse.write(path))?;
-            index.record_exact_blocks(&read_checksums(&gen_dir)?)?;
+            let table = write_segment(&gen_dir, &segment, files, |path| sparse.write(path))?;
+            index.record_exact_blocks(&table)?;
             slot_to_id = segment.ids;
             slot_to_doc_id = segment.doc_ids;
             norms = segment.doc_norms_q20;

@@ -11,7 +11,9 @@
 use super::exact::{ExactStore, open_exact_file};
 use super::rows::QuantRows;
 use super::{VerifiedIndex, ceilsqrt_u64, padded_dim_for};
-use crate::disk::checksum::{ChecksumTable, CrcWriter, VerifyingReader};
+use crate::disk::checksum::{
+    BlockCrcWriter, ChecksumTable, CrcWriter, FileChecksums, VerifyingReader,
+};
 use crate::error::{Result, UltrafineError};
 use crate::simd::TILE_DOCS;
 use crate::simd::quantize::MAX_STEP;
@@ -313,19 +315,22 @@ pub(super) fn write_ufv_file(
     logical_dim: usize,
     padded_dim: usize,
     rows: &QuantRows,
-) -> Result<()> {
+) -> Result<FileChecksums> {
     let logical_dim_u32 =
         u32::try_from(logical_dim).map_err(|_| UltrafineError::InvalidDim { dim: logical_dim })?;
     let padded_dim_u32 =
         u32::try_from(padded_dim).map_err(|_| UltrafineError::InvalidDim { dim: logical_dim })?;
     let ufv_tmp = temp_sibling_path(ufv_path);
-    {
+    let crcs = {
         let file = OpenOptions::new()
             .create(true)
             .write(true)
             .truncate(true)
             .open(&ufv_tmp)?;
-        let mut w = CrcWriter::new(BufWriter::with_capacity(4 * 1024 * 1024, file));
+        let mut w = CrcWriter::new(BufWriter::with_capacity(
+            4 * 1024 * 1024,
+            BlockCrcWriter::new(file, "index.ufv"),
+        ));
 
         w.write_all(UFV3_MAGIC)?;
         w.write_all(&UFV3_VERSION.to_le_bytes())?;
@@ -349,22 +354,24 @@ pub(super) fn write_ufv_file(
         write_le_slice(&mut w, &rows.u_sq)?;
         let mut w = w.finish()?;
         w.flush()?;
-        crate::disk::durable::sync_all(&w.into_inner().expect("flushed BufWriter"))?;
-    }
+        let (file, crcs) = w.into_inner().ok().expect("flushed BufWriter").finish();
+        crate::disk::durable::sync_all(&file)?;
+        crcs
+    };
     fs::rename(&ufv_tmp, ufv_path)?;
-    Ok(())
+    Ok(crcs)
 }
 
 impl VerifiedIndex {
-    /// Persist the compressed index (`index.ufv` in `UFV3` format) and exact fallback vectors
-    /// (`exact_i16.bin`) to `dir` atomically via temp-file + `fs::rename`.
-    ///
-    /// # Errors
-    /// `Io` when a file cannot be written, synced or renamed; `CorruptIndex` when a block of a
-    /// mapped `exact_i16.bin` fails its recorded CRC32.
-    pub fn save(&self, dir: &Path) -> Result<()> {
+    /// Persist `index.ufv` and `exact_i16.bin` to `dir`, returning per-block CRC32s of the files
+    /// written (`None` for `exact_i16.bin` only when `dir/exact_i16.bin` is already this index's
+    /// mapped file).
+    pub(crate) fn save_with_checksums(
+        &self,
+        dir: &Path,
+    ) -> Result<(FileChecksums, Option<FileChecksums>)> {
         fs::create_dir_all(dir)?;
-        write_ufv_file(
+        let ufv_crcs = write_ufv_file(
             &dir.join("index.ufv"),
             self.logical_dim,
             self.padded_dim,
@@ -373,15 +380,18 @@ impl VerifiedIndex {
         let exact_path = dir.join("exact_i16.bin");
 
         // By file identity, not by path: another build may have replaced the file at that path.
-        if !self.exact.is_file(&exact_path) {
+        let exact_crcs = if !self.exact.is_file(&exact_path) {
             let exact_tmp = temp_sibling_path(&exact_path);
-            {
+            let crcs = {
                 let ef = OpenOptions::new()
                     .create(true)
                     .write(true)
                     .truncate(true)
                     .open(&exact_tmp)?;
-                let mut ew = BufWriter::with_capacity(4 * 1024 * 1024, ef);
+                let mut ew = BufWriter::with_capacity(
+                    4 * 1024 * 1024,
+                    BlockCrcWriter::new(ef, "exact_i16.bin"),
+                );
                 match &self.exact {
                     ExactStore::Mmap { mmap, .. } => mmap.write_checked(&mut ew)?,
                     ExactStore::MmapPlusDelta {
@@ -397,12 +407,28 @@ impl VerifiedIndex {
                     }
                 }
                 ew.flush()?;
-                crate::disk::durable::sync_all(&ew.into_inner().expect("flushed BufWriter"))?;
-            }
+                let (file, crcs) = ew.into_inner().ok().expect("flushed BufWriter").finish();
+                crate::disk::durable::sync_all(&file)?;
+                crcs
+            };
             fs::rename(&exact_tmp, &exact_path)?;
-        }
+            Some(crcs)
+        } else {
+            None
+        };
 
-        Ok(())
+        Ok((ufv_crcs, exact_crcs))
+    }
+
+    /// Persist the compressed index (`index.ufv` in `UFV3` format) and exact fallback vectors
+    /// (`exact_i16.bin`) to `dir` atomically via temp-file + `fs::rename`.
+    ///
+    /// # Errors
+    /// `Io` when a file cannot be written, synced or renamed; `CorruptIndex` when a block of a
+    /// mapped `exact_i16.bin` fails its recorded CRC32.
+    #[cfg(any(test, feature = "__internals"))]
+    pub fn save(&self, dir: &Path) -> Result<()> {
+        self.save_with_checksums(dir).map(drop)
     }
 
     /// Load an index saved by [`Self::save`] from `dir`, the bytes of `index.ufv` checked as

@@ -5,6 +5,7 @@ use super::exact::{ExactStore, open_exact_file};
 use super::rows::QuantRows;
 use super::ufv;
 use super::ufv::{temp_sibling_path, write_ufv_file};
+use crate::disk::checksum::{BlockCrcWriter, FileChecksums};
 use crate::error::Result;
 use std::fs::{self, OpenOptions};
 use std::io::{BufWriter, Write};
@@ -92,17 +93,18 @@ impl VerifiedIndex {
 
     /// Write the rows `live_slots` of `parts` (laid out as in [`Self::gather_quantized`]) to
     /// `out_dir` (`index.ufv` + `exact_i16.bin`, each by temp file + `sync_all` + rename) with
-    /// `O(padded_dim)` exact-row scratch and no re-quantization.
+    /// `O(padded_dim)` exact-row scratch and no re-quantization, returning the gathered rows and
+    /// per-block CRC32s of both files.
     pub(crate) fn write_gathered(
         parts: &[&Self],
         bases: &[usize],
         live_slots: &[usize],
         out_dir: &Path,
-    ) -> Result<QuantRows> {
+    ) -> Result<(QuantRows, [FileChecksums; 2])> {
         let first = parts[0];
         fs::create_dir_all(out_dir)?;
         let rows = Self::gather_quantized(parts, bases, live_slots);
-        write_ufv_file(
+        let ufv_crcs = write_ufv_file(
             &out_dir.join("index.ufv"),
             first.logical_dim,
             first.padded_dim,
@@ -110,13 +112,14 @@ impl VerifiedIndex {
         )?;
         let exact_path = out_dir.join("exact_i16.bin");
         let exact_tmp = temp_sibling_path(&exact_path);
-        {
+        let exact_crcs = {
             let ef = OpenOptions::new()
                 .create(true)
                 .write(true)
                 .truncate(true)
                 .open(&exact_tmp)?;
-            let mut ew = BufWriter::with_capacity(4 * 1024 * 1024, ef);
+            let mut ew =
+                BufWriter::with_capacity(4 * 1024 * 1024, BlockCrcWriter::new(ef, "exact_i16.bin"));
             let mut scratch = vec![0i16; first.padded_dim];
             let mut exact: Vec<_> = parts.iter().map(|p| p.row_copier()).collect();
             for &slot in live_slots {
@@ -124,23 +127,26 @@ impl VerifiedIndex {
                 ufv::write_le_slice(&mut ew, exact[p].row(s, &mut scratch)?)?;
             }
             ew.flush()?;
-            crate::disk::durable::sync_all(&ew.into_inner().expect("flushed BufWriter"))?;
-        }
+            let (file, crcs) = ew.into_inner().ok().expect("flushed BufWriter").finish();
+            crate::disk::durable::sync_all(&file)?;
+            crcs
+        };
         fs::rename(&exact_tmp, &exact_path)?;
-        Ok(rows)
+        Ok((rows, [ufv_crcs, exact_crcs]))
     }
 
-    /// [`Self::write_gathered`], then the written index, its exact rows mapped when `use_mmap`.
+    /// [`Self::write_gathered`], then the written index, its exact rows mapped when `use_mmap`,
+    /// along with per-block CRC32s of `index.ufv` and `exact_i16.bin`.
     pub(crate) fn gather_to_dir(
         parts: &[&Self],
         bases: &[usize],
         live_slots: &[usize],
         out_dir: &Path,
         use_mmap: bool,
-    ) -> Result<Self> {
+    ) -> Result<(Self, [FileChecksums; 2])> {
         let first = parts[0];
         let n_live = live_slots.len();
-        let rows = Self::write_gathered(parts, bases, live_slots, out_dir)?;
+        let (rows, crcs) = Self::write_gathered(parts, bases, live_slots, out_dir)?;
         let expected_exact_bytes = n_live * first.padded_dim * 2;
         let exact = open_exact_file(
             out_dir.join("exact_i16.bin"),
@@ -149,14 +155,17 @@ impl VerifiedIndex {
             use_mmap,
             None,
         )?;
-        Ok(Self {
-            logical_dim: first.logical_dim,
-            padded_dim: first.padded_dim,
-            n_blocks: first.n_blocks,
-            n_docs: n_live,
-            rows,
-            max_rd: OnceLock::new(),
-            exact,
-        })
+        Ok((
+            Self {
+                logical_dim: first.logical_dim,
+                padded_dim: first.padded_dim,
+                n_blocks: first.n_blocks,
+                n_docs: n_live,
+                rows,
+                max_rd: OnceLock::new(),
+                exact,
+            },
+            crcs,
+        ))
     }
 }

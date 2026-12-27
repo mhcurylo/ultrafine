@@ -6,6 +6,7 @@ use std::fs;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
+use crate::disk::checksum::{BlockCrcWriter, FileChecksums};
 use crate::error::{Result, UltrafineError};
 #[cfg(feature = "__internals")]
 use crate::types::TiePolicy;
@@ -90,6 +91,7 @@ impl SparseCands<'_> {
 }
 
 /// Per-slot sparse scores, in the narrowest accumulator that holds every score.
+#[cfg(any(test, feature = "__internals"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SlotScores {
     U32(Vec<u32>),
@@ -302,6 +304,7 @@ impl SparseIndex {
 
     /// The exact score `Σ q_j·w_j` of every slot (`0` without a shared term), its maximum, and
     /// the postings read. Scores are `u32` when `Σ q_j·max_w_j` fits, else `u64`.
+    #[cfg(any(test, feature = "__internals"))]
     #[must_use]
     pub fn scores_all(&self, query: &SparseVector) -> (SlotScores, u64, usize) {
         let terms: Vec<(u16, &Postings)> = query
@@ -469,12 +472,14 @@ impl SparseIndex {
         }
     }
 
-    /// Persist the rows (`UFS1`): magic, version, `n_slots`, `nnz` (u64 LE), the `n_slots + 1`
-    /// row offsets (u64), the term ids (u32) and weights (u16).
-    pub fn write(&self, path: &Path) -> Result<()> {
+    /// Persist the rows (`UFS1`) and return per-block CRC32s of the written file.
+    pub(crate) fn write_hashed(&self, path: &Path) -> Result<FileChecksums> {
         let tmp = path.with_extension("bin.tmp");
-        {
-            let mut w = BufWriter::new(fs::File::create(&tmp)?);
+        let crcs = {
+            let mut w = BufWriter::new(BlockCrcWriter::new(
+                fs::File::create(&tmp)?,
+                super::SPARSE_FILE,
+            ));
             w.write_all(MAGIC)?;
             w.write_all(&VERSION.to_le_bytes())?;
             w.write_all(&(self.n_slots() as u64).to_le_bytes())?;
@@ -488,10 +493,19 @@ impl SparseIndex {
             for &x in &self.weights {
                 w.write_all(&x.to_le_bytes())?;
             }
-            crate::disk::durable::sync_all(&w.into_inner().map_err(|e| e.into_error())?)?;
-        }
+            let (file, crcs) = w.into_inner().map_err(|e| e.into_error())?.finish();
+            crate::disk::durable::sync_all(&file)?;
+            crcs
+        };
         fs::rename(tmp, path)?;
-        Ok(())
+        Ok(crcs)
+    }
+
+    /// Persist the rows (`UFS1`): magic, version, `n_slots`, `nnz` (u64 LE), the `n_slots + 1`
+    /// row offsets (u64), the term ids (u32) and weights (u16).
+    #[cfg(any(test, feature = "__internals"))]
+    pub fn write(&self, path: &Path) -> Result<()> {
+        self.write_hashed(path).map(drop)
     }
 
     /// Decode and validate the bytes of `sparse.bin`; it must describe exactly `n_slots` rows.

@@ -344,6 +344,31 @@ theorem block_drop_monotone_in_cutoff {b : BlockKind} {s lo hi m : Nat} {d c c' 
     BlockOk b s lo hi m d (some c') docs true :=
   blockOk_later hcc h
 
+/-! ## Hybrid tile test check (`ultrafine-guard --mode hybrid-block`) -/
+
+example (W C sMax : Nat) (d : Int) :
+    hybridBlockKey W C sMax d = Int.ofNat W * d + Int.ofNat C * Int.ofNat sMax := rfl
+example (sMax : Nat) : SparseBoundsCert sMax [] = True := rfl
+example (sMax S : Nat) (ss : List Nat) :
+    SparseBoundsCert sMax (S :: ss) = (S ≤ sMax ∧ SparseBoundsCert sMax ss) := rfl
+example (W C s sMax : Nat) (d : Int) (cut : Option Int) (scores : List Nat) (skip : Bool) :
+    HybridBlockOk W C s sMax d cut scores skip ↔
+      (SparseBoundsCert sMax scores ∧
+        skip = skipSpec (2 ^ s) (hybridBlockKey W C sMax d) cut) := Iff.rfl
+
+/-- A checked hybrid tile drop skips each of its documents at every dot `x ≤ d`. -/
+theorem hybrid_block_checked_skip {W C s sMax : Nat} {d cut : Int} {scores : List Nat}
+    (h : HybridBlockOk W C s sMax d (some cut) scores true)
+    {S : Nat} (hS : Mem S scores) {x : Int} (hx : x ≤ d) :
+    skipSpec (2 ^ s) ((MetricKind.hybrid W C S).key x) (some cut) = true :=
+  hybridBlockOk_skips h hS hx
+
+/-- A checked hybrid tile drop at `c` remains valid at every higher cutoff `c'`. -/
+theorem hybrid_block_drop_monotone_in_cutoff {W C s sMax : Nat} {d c c' : Int}
+    {scores : List Nat} (hcc : c ≤ c') (h : HybridBlockOk W C s sMax d (some c) scores true) :
+    HybridBlockOk W C s sMax d (some c') scores true :=
+  hybridBlockOk_later hcc h
+
 /-! ## Merged block bounds (`BlockBound::over`) and per-doc `e_max` pre-skip -/
 
 example (a b : Nat) : natMin a b = (if _ : a ≤ b then a else b) := rfl

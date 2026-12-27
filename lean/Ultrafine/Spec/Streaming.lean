@@ -219,6 +219,26 @@ theorem block_drop_is_push_later {b : BlockKind} {s lo hi mn : Nat} {d c c' : In
     st.push k (i, ⟨cq, rq2⟩) = st :=
   Ultrafine.block_drop_is_push_later st h hcut hcc hd hx k i hc hr
 
+/-- Every document of a dropped hybrid tile whose upper end `v + e` is at most the tested dot `d`
+    leaves the accumulator unchanged. -/
+theorem hybrid_block_drop_is_push {W C s sMax : Nat} {d : Int} {scores : List Nat}
+    (st : Stream) (h : HybridBlockOk W C s sMax d st.cut scores true) {S : Nat}
+    (hS : Mem S scores) {v : Int} {e : Nat} (hx : v + Int.ofNat e ≤ d) (k i : Nat) {cq : Int}
+    {rq2 : Nat} (hc : FloorCert (2 ^ s) ((MetricKind.hybrid W C S).key v) cq)
+    (hr : RadiusCert (2 ^ s) ((MetricKind.hybrid W C S).radius e) rq2) :
+    st.push k (i, ⟨cq, rq2⟩) = st :=
+  Ultrafine.hybrid_block_drop_is_push st h hS hx k i hc hr
+
+/-- `hybrid_block_drop_is_push` for a tile dropped at an earlier cutoff `c`. -/
+theorem hybrid_block_drop_is_push_later {W C s sMax : Nat} {d c c' : Int}
+    {scores : List Nat} (st : Stream) (h : HybridBlockOk W C s sMax d (some c) scores true)
+    (hcut : st.cut = some c') (hcc : c ≤ c') {S : Nat} (hS : Mem S scores) {v : Int}
+    {e : Nat} (hx : v + Int.ofNat e ≤ d) (k i : Nat) {cq : Int} {rq2 : Nat}
+    (hc : FloorCert (2 ^ s) ((MetricKind.hybrid W C S).key v) cq)
+    (hr : RadiusCert (2 ^ s) ((MetricKind.hybrid W C S).radius e) rq2) :
+    st.push k (i, ⟨cq, rq2⟩) = st :=
+  Ultrafine.hybrid_block_drop_is_push_later st h hcut hcc hS hx k i hc hr
+
 /-- Cosine threshold form: `v < c - eMax` implies `v + eMax < c`. -/
 theorem cosine_lazy_v_thresh_sound (v c : Int) (eMax : Nat)
     (h : v < c - Int.ofNat eMax) : v + Int.ofNat eMax < c :=

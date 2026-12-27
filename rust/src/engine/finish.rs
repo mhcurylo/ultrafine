@@ -1,7 +1,7 @@
 //! Stages 2-3 of a search: refinement and certification of Stage-1 survivors.
 
 use super::certify::{SearchCertificate, StreamingPartition, TieOrder, certify_topk_scores};
-use super::exact::after_exact_reads;
+use super::exact::ExactReadProbe;
 use super::metric::ScoreMap;
 use super::query::PreparedQuery;
 use super::scan::{PREFETCH_WINDOW, Seg};
@@ -134,6 +134,12 @@ impl VerifiedIndex {
         };
         let mut boundary_scored: Vec<(usize, i64, i128)> = Vec::with_capacity(boundary.len());
         let mut final_pairs: Vec<(usize, i64, i128)> = Vec::with_capacity(eff_k);
+        let reads_mmap = !docs_to_read.is_empty()
+            && segs.iter().any(|s| s.index.exact.is_mmap())
+            && docs_to_read
+                .iter()
+                .any(|&(_, si, _, _)| segs[si].index.exact.is_mmap());
+        let probe = ExactReadProbe::start(reads_mmap);
         for (i, &(gdoc, si, doc, is_winner)) in docs_to_read.iter().enumerate() {
             hint_ahead(i);
             let scored = keyed(gdoc, si, doc);
@@ -144,7 +150,7 @@ impl VerifiedIndex {
             }
             exact_reads += 1;
         }
-        after_exact_reads(segs.iter().map(|seg| &seg.index.exact));
+        probe.finish(segs.iter().map(|seg| &seg.index.exact));
         boundary_scored.sort_unstable_by(by_key);
 
         let need = eff_k.saturating_sub(sure_winners.len());

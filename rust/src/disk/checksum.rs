@@ -53,6 +53,75 @@ impl<W: Write> Write for CrcWriter<W> {
     }
 }
 
+/// A writer that records the byte length and per-block CRC32s (`BLOCK_BYTES` each) of every byte
+/// `inner` accepted.
+pub(crate) struct BlockCrcWriter<W> {
+    inner: W,
+    name: String,
+    block_bytes: usize,
+    file_len: u64,
+    filled: usize,
+    hasher: crc32fast::Hasher,
+    block_crcs: Vec<u32>,
+}
+
+impl<W: Write> BlockCrcWriter<W> {
+    pub(crate) fn new(inner: W, name: impl Into<String>) -> Self {
+        Self::with_block_bytes(inner, name, BLOCK_BYTES)
+    }
+
+    fn with_block_bytes(inner: W, name: impl Into<String>, block_bytes: usize) -> Self {
+        Self {
+            inner,
+            name: name.into(),
+            block_bytes,
+            file_len: 0,
+            filled: 0,
+            hasher: crc32fast::Hasher::new(),
+            block_crcs: Vec::new(),
+        }
+    }
+
+    fn feed(&mut self, mut bytes: &[u8]) {
+        self.file_len += bytes.len() as u64;
+        while !bytes.is_empty() {
+            let take = (self.block_bytes - self.filled).min(bytes.len());
+            self.hasher.update(&bytes[..take]);
+            self.filled += take;
+            bytes = &bytes[take..];
+            if self.filled == self.block_bytes {
+                self.block_crcs
+                    .push(std::mem::take(&mut self.hasher).finalize());
+                self.filled = 0;
+            }
+        }
+    }
+
+    /// Finalize the trailing partial block (if any) and return `(inner, FileChecksums)`.
+    pub(crate) fn finish(mut self) -> (W, FileChecksums) {
+        if self.filled > 0 {
+            self.block_crcs.push(self.hasher.finalize());
+        }
+        let crcs = FileChecksums {
+            name: self.name,
+            file_len: self.file_len,
+            block_crcs: self.block_crcs,
+        };
+        (self.inner, crcs)
+    }
+}
+
+impl<W: Write> Write for BlockCrcWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.feed(&buf[..n]);
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
 /// Sidecar file name inside a generation directory.
 pub const CHECKSUMS_FILE: &str = "checksums.bin";
 /// Checksummed block size in bytes.
@@ -154,6 +223,7 @@ fn corrupt(msg: impl Into<String>) -> UltrafineError {
 }
 
 /// Read `path` sequentially and return the CRC32 of each `block_bytes` block.
+#[cfg(any(test, feature = "__internals"))]
 fn hash_file_blocks(path: &Path, block_bytes: usize) -> Result<FileChecksums> {
     let mut file = File::open(path)?;
     let file_len = file.metadata()?.len();
@@ -178,16 +248,18 @@ fn hash_file_blocks(path: &Path, block_bytes: usize) -> Result<FileChecksums> {
     })
 }
 
-/// Hash every present [`COVERED_FILES`] entry of `gen_dir` and durably write the sidecar
-/// (temp file + `sync_all` + rename). The caller syncs the directory.
-pub fn write_checksums(gen_dir: &Path) -> Result<()> {
-    let mut files = Vec::new();
-    for name in COVERED_FILES {
-        let path = gen_dir.join(name);
-        if path.exists() {
-            files.push(hash_file_blocks(&path, BLOCK_BYTES)?);
-        }
-    }
+/// Durably write `checksums.bin` in `gen_dir` from precomputed per-file block CRCs (ordered to
+/// match [`COVERED_FILES`]) and return the table. The caller syncs the directory.
+pub(crate) fn write_checksums_table(
+    gen_dir: &Path,
+    mut files: Vec<FileChecksums>,
+) -> Result<ChecksumTable> {
+    files.sort_by_key(|f| {
+        COVERED_FILES
+            .iter()
+            .position(|&c| c == f.name)
+            .expect("covered file name")
+    });
     let mut out = Vec::new();
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&VERSION.to_le_bytes());
@@ -218,7 +290,24 @@ pub fn write_checksums(gen_dir: &Path) -> Result<()> {
         crate::disk::durable::sync_all(&w.into_inner().expect("flushed BufWriter"))?;
     }
     fs::rename(&tmp, &target)?;
-    Ok(())
+    Ok(ChecksumTable {
+        block_bytes: BLOCK_BYTES,
+        files,
+    })
+}
+
+/// Hash every present [`COVERED_FILES`] entry of `gen_dir` and durably write the sidecar
+/// (temp file + `sync_all` + rename). The caller syncs the directory.
+#[cfg(any(test, feature = "__internals"))]
+pub fn write_checksums(gen_dir: &Path) -> Result<()> {
+    let mut files = Vec::new();
+    for name in COVERED_FILES {
+        let path = gen_dir.join(name);
+        if path.exists() {
+            files.push(hash_file_blocks(&path, BLOCK_BYTES)?);
+        }
+    }
+    write_checksums_table(gen_dir, files).map(drop)
 }
 
 struct Reader<'a> {
@@ -462,5 +551,49 @@ mod tests {
         let got = w.into_inner().map_err(drop).unwrap().finish().unwrap().0;
         let crc = crc32fast::hash(body).to_le_bytes();
         assert_eq!(got, [&body[..], &crc].concat());
+    }
+
+    /// Streaming `BlockCrcWriter` agrees with `hash_file_blocks` and `write_checksums` across
+    /// empty files, sub-block files, exact block multiples, multi-block tails, short writes, and
+    /// out-of-order table registration.
+    #[test]
+    fn block_crc_writer_matches_disk_rehash_at_boundaries() {
+        for &len in &[0usize, 1, 7, 16, 17, 32, 33, 65] {
+            let body: Vec<u8> = (0..len).map(|i| (i * 37 + 13) as u8).collect();
+            let mut w = BlockCrcWriter::with_block_bytes(Short(Vec::new()), "exact_i16.bin", 16);
+            w.write_all(&body).unwrap();
+            w.flush().unwrap();
+            let (out, crcs) = w.finish();
+            assert_eq!(out.0, body);
+            assert_eq!(crcs.file_len, len as u64);
+            let expected: Vec<u32> = body.chunks(16).map(crc32fast::hash).collect();
+            assert_eq!(crcs.block_crcs, expected, "len {len}");
+        }
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut streamed = Vec::new();
+        for (name, len) in [
+            ("sparse.bin", 123usize),
+            ("exact_i16.bin", BLOCK_BYTES * 2),
+            ("payloads.bin", BLOCK_BYTES + 17),
+            ("index.ufv", 0),
+            ("segment.bin", 42),
+        ] {
+            let data: Vec<u8> = (0..len)
+                .map(|i| (i.wrapping_mul(29) ^ 0x5a) as u8)
+                .collect();
+            let path = tmp.path().join(name);
+            let mut w = BufWriter::new(BlockCrcWriter::new(File::create(&path).unwrap(), name));
+            w.write_all(&data).unwrap();
+            w.flush().unwrap();
+            let (_, crcs) = w.into_inner().ok().unwrap().finish();
+            streamed.push(crcs);
+        }
+        let table = write_checksums_table(tmp.path(), streamed).unwrap();
+        let streamed_bytes = fs::read(tmp.path().join(CHECKSUMS_FILE)).unwrap();
+        write_checksums(tmp.path()).unwrap();
+        let rehashed_bytes = fs::read(tmp.path().join(CHECKSUMS_FILE)).unwrap();
+        assert_eq!(streamed_bytes, rehashed_bytes);
+        assert_eq!(read_checksums(tmp.path()).unwrap(), table);
     }
 }

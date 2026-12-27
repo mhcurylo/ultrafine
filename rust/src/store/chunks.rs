@@ -35,7 +35,6 @@ use crate::payload::{FileSpan, PayloadFile};
 use crate::payload::{PayloadSpan, PayloadStore};
 use crate::record_id::RecordId;
 use crate::sparse::SparseIndex;
-use crate::threads::INLINE;
 use crate::util::bitset::ChunkedBitset;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -197,18 +196,22 @@ impl StoreInner {
         let cdir = staging.claim(&delta_dir_name(next))?;
         fs::create_dir(&cdir)?;
         let rows = from..n;
+        let mut files = Vec::with_capacity(5);
         if !rows.is_empty() {
             let vectors = self.vectors.as_ref().expect("a plan requires vectors");
-            vectors.range_index(rows.clone(), INLINE)?.save(&cdir)?;
+            files.extend(vectors.save_range(rows.clone(), &cdir)?);
         }
         let mut write: Vec<Option<usize>> = rows
             .clone()
             .map(|s| (!self.tombstones.get(s)).then_some(s))
             .collect();
         write.extend(patches.iter().map(|&s| Some(s as usize)));
-        let all = self
-            .payloads
-            .write_generation(&write, &cdir.join("payloads.bin"), |s| self.slot_to_id[s])?;
+        let (all, payload_crcs) =
+            self.payloads
+                .write_generation_hashed(&write, &cdir.join("payloads.bin"), |s| {
+                    self.slot_to_id[s]
+                })?;
+        files.push(payload_crcs);
         let (row_spans, patch_spans) = all.split_at(rows.len());
         let mut sparse = SparseIndex::with_empty_rows(0);
         for s in rows.clone() {
@@ -240,7 +243,7 @@ impl StoreInner {
             expiries,
             tombstone_words: self.tombstones.words(),
         };
-        write_segment(&cdir, &segment, |path| sparse.write(path))?;
+        write_segment(&cdir, &segment, files, |path| sparse.write_hashed(path))?;
         let file = PayloadFile::open(&cdir.join("payloads.bin"))?;
         let spans = rows
             .zip(row_spans)
@@ -344,7 +347,7 @@ impl StoreInner {
         // Written under a name cleanup leaves alone, renamed into place by `fold_stage`.
         let mut staging = Staging::new(dir);
         let gen_dir = staging.claim(&fold_dir_name(main_id))?;
-        let spans = self.save_gen_files(&gen_dir, || {
+        let (spans, table) = self.save_gen_files(&gen_dir, || {
             if cancel.load(Ordering::Acquire) {
                 return Err(UltrafineError::StoreClosed {
                     name: self.name.clone(),
@@ -355,7 +358,7 @@ impl StoreInner {
         let file = PayloadFile::open(&gen_dir.join("payloads.bin"))?;
         let slots = self.slot_to_id.len();
         let main_part = match self.vectors.as_ref() {
-            Some(v) if self.use_mmap => Some(v.part_of(map_written(&gen_dir)?, slots)?),
+            Some(v) if self.use_mmap => Some(v.part_of(map_written(&gen_dir, &table)?, slots)?),
             _ => None,
         };
         Ok(FoldedMain {
@@ -426,7 +429,7 @@ impl StoreInner {
             .collect();
         let main_file = self.payloads.rebase_files(m.file, &m.spans, &unmapped)?;
         if let (Some(part), Some(v)) = (m.main_part, self.vectors.as_mut()) {
-            v.rebase(part, INLINE)?;
+            v.rebase(part)?;
         }
         self.disk.chunks.drain(..m.folded);
         self.disk.main_gen = m.main_id;

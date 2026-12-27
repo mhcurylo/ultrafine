@@ -133,30 +133,79 @@ impl MappedRows {
     }
 }
 
-/// Whether this thread took a major page fault since its last call here.
+/// This thread's cumulative major page fault count.
 #[cfg(target_os = "linux")]
-fn took_major_fault() -> bool {
-    thread_local!(static SEEN: std::cell::Cell<libc::c_long> = const { std::cell::Cell::new(0) });
+fn thread_major_faults() -> libc::c_long {
     let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
     // SAFETY: `usage` is writable for one `rusage`, for which all-zero bytes are a valid value.
-    let faults = unsafe {
+    unsafe {
         libc::getrusage(libc::RUSAGE_THREAD, usage.as_mut_ptr());
         usage.assume_init().ru_majflt
-    };
-    SEEN.replace(faults) != faults
+    }
 }
 
-/// Call after a query read exact rows of `stores`: if a read had to wait for the disk, pages were
-/// evicted, and every mapped store hints its rows again. Only Linux records hints.
-pub(super) fn after_exact_reads<'a>(stores: impl Iterator<Item = &'a ExactStore> + Clone) {
+/// Snapshot of this thread's major page fault count around Stage-2 exact reads. Only Linux records
+/// page-in hints; non-Linux builds compile to a no-op.
+pub(super) struct ExactReadProbe {
     #[cfg(target_os = "linux")]
-    if stores.clone().any(ExactStore::is_mmap) && took_major_fault() {
-        stores
-            .filter_map(ExactStore::mapped)
-            .for_each(MappedRows::forget_hints);
+    before: Option<libc::c_long>,
+}
+
+impl ExactReadProbe {
+    /// Snapshot `ru_majflt` before Stage-2 exact reads only when `reads_mmap` is true (at least
+    /// one exact read targets an `mmap`-backed segment).
+    pub(super) fn start(reads_mmap: bool) -> Self {
+        #[cfg(target_os = "linux")]
+        {
+            Self {
+                before: reads_mmap.then(thread_major_faults),
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = reads_mmap;
+            Self {}
+        }
     }
-    #[cfg(not(target_os = "linux"))]
-    let _ = stores;
+
+    /// Call after Stage-2 exact reads finish: if this thread took a major page fault during the
+    /// read window, pages were evicted and every mapped store hints its rows again.
+    pub(super) fn finish<'a>(self, stores: impl Iterator<Item = &'a ExactStore>) {
+        #[cfg(target_os = "linux")]
+        if let Some(before) = self.before
+            && thread_major_faults() != before
+        {
+            stores
+                .filter_map(ExactStore::mapped)
+                .for_each(MappedRows::forget_hints);
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = stores;
+    }
+}
+
+/// Copy little-endian `i16` bytes (`bytes.len() == dst.len() * 2`) into `dst`.
+#[inline]
+fn copy_le_i16(bytes: &[u8], dst: &mut [i16]) {
+    debug_assert_eq!(bytes.len(), dst.len() * 2);
+    #[cfg(target_endian = "little")]
+    {
+        // SAFETY: `bytes.len() == size_of_val(dst)`, `&[u8]` and `&mut [i16]` cannot overlap,
+        // `u8` has alignment 1, and every bit pattern is a valid `i16`.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                bytes.as_ptr(),
+                dst.as_mut_ptr().cast::<u8>(),
+                bytes.len(),
+            );
+        }
+    }
+    #[cfg(not(target_endian = "little"))]
+    {
+        for (slot, chunk) in dst.iter_mut().zip(bytes.as_chunks::<2>().0.iter()) {
+            *slot = i16::from_le_bytes(*chunk);
+        }
+    }
 }
 
 /// Exact reference vector backing store (in-memory, disk-backed `mmap`, or hybrid `mmap + delta`).
@@ -214,10 +263,9 @@ impl ExactStore {
             ExactStore::Mmap { mmap, .. } => {
                 let byte_start = doc_idx * padded_dim * 2;
                 let bytes = &mmap[byte_start..byte_start + padded_dim * 2];
-                for (dst, chunk) in scratch.iter_mut().zip(bytes.as_chunks::<2>().0.iter()) {
-                    *dst = i16::from_le_bytes(*chunk);
-                }
-                scratch
+                let out = &mut scratch[..padded_dim];
+                copy_le_i16(bytes, out);
+                out
             }
             ExactStore::MmapPlusDelta {
                 base_mmap,
@@ -228,10 +276,9 @@ impl ExactStore {
                 if doc_idx < *base_docs {
                     let byte_start = doc_idx * padded_dim * 2;
                     let bytes = &base_mmap[byte_start..byte_start + padded_dim * 2];
-                    for (dst, chunk) in scratch.iter_mut().zip(bytes.as_chunks::<2>().0.iter()) {
-                        *dst = i16::from_le_bytes(*chunk);
-                    }
-                    scratch
+                    let out = &mut scratch[..padded_dim];
+                    copy_le_i16(bytes, out);
+                    out
                 } else {
                     let start = (doc_idx - *base_docs) * padded_dim;
                     &delta_i16[start..start + padded_dim]
@@ -447,6 +494,42 @@ pub(super) fn open_exact_file(
     }
 }
 
+#[cfg(test)]
+mod doc_slice_tests {
+    use super::*;
+
+    #[test]
+    fn doc_slice_copies_little_endian_i16_from_mmap_and_delta() {
+        let padded_dim = 8usize;
+        let row0: [i16; 8] = [i16::MIN, -1, 0, 1, 0x1234, -0x5678, i16::MAX, 42];
+        let row1: [i16; 8] = [7, -7, 256, -256, 1024, -1024, 32766, -32767];
+        let delta_row: [i16; 8] = [11, 22, -33, 44, -55, 66, -77, 88];
+
+        let mut file = tempfile::tempfile().unwrap();
+        for &x in row0.iter().chain(&row1) {
+            file.write_all(&x.to_le_bytes()).unwrap();
+        }
+        file.flush().unwrap();
+
+        let store = ExactStore::map(&file).unwrap();
+        let mut scratch = vec![0i16; padded_dim + 4];
+        assert_eq!(store.doc_slice(0, padded_dim, &mut scratch), &row0);
+        assert_eq!(store.doc_slice(1, padded_dim, &mut scratch), &row1);
+
+        let ExactStore::Mmap { mmap, .. } = store else {
+            unreachable!()
+        };
+        let mixed = ExactStore::MmapPlusDelta {
+            base_mmap: mmap,
+            base_docs: 2,
+            delta_i16: delta_row.to_vec(),
+        };
+        assert_eq!(mixed.doc_slice(0, padded_dim, &mut scratch), &row0);
+        assert_eq!(mixed.doc_slice(1, padded_dim, &mut scratch), &row1);
+        assert_eq!(mixed.doc_slice(2, padded_dim, &mut scratch), &delta_row);
+    }
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
@@ -487,14 +570,27 @@ mod tests {
                 .map(|s| s.mapped().unwrap().mark_hinted(0, 1))
         };
         assert!(hinted().all(|fresh| fresh));
-        let _ = took_major_fault();
-        after_exact_reads(stores.iter());
-        assert!(hinted().all(|fresh| !fresh));
+        // Faults outside the Stage-2 window do not wipe the hinted bitmap.
         // SAFETY: `file` is open; the call only drops clean pages from the page cache.
         let err = unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
         assert_eq!(err, 0);
         assert_eq!(std::hint::black_box(stores[1].mapped().unwrap())[0], 1);
-        after_exact_reads(stores.iter());
+        let probe = ExactReadProbe::start(true);
+        probe.finish(stores.iter());
+        assert!(hinted().all(|fresh| !fresh));
+        // A probe with `reads_mmap == false` skips syscalls and never clears hints.
+        let probe = ExactReadProbe::start(false);
+        let err = unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+        assert_eq!(err, 0);
+        assert_eq!(std::hint::black_box(stores[1].mapped().unwrap())[0], 1);
+        probe.finish(stores.iter());
+        assert!(hinted().all(|fresh| !fresh));
+        // A major fault inside the Stage-2 window clears hints on every mapped store.
+        let err = unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+        assert_eq!(err, 0);
+        let probe = ExactReadProbe::start(true);
+        assert_eq!(std::hint::black_box(stores[1].mapped().unwrap())[0], 1);
+        probe.finish(stores.iter());
         assert!(hinted().all(|fresh| fresh));
     }
 }

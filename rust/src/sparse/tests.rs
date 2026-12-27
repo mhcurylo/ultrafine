@@ -759,7 +759,37 @@ fn scores_for_bitmap_and_filtered_hybrid_cover_all_paths() {
         layers.push_row(Some(&sv(&[(1, 3), (3, (s % 5 + 1) as u16)])));
     }
     let q = sv(&[(1, 4), (2, 2), (3, 1)]);
-    let (all, _, _) = layers.scores_all(&q);
+    let (all, all_max, all_postings) = layers.scores_all(&q);
+
+    // `scores_all_hybrid` matches `scores_all` across Main + tail and populates per-tile maxima.
+    let (empty_h, empty_max, empty_p) = layers.scores_all_hybrid(&sv(&[(999, 1)]));
+    assert!(
+        matches!(empty_h, HybridScores::Sparse(ref v) if v.is_empty())
+            && empty_max == 0
+            && empty_p == 0
+    );
+    let (all_h, all_h_max, all_h_postings) = layers.scores_all_hybrid(&q);
+    assert_eq!((all_h_max, all_h_postings), (all_max, all_postings));
+    if let HybridScores::DenseU32 {
+        base: 0,
+        ref scores,
+        ref tile_max,
+    } = all_h
+    {
+        for (s, &sc) in scores.iter().enumerate() {
+            assert_eq!(u64::from(sc), all.get(s));
+        }
+        for (t, &tm) in tile_max.iter().enumerate() {
+            let want = scores[t * 16..(t * 16 + 16).min(scores.len())]
+                .iter()
+                .copied()
+                .max()
+                .unwrap();
+            assert_eq!(tm, want, "tile {t}");
+        }
+    } else {
+        panic!("expected DenseU32");
+    }
 
     // Empty query, empty bitmap, and disjoint query term all return empty Sparse with 0 work.
     let bm_small: RoaringBitmap = [10u32, 110].into_iter().collect();
@@ -806,7 +836,26 @@ fn scores_for_bitmap_and_filtered_hybrid_cover_all_paths() {
     let bm_wide: RoaringBitmap = (20u32..70).collect();
     let (sc, max, _) = wide.scores_for_bitmap(&q_wide, &bm_wide);
     assert!(matches!(sc, HybridScores::DenseU64 { base: 20, .. }));
-    let (wide_all, _, _) = wide.scores_all(&q_wide);
+    let (wide_all, wide_max, wide_p) = wide.scores_all(&q_wide);
+    let (wide_h, wide_h_max, wide_h_p) = wide.scores_all_hybrid(&q_wide);
+    assert_eq!((wide_h_max, wide_h_p), (wide_max, wide_p));
+    if let HybridScores::DenseU64 {
+        base: 0,
+        ref scores,
+        ref tile_max,
+    } = wide_h
+    {
+        for (t, &tm) in tile_max.iter().enumerate() {
+            let want = scores[t * 16..(t * 16 + 16).min(scores.len())]
+                .iter()
+                .copied()
+                .max()
+                .unwrap();
+            assert_eq!(tm, want, "wide tile {t}");
+        }
+    } else {
+        panic!("expected DenseU64");
+    }
     assert_eq!(
         max,
         bm_wide

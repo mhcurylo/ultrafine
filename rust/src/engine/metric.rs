@@ -618,40 +618,94 @@ impl<const L2: bool> IntMap<'_, L2> {
     }
 }
 
+/// Per-window cursor over [`SparseScores`] for sequential Stage-1 scans.
+pub(crate) trait SparseCursor {
+    /// Upper bound on `score(d)` for every `d in doc0..doc0 + len` (`1 <= len <= TILE_DOCS`).
+    fn tile_max(&mut self, doc0: usize, len: usize) -> u64;
+    /// Exact sparse score of `doc`. Fast for non-decreasing `doc`; exact for any `doc`.
+    fn score(&mut self, doc: usize) -> u64;
+}
+
 /// Sparse score lookup per segment-local doc for [`HybridMap`].
 pub(crate) trait SparseScores: Copy + Sync {
+    type Cursor: SparseCursor;
     fn score(&self, doc: usize) -> u64;
+    fn cursor(&self, first_doc: usize) -> Self::Cursor;
 }
 
 #[cfg(any(test, feature = "__internals"))]
-impl SparseScores for &[u32] {
+impl SparseCursor for &[u32] {
     #[inline(always)]
-    fn score(&self, doc: usize) -> u64 {
+    fn tile_max(&mut self, doc0: usize, len: usize) -> u64 {
+        self[doc0..doc0 + len]
+            .iter()
+            .copied()
+            .max()
+            .map_or(0, u64::from)
+    }
+    #[inline(always)]
+    fn score(&mut self, doc: usize) -> u64 {
         u64::from(self[doc])
     }
 }
 
 #[cfg(any(test, feature = "__internals"))]
-impl SparseScores for &[u64] {
+impl SparseScores for &[u32] {
+    type Cursor = Self;
     #[inline(always)]
     fn score(&self, doc: usize) -> u64 {
+        u64::from(self[doc])
+    }
+    #[inline(always)]
+    fn cursor(&self, _first_doc: usize) -> Self {
+        self
+    }
+}
+
+#[cfg(any(test, feature = "__internals"))]
+impl SparseCursor for &[u64] {
+    #[inline(always)]
+    fn tile_max(&mut self, doc0: usize, len: usize) -> u64 {
+        self[doc0..doc0 + len].iter().copied().max().unwrap_or(0)
+    }
+    #[inline(always)]
+    fn score(&mut self, doc: usize) -> u64 {
         self[doc]
     }
 }
 
-/// Dense sparse scores covering a contiguous subrange of a segment (`0` outside).
+#[cfg(any(test, feature = "__internals"))]
+impl SparseScores for &[u64] {
+    type Cursor = Self;
+    #[inline(always)]
+    fn score(&self, doc: usize) -> u64 {
+        self[doc]
+    }
+    #[inline(always)]
+    fn cursor(&self, _first_doc: usize) -> Self {
+        self
+    }
+}
+
+/// Dense sparse scores covering a contiguous subrange of a segment (`0` outside), with
+/// precomputed per-`TILE_DOCS` maxima indexed by global tile.
 #[derive(Clone, Copy)]
 pub(crate) struct OffsetScores<'a, A> {
     slice: &'a [A],
     offset: usize,
+    tile_max: &'a [A],
+    tile0: usize,
+    seg_base: usize,
 }
 
 impl<'a, A> OffsetScores<'a, A> {
-    /// View of a global dense score array `scores` starting at `dense_base` restricted to the
+    /// View of a global dense score array `scores` starting at `dense_base` (and its per-tile
+    /// maxima `tile_max`, starting at global tile `dense_base / TILE_DOCS`) restricted to the
     /// segment `seg_base..seg_base + seg_len`.
     #[inline]
     pub(crate) fn for_segment(
         scores: &'a [A],
+        tile_max: &'a [A],
         dense_base: usize,
         seg_base: usize,
         seg_len: usize,
@@ -659,26 +713,63 @@ impl<'a, A> OffsetScores<'a, A> {
         let dense_end = dense_base + scores.len();
         let lo = seg_base.max(dense_base);
         let hi = (seg_base + seg_len).min(dense_end);
+        let tile0 = dense_base / TILE_DOCS;
         if lo >= hi {
             Self {
                 slice: &[],
                 offset: 0,
+                tile_max: &[],
+                tile0,
+                seg_base,
             }
         } else {
             Self {
                 slice: &scores[lo - dense_base..hi - dense_base],
                 offset: lo - seg_base,
+                tile_max,
+                tile0,
+                seg_base,
             }
         }
     }
 }
 
+impl<A: Copy + Into<u64> + Sync> SparseCursor for OffsetScores<'_, A> {
+    #[inline(always)]
+    fn tile_max(&mut self, doc0: usize, len: usize) -> u64 {
+        debug_assert!(len > 0 && len <= TILE_DOCS);
+        if self.slice.is_empty() {
+            return 0;
+        }
+        let g_lo = self.seg_base + doc0;
+        let g_hi = g_lo + len - 1;
+        let t_lo = g_lo / TILE_DOCS;
+        let t_hi = g_hi / TILE_DOCS;
+        let get = |t: usize| {
+            t.checked_sub(self.tile0)
+                .and_then(|i| self.tile_max.get(i))
+                .map_or(0, |&x| x.into())
+        };
+        let m = get(t_lo);
+        if t_hi == t_lo { m } else { m.max(get(t_hi)) }
+    }
+    #[inline(always)]
+    fn score(&mut self, doc: usize) -> u64 {
+        SparseScores::score(self, doc)
+    }
+}
+
 impl<A: Copy + Into<u64> + Sync> SparseScores for OffsetScores<'_, A> {
+    type Cursor = Self;
     #[inline(always)]
     fn score(&self, doc: usize) -> u64 {
         doc.checked_sub(self.offset)
             .and_then(|i| self.slice.get(i))
             .map_or(0, |&x| x.into())
+    }
+    #[inline(always)]
+    fn cursor(&self, _first_doc: usize) -> Self {
+        *self
     }
 }
 
@@ -687,6 +778,61 @@ impl<A: Copy + Into<u64> + Sync> SparseScores for OffsetScores<'_, A> {
 pub(crate) struct SparsePairs<'a> {
     pairs: &'a [(u32, u64)],
     doc_base: usize,
+}
+
+/// Monotonic forward cursor over [`SparsePairs`]: `O(1)` amortized per ascending doc, falling back
+/// to binary search only if queried out of order.
+pub(crate) struct SparsePairsCursor<'a> {
+    pairs: &'a [(u32, u64)],
+    doc_base: usize,
+    pos: usize,
+}
+
+impl SparsePairsCursor<'_> {
+    #[inline(always)]
+    fn seek(&mut self, slot: u32) {
+        if self.pos > 0 && self.pairs[self.pos - 1].0 >= slot {
+            self.pos = self.pairs.partition_point(|&(s, _)| s < slot);
+        }
+        while self.pos < self.pairs.len() && self.pairs[self.pos].0 < slot {
+            self.pos += 1;
+        }
+    }
+}
+
+impl SparseCursor for SparsePairsCursor<'_> {
+    #[inline(always)]
+    fn tile_max(&mut self, doc0: usize, len: usize) -> u64 {
+        if self.pairs.is_empty() {
+            return 0;
+        }
+        let lo = (self.doc_base + doc0) as u32;
+        let hi = lo + len as u32;
+        self.seek(lo);
+        let mut i = self.pos;
+        let mut m = 0u64;
+        while i < self.pairs.len() && self.pairs[i].0 < hi {
+            m = m.max(self.pairs[i].1);
+            i += 1;
+        }
+        m
+    }
+
+    #[inline(always)]
+    fn score(&mut self, doc: usize) -> u64 {
+        if self.pairs.is_empty() {
+            return 0;
+        }
+        let slot = (self.doc_base + doc) as u32;
+        self.seek(slot);
+        if self.pos < self.pairs.len() && self.pairs[self.pos].0 == slot {
+            let sc = self.pairs[self.pos].1;
+            self.pos += 1;
+            sc
+        } else {
+            0
+        }
+    }
 }
 
 impl<'a> SparsePairs<'a> {
@@ -702,7 +848,8 @@ impl<'a> SparsePairs<'a> {
     }
 }
 
-impl SparseScores for SparsePairs<'_> {
+impl<'a> SparseScores for SparsePairs<'a> {
+    type Cursor = SparsePairsCursor<'a>;
     #[inline(always)]
     fn score(&self, doc: usize) -> u64 {
         if self.pairs.is_empty() {
@@ -712,6 +859,16 @@ impl SparseScores for SparsePairs<'_> {
         self.pairs
             .binary_search_by_key(&slot, |&(s, _)| s)
             .map_or(0, |i| self.pairs[i].1)
+    }
+    #[inline(always)]
+    fn cursor(&self, first_doc: usize) -> SparsePairsCursor<'a> {
+        let first_slot = (self.doc_base + first_doc) as u32;
+        let pos = self.pairs.partition_point(|&(s, _)| s < first_slot);
+        SparsePairsCursor {
+            pairs: self.pairs,
+            doc_base: self.doc_base,
+            pos,
+        }
     }
 }
 
@@ -762,24 +919,62 @@ impl<S: SparseScores> MapSpec for HybridMapSpec<S> {
 
 impl<S: SparseScores> ScoreMap for HybridMap<S> {
     const IDENTITY: bool = false;
+    const TILE_REJECT: bool = true;
+    #[inline(always)]
     fn push_tiles(
         &self,
-        _acc: &mut StreamingTopK,
-        _pos0: usize,
-        _doc0: usize,
-        _dead: Option<&[bool]>,
-        _vals: &[i64],
-        _top: impl Fn(usize) -> i64,
-        _e_max: i64,
-        _errs_of: impl Fn(usize, &mut [u64]),
+        acc: &mut StreamingTopK,
+        pos0: usize,
+        doc0: usize,
+        dead: Option<&[bool]>,
+        vals: &[i64],
+        top: impl Fn(usize) -> i64,
+        e_max: i64,
+        errs_of: impl Fn(usize, &mut [u64]),
     ) {
-        unreachable!("HybridMap has TILE_REJECT = false")
+        let mut cut = acc.running_cutoff();
+        let mut tau = skip_threshold(cut, self.shift);
+        let mut cursor = self.sparse.cursor(doc0);
+        for (t, tile) in vals.chunks(TILE_DOCS).enumerate() {
+            let at = t * TILE_DOCS;
+            let c = acc.running_cutoff();
+            if c != cut {
+                cut = c;
+                tau = skip_threshold(c, self.shift);
+            }
+            let s_max = cursor.tile_max(doc0 + at, tile.len());
+            if cut != i64::MIN && self.skips_tile(top(t) + e_max, s_max, tau) {
+                continue;
+            }
+            let mut errs = [0u64; TILE_DOCS];
+            let errs = &mut errs[..tile.len()];
+            errs_of(doc0 + at, errs);
+            for (lane, (&v, &e)) in tile.iter().zip(&*errs).enumerate() {
+                let j = at + lane;
+                if dead.is_some_and(|d| d[j]) {
+                    continue;
+                }
+                let c = acc.running_cutoff();
+                if c != cut {
+                    cut = c;
+                    tau = skip_threshold(c, self.shift);
+                }
+                let s = if s_max == 0 {
+                    0
+                } else {
+                    cursor.score(doc0 + j)
+                };
+                if self.skips_score(s, v, e, tau) {
+                    continue;
+                }
+                let (v, e) = self.stage_score(s, v, e);
+                acc.push(pos0 + j, v, e);
+            }
+        }
     }
     #[inline(always)]
     fn stage(&self, doc: usize, v: i64, e: u64) -> (i64, u64) {
-        let c = self.w_d * i128::from(v) + self.c * i128::from(self.sparse.score(doc));
-        let r = self.w_d * i128::from(e);
-        ((c >> self.shift) as i64, ((r >> self.shift) as u64) + 2)
+        self.stage_score(self.sparse.score(doc), v, e)
     }
     /// Lazy upper-bound pruning as in [`IntMap`]: the key is non-decreasing in `D` (`w_d >= 0`).
     #[inline(always)]
@@ -792,60 +987,59 @@ impl<S: SparseScores> ScoreMap for HybridMap<S> {
     ) {
         let mut cut = acc.running_cutoff();
         let mut tau = skip_threshold(cut, self.shift);
+        let mut cursor = self
+            .sparse
+            .cursor(if buf.is_empty() { 0 } else { doc_of(0) });
         for (j, &(v, e)) in buf.iter().enumerate() {
             let c = acc.running_cutoff();
             if c != cut {
                 cut = c;
                 tau = skip_threshold(c, self.shift);
             }
-            let doc = doc_of(j);
-            if self.skips(doc, v, e, tau) {
+            let s = cursor.score(doc_of(j));
+            if self.skips_score(s, v, e, tau) {
                 continue;
             }
-            let (v, e) = self.stage(doc, v, e);
+            let (v, e) = self.stage_score(s, v, e);
             acc.push(pos_of(j), v, e);
         }
     }
     #[inline(always)]
-    fn push_range_masked(
-        &self,
-        acc: &mut StreamingTopK,
-        pos0: usize,
-        doc0: usize,
-        dead: &[bool],
-        buf: &[(i64, u64)],
-    ) {
-        debug_assert_eq!(dead.len(), buf.len());
-        let mut cut = acc.running_cutoff();
-        let mut tau = skip_threshold(cut, self.shift);
-        for (j, (&is_dead, &(v, e))) in dead.iter().zip(buf.iter()).enumerate() {
-            if is_dead {
-                continue;
-            }
-            let c = acc.running_cutoff();
-            if c != cut {
-                cut = c;
-                tau = skip_threshold(c, self.shift);
-            }
-            let doc = doc0 + j;
-            if self.skips(doc, v, e, tau) {
-                continue;
-            }
-            let (v, e) = self.stage(doc, v, e);
-            acc.push(pos0 + j, v, e);
-        }
-    }
-    #[inline(always)]
     fn exact(&self, doc: usize, dot: i64) -> i128 {
-        self.w_d * i128::from(dot) + self.c * i128::from(self.sparse.score(doc))
+        self.key_score(self.sparse.score(doc), dot)
     }
 }
 
 impl<S: SparseScores> HybridMap<S> {
+    #[inline(always)]
+    fn key_score(&self, s: u64, d: i64) -> i128 {
+        self.w_d * i128::from(d) + self.c * i128::from(s)
+    }
+
+    /// Tile-reject test at `tau` from [`skip_threshold`]: upper key at dot `<= d` and sparse score
+    /// `<= s_max` (Lean `hybridBlockOk_skips`, `Guard/MetricCheck.lean`).
+    #[inline(always)]
+    fn skips_tile(&self, d: i64, s_max: u64, tau: i128) -> bool {
+        self.key_score(s_max, d) < tau
+    }
+
     /// Lazy-prune test at `tau` from [`skip_threshold`]: the key at the upper end `v + e`.
     #[inline(always)]
+    fn skips_score(&self, s: u64, v: i64, e: u64, tau: i128) -> bool {
+        self.key_score(s, v + e as i64) < tau
+    }
+
+    #[inline(always)]
+    fn stage_score(&self, s: u64, v: i64, e: u64) -> (i64, u64) {
+        let c = self.key_score(s, v);
+        let r = self.w_d * i128::from(e);
+        ((c >> self.shift) as i64, ((r >> self.shift) as u64) + 2)
+    }
+
+    #[cfg(feature = "__internals")]
+    #[inline(always)]
     fn skips(&self, doc: usize, v: i64, e: u64, tau: i128) -> bool {
-        self.exact(doc, v + e as i64) < tau
+        self.skips_score(self.sparse.score(doc), v, e, tau)
     }
 }
 
@@ -866,7 +1060,7 @@ pub mod lean_bridge {
     use super::super::finish::STAGE15_REFINE_THRESHOLD;
     use super::{
         BlockBound, DocRec, HybridMap, HybridMapSpec, Identity, IntMap, IntMapSpec, MapSpec,
-        ScoreMap, TILE_DOCS, skip_threshold,
+        OffsetScores, ScoreMap, SparseCursor, SparsePairs, SparseScores, TILE_DOCS, skip_threshold,
     };
     use crate::error::Result;
     use crate::simd::rows::tops_of;
@@ -1014,6 +1208,41 @@ pub mod lean_bridge {
             .skips_block(all, d, tau)
         };
         (all.min_norm, all.max_norm, all.min_n2_u, skip)
+    }
+
+    /// The per-tile sparse bound `s_max` (checked across both `OffsetScores` and `SparsePairs`)
+    /// and whether a hybrid tile whose upper dot ends are at most `d` is dropped (`--mode
+    /// hybrid-block`, Lean `HybridBlockOk`).
+    #[must_use]
+    pub fn hybrid_block_step(
+        w_d: u32,
+        c: u128,
+        scores: &[u64],
+        shift: u32,
+        d: i64,
+        cut: i64,
+    ) -> (u64, bool) {
+        let len = scores.len();
+        let tile_max = vec![scores.iter().copied().max().unwrap_or(0)];
+        let dense = OffsetScores::for_segment(scores, &tile_max, 0, 0, len);
+        let pairs_vec: Vec<(u32, u64)> = scores
+            .iter()
+            .enumerate()
+            .filter(|&(_, &s)| s > 0)
+            .map(|(i, &s)| (i as u32, s))
+            .collect();
+        let pairs = SparsePairs::for_segment(&pairs_vec, 0, len);
+        let s_max_dense = dense.cursor(0).tile_max(0, len);
+        let s_max_pairs = pairs.cursor(0).tile_max(0, len);
+        assert_eq!(s_max_dense, s_max_pairs);
+        let m = HybridMap {
+            sparse: dense,
+            w_d: i128::from(w_d),
+            c: c as i128,
+            shift,
+        };
+        let skip = cut != i64::MIN && m.skips_tile(d, s_max_dense, skip_threshold(cut, shift));
+        (s_max_dense, skip)
     }
 
     /// The centre below which the cosine scan skips a doc at cutoff `cut` when no error bound
@@ -1609,6 +1838,186 @@ mod tests {
                 prop_assert!(dot.block_key(b, d) >= dot.key(rec, d - below));
                 prop_assert!(l2.block_key(b, d) >= l2.key(rec, d - below));
             }
+        }
+    }
+
+    /// `SparsePairsCursor` and `OffsetScores` cursors match exact lookups across empty, aligned,
+    /// unaligned multi-segment, and out-of-order accesses; `HybridMap::push_tiles` preserves the
+    /// exact certificate and drops tiles across both score representations.
+    #[test]
+    fn hybrid_tile_reject_and_sparse_cursors_match_exact() {
+        // 1. SparsePairsCursor: empty, ascending, duplicates, backward jump, tile_max.
+        let empty = SparsePairs::for_segment(&[], 10, 32);
+        let mut ec = empty.cursor(0);
+        assert_eq!(ec.tile_max(0, TILE_DOCS), 0);
+        assert_eq!(ec.score(0), 0);
+        assert_eq!(empty.score(0), 0);
+
+        let raw_pairs = vec![(10u32, 5u64), (15, 9), (20, 4), (42, 11), (60, 3)];
+        let sp = SparsePairs::for_segment(&raw_pairs, 10, 64);
+        let mut c = sp.cursor(0);
+        assert_eq!(c.tile_max(0, TILE_DOCS), 9); // global 10..26 -> scores 5, 9, 4
+        assert_eq!(c.tile_max(TILE_DOCS, TILE_DOCS), 0); // global 26..42 -> empty
+        assert_eq!(c.tile_max(2 * TILE_DOCS, TILE_DOCS), 11); // global 42..58 -> score 11
+        for doc in [0, 5, 10, 11, 32, 50, 5, 0, 32, 63] {
+            assert_eq!(c.score(doc), sp.score(doc), "doc {doc}");
+        }
+
+        // 2. OffsetScores: disjoint segment, aligned single-tile, unaligned 2-tile span.
+        let dense: Vec<u32> = (0..40u32)
+            .map(|i| if i % 7 == 0 { i * 10 + 1 } else { 0 })
+            .collect();
+        let dense_base = 10usize;
+        let tile0 = dense_base / TILE_DOCS;
+        let n_tiles = (dense_base + dense.len() - 1) / TILE_DOCS - tile0 + 1;
+        let mut tile_max = vec![0u32; n_tiles];
+        for (i, &s) in dense.iter().enumerate() {
+            let t = (dense_base + i) / TILE_DOCS - tile0;
+            tile_max[t] = tile_max[t].max(s);
+        }
+        let disjoint = OffsetScores::for_segment(&dense, &tile_max, dense_base, 100, 32);
+        assert_eq!(disjoint.cursor(0).tile_max(0, TILE_DOCS), 0);
+        assert_eq!(disjoint.score(0), 0);
+        // Segment starting at global slot 5 (not TILE_DOCS-aligned): local 0..16 spans global 5..21
+        // (global tiles 0 and 1, exercising `t_hi != t_lo`).
+        let unaligned = OffsetScores::for_segment(&dense, &tile_max, dense_base, 5, 64);
+        let mut uc = unaligned.cursor(0);
+        for d0 in [0, 16, 32] {
+            let tm = uc.tile_max(d0, TILE_DOCS);
+            let exact_max = (d0..d0 + TILE_DOCS)
+                .map(|d| unaligned.score(d))
+                .max()
+                .unwrap();
+            assert!(tm >= exact_max, "d0={d0}: {tm} < {exact_max}");
+            for d in d0..d0 + TILE_DOCS {
+                assert_eq!(uc.score(d), unaligned.score(d));
+            }
+        }
+
+        // 3. HybridMap::push_tiles certificate equivalence + tile dropping (OffsetScores & SparsePairs).
+        let n = 512usize;
+        let mut rng = Lcg(99);
+        let mut sparse_u64 = vec![0u64; n];
+        // Put high sparse scores early and zero on most later tiles so tiles reject cleanly.
+        for s in sparse_u64.iter_mut().take(32) {
+            *s = 50 + rng.below(50);
+        }
+        for i in (64..n).step_by(37) {
+            sparse_u64[i] = 1 + rng.below(5);
+        }
+        let scores: Vec<(i64, u64)> = (0..n)
+            .map(|i| {
+                let v = if i < 32 { 500 } else { -100 } + rng.below(40) as i64;
+                (v, 1 + rng.below(10))
+            })
+            .collect();
+        let dead: Vec<bool> = (0..n).map(|i| i % 9 == 4).collect();
+        let live = dead.iter().filter(|d| !**d).count();
+        let vals: Vec<i64> = scores.iter().map(|s| s.0).collect();
+        let e_max = scores.iter().map(|s| s.1).max().unwrap() as i64;
+        let k = 6usize;
+
+        let mut tm = vec![0u64; n.div_ceil(TILE_DOCS)];
+        for (i, &s) in sparse_u64.iter().enumerate() {
+            tm[i / TILE_DOCS] = tm[i / TILE_DOCS].max(s);
+        }
+        let pairs_vec: Vec<(u32, u64)> = sparse_u64
+            .iter()
+            .enumerate()
+            .filter(|&(_, &s)| s > 0)
+            .map(|(i, &s)| (i as u32, s))
+            .collect();
+
+        let check_map = |map: &dyn Fn(&mut StreamingTopK, usize, usize) -> usize,
+                         stage_fn: &dyn Fn(usize, i64, u64) -> (i64, u64),
+                         name: &str| {
+            let mut tiled = StreamingTopK::new(k, live);
+            let kept = map(&mut tiled, k, live);
+            assert!(kept < n.div_ceil(TILE_DOCS) / 2, "{name}: kept {kept}");
+            let mut every = StreamingTopK::new(k, live);
+            for (d, &(v, e)) in scores.iter().enumerate().filter(|(d, _)| !dead[*d]) {
+                let (sv, se) = stage_fn(d, v, e);
+                every.push(d, sv, se);
+            }
+            let p1 = tiled.finalize(live);
+            let p2 = every.finalize(live);
+            assert_eq!(
+                (
+                    p1.sure_winners,
+                    p1.boundary,
+                    p1.tau,
+                    p1.sigma,
+                    p1.pruned_count
+                ),
+                (
+                    p2.sure_winners,
+                    p2.boundary,
+                    p2.tau,
+                    p2.sigma,
+                    p2.pruned_count
+                ),
+                "{name}"
+            );
+        };
+
+        fn run_tiles<S: SparseScores>(
+            m: &HybridMap<S>,
+            acc: &mut StreamingTopK,
+            dead: &[bool],
+            vals: &[i64],
+            scores: &[(i64, u64)],
+            e_max: i64,
+        ) -> usize {
+            let n = vals.len();
+            let kept = std::cell::Cell::new(0usize);
+            for at in (0..n).step_by(BOUND_DOCS) {
+                let to = (at + BOUND_DOCS).min(n);
+                let tops = tops_of(&vals[at..to]);
+                m.push_tiles(
+                    acc,
+                    at,
+                    at,
+                    Some(&dead[at..to]),
+                    &vals[at..to],
+                    |t| tops[t],
+                    e_max,
+                    |d, out| {
+                        kept.set(kept.get() + 1);
+                        for (o, s) in out.iter_mut().zip(&scores[d..]) {
+                            *o = s.1;
+                        }
+                    },
+                );
+            }
+            kept.get()
+        }
+
+        for shift in [0u32, 3] {
+            let m_dense = HybridMap {
+                sparse: OffsetScores::for_segment(&sparse_u64, &tm, 0, 0, n),
+                w_d: 3,
+                c: 5,
+                shift,
+            };
+            check_map(
+                &|acc, _, _| run_tiles(&m_dense, acc, &dead, &vals, &scores, e_max),
+                &|d, v, e| m_dense.stage(d, v, e),
+                "OffsetScores",
+            );
+            let m_pairs = HybridMap {
+                sparse: SparsePairs::for_segment(&pairs_vec, 0, n),
+                w_d: 3,
+                c: 5,
+                shift,
+            };
+            check_map(
+                &|acc, _, _| run_tiles(&m_pairs, acc, &dead, &vals, &scores, e_max),
+                &|d, v, e| m_pairs.stage(d, v, e),
+                "SparsePairs",
+            );
+            // Empty push_range is a no-op.
+            let mut acc = StreamingTopK::new(k, live);
+            m_pairs.push_range(&mut acc, |j| j, |j| j, &[]);
         }
     }
 }

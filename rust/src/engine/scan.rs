@@ -841,6 +841,30 @@ mod tests {
             let all = N * qs.len();
             assert!(0 < n && n < all / 4, "{metric:?} batch: bounds of {n} docs");
         }
+
+        // Hybrid unfiltered search also drops tiles via `HybridMap::push_tiles`.
+        use crate::{HybridSearchOptions, SparseVector};
+        let hy_recs: Vec<_> = recs
+            .into_iter()
+            .enumerate()
+            .map(|(i, r)| {
+                if i < 16 {
+                    r.with_sparse(SparseVector::new(vec![1], vec![5]).unwrap())
+                } else {
+                    r
+                }
+            })
+            .collect();
+        let s = VerifiedStore::in_memory(Some(DIM), Metric::Cosine).unwrap();
+        s.upsert(hy_recs).unwrap();
+        let sp = SparseVector::new(vec![1], vec![5]).unwrap();
+        let hy_opts = HybridSearchOptions::default()
+            .with_k(5)
+            .with_threads(INLINE);
+        ERR_DOCS.set(0);
+        s.search_hybrid(&qs[0], &sp, &hy_opts).unwrap();
+        let n = ERR_DOCS.replace(0);
+        assert!(0 < n && n < N / 4, "hybrid: bounds of {n} docs");
     }
 
     /// As above for scattered docs, every third one: batches of cosine queries, single Dot and L2

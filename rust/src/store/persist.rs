@@ -1,7 +1,7 @@
 //! Reading and writing one segment directory: `segment.bin`, `sparse.bin`, `index.ufv` and
 //! `checksums.bin` (payloads are written and opened by the caller).
 
-use crate::disk::checksum::{self, read_checksums};
+use crate::disk::checksum::{self, ChecksumTable, FileChecksums, read_checksums};
 use crate::disk::durable::sync_dir;
 use crate::disk::segment::{self, Segment};
 use crate::engine::{UfvCheck, VerifiedIndex};
@@ -18,26 +18,29 @@ pub(super) fn fresh_layout_epoch() -> u64 {
     h.finish()
 }
 
-/// Finish segment directory `dir`, made for this segment and holding its vectors and payloads:
-/// write `sparse.bin` with `write_sparse` if `s` has terms, `segment.bin` and the checksums, then
-/// sync the directory.
+/// Finish segment directory `dir`, made for this segment and holding its vectors and payloads
+/// (whose streaming block CRCs are in `files`): write `sparse.bin` with `write_sparse` if `s` has
+/// terms, `segment.bin`, and `checksums.bin` from the collected CRCs, then sync the directory.
 pub(super) fn write_segment(
     dir: &Path,
     s: &Segment,
-    write_sparse: impl FnOnce(&Path) -> Result<()>,
-) -> Result<()> {
+    mut files: Vec<FileChecksums>,
+    write_sparse: impl FnOnce(&Path) -> Result<FileChecksums>,
+) -> Result<ChecksumTable> {
     if s.sparse_nnz > 0 {
-        write_sparse(&dir.join(SPARSE_FILE))?;
+        files.push(write_sparse(&dir.join(SPARSE_FILE))?);
     }
-    segment::write(dir, s)?;
-    checksum::write_checksums(dir)?;
-    Ok(sync_dir(dir)?)
+    files.push(segment::write_hashed(dir, s)?);
+    let table = checksum::write_checksums_table(dir, files)?;
+    sync_dir(dir)?;
+    Ok(table)
 }
 
-/// The index that this process just wrote to segment directory `dir`, mapped.
-pub(super) fn map_written(dir: &Path) -> Result<VerifiedIndex> {
+/// The index that this process just wrote to segment directory `dir`, mapped, with `table`'s
+/// recorded block checksums attached.
+pub(super) fn map_written(dir: &Path, table: &ChecksumTable) -> Result<VerifiedIndex> {
     let index = VerifiedIndex::load_checked(dir, true, UfvCheck::Unchecked)?;
-    index.record_exact_blocks(&read_checksums(dir)?)?;
+    index.record_exact_blocks(table)?;
     Ok(index)
 }
 

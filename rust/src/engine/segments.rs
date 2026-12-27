@@ -90,6 +90,40 @@ pub(crate) fn search_segments<S: MapSpec, T: TieOrder>(
     VerifiedIndex::finish_segments(q_padded, &prepared, &segs, 0, eff_k, m, part, tie)
 }
 
+/// Whether a filtered batch over `parts` (`m` total candidates) is dominated by clustered
+/// segments (`count >= 16` and `span < 4 * count` in segments covering at least 3/4 of `m`).
+/// Matches the single-segment rule identically when `parts.len() == 1` and avoids dropping
+/// clustered query fan-out when uncompacted Delta parts exist alongside a clustered Main.
+fn is_clustered_filter<S>(parts: &[Segment<'_, S>], m: usize) -> bool {
+    if clustered_rule() == 0 || m < 16 {
+        return false;
+    }
+    let mut clustered_docs = 0usize;
+    for p in parts {
+        let ScanMask::Bitmap {
+            bitmap,
+            base,
+            count,
+        } = p.mask
+        else {
+            return false;
+        };
+        if count >= 16 {
+            let lo = base as u32;
+            let hi = (base + p.index.n_docs) as u32;
+            let mut it = bitmap.range(lo..hi);
+            if it
+                .next()
+                .zip(it.next_back())
+                .is_some_and(|(first, last)| ((last - first) as usize) < count * 4)
+            {
+                clustered_docs += count;
+            }
+        }
+    }
+    clustered_docs * 4 >= m * 3
+}
+
 /// Batched [`search_segments`]: each result is identical to `search_segments` on that query.
 pub(crate) fn search_segments_batch<S: MapSpec, T: TieOrder>(
     parts: &[Segment<'_, S>],
@@ -127,26 +161,7 @@ pub(crate) fn search_segments_batch<S: MapSpec, T: TieOrder>(
         && m * queries.len() >= batch_split_min_work()
         && let Some(n) = fan_out(threads)
     {
-        let clustered_filter = match parts {
-            [p] if clustered_rule() != 0 => match p.mask {
-                ScanMask::Bitmap {
-                    bitmap,
-                    base,
-                    count,
-                } => {
-                    count >= 16 && {
-                        let lo = base as u32;
-                        let hi = (base + p.index.n_docs) as u32;
-                        let mut it = bitmap.range(lo..hi);
-                        it.next()
-                            .zip(it.next_back())
-                            .is_some_and(|(first, last)| ((last - first) as usize) < count * 4)
-                    }
-                }
-                ScanMask::All | ScanMask::DeadMask { .. } => false,
-            },
-            _ => false,
-        };
+        let clustered_filter = is_clustered_filter(parts, m);
         let mut chunk = queries.len().div_ceil(n);
         if !clustered_filter {
             chunk = chunk.next_multiple_of(crate::simd::rows::MAX_BATCH_Q);
@@ -440,5 +455,80 @@ mod tests {
                 assert_eq!(seen, HashSet::from([thread::current().id()]));
             }
         }
+    }
+
+    /// `is_clustered_filter` keeps clustered query fan-out active when a clustered Main sits
+    /// alongside empty, clustered, or small scattered Delta parts, while rejecting scattered Main
+    /// and fragmented tiny parts.
+    #[test]
+    fn clustered_filter_handles_main_plus_delta_parts() {
+        use roaring::RoaringBitmap;
+
+        let make_idx = |n: usize| VerifiedIndex::from_i16_in_memory(4, vec![1; 4 * n]).unwrap();
+        let main = make_idx(2000);
+        let delta = make_idx(1000);
+        fn seg<'a>(
+            index: &'a VerifiedIndex,
+            bitmap: &'a RoaringBitmap,
+            base: usize,
+        ) -> Segment<'a, super::super::metric::Identity> {
+            let count =
+                bitmap.range_cardinality(base as u32..(base + index.n_docs) as u32) as usize;
+            Segment {
+                index,
+                mask: ScanMask::Bitmap {
+                    bitmap,
+                    base,
+                    count,
+                },
+                spec: &super::super::metric::Identity,
+                doc_base: base,
+            }
+        }
+
+        // Clustered Main (100 docs in 200..300) + empty Delta.
+        let bm_main_only: RoaringBitmap = (200u32..300).collect();
+        let parts = [
+            seg(&main, &bm_main_only, 0),
+            seg(&delta, &bm_main_only, 2000),
+        ];
+        assert!(is_clustered_filter(&parts, bm_main_only.len() as usize));
+
+        // Clustered Main (100 docs) + small scattered Delta (10 docs across 2000..3000): >75% clustered.
+        let mut bm_with_delta = bm_main_only.clone();
+        bm_with_delta.extend((2000u32..3000).step_by(100));
+        let parts = [
+            seg(&main, &bm_with_delta, 0),
+            seg(&delta, &bm_with_delta, 2000),
+        ];
+        assert!(is_clustered_filter(&parts, bm_with_delta.len() as usize));
+
+        // Scattered Main (100 docs across 0..2000) + clustered Delta (20 docs): not clustered.
+        let mut bm_scattered: RoaringBitmap = (0u32..2000).step_by(20).collect();
+        bm_scattered.extend(2100u32..2120);
+        let parts = [
+            seg(&main, &bm_scattered, 0),
+            seg(&delta, &bm_scattered, 2000),
+        ];
+        assert!(!is_clustered_filter(&parts, bm_scattered.len() as usize));
+
+        // Many tiny parts each with < 16 matching docs: never treated as clustered.
+        let tiny_idxs: Vec<_> = (0..20).map(|_| make_idx(10)).collect();
+        let bm_tiny: RoaringBitmap = (0..20).map(|i| (i * 10) as u32).collect();
+        let tiny_parts: Vec<_> = tiny_idxs
+            .iter()
+            .enumerate()
+            .map(|(i, idx)| seg(idx, &bm_tiny, i * 10))
+            .collect();
+        assert!(!is_clustered_filter(&tiny_parts, bm_tiny.len() as usize));
+
+        // Non-bitmap mask returns false.
+        let all_part = [Segment {
+            index: &main,
+            mask: ScanMask::All,
+            spec: &super::super::metric::Identity,
+            doc_base: 0,
+        }];
+        assert!(!is_clustered_filter(&all_part, 2000));
     }
 }

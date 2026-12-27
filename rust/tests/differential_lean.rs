@@ -1109,6 +1109,118 @@ fn differential_rust_vs_lean_block_skips() {
     assert!(last[1].contains("\tFAIL\t"), "{}", last[1]);
 }
 
+/// The tile reject of the hybrid scan equals the Lean specification (`HybridBlockOk`): the tile's
+/// sparse score bound `s_max` covers every doc of the tile, and the drop is the strict skip at
+/// `w_d * d + c * s_max`. `hybridBlockOk_skips` then shows that every dropped doc fails its own
+/// test. Inputs span the engine's ranges, zero-sparse tiles, wide `u64` sparse scores, and cutoffs
+/// straddling the skip boundary.
+#[test]
+fn differential_rust_vs_lean_hybrid_block_skips() {
+    use ultrafine_vec::engine::lean_bridge::hybrid_block_step;
+    struct Case {
+        w_d: u32,
+        c: u128,
+        shift: u32,
+        d: i64,
+        cut: i64,
+        scores: Vec<u64>,
+        out: (u64, bool),
+    }
+    let row = |i: usize, c: &Case| {
+        let scores: Vec<String> = c.scores.iter().map(ToString::to_string).collect();
+        let (s_max, skip) = c.out;
+        format!(
+            "{i}\t{}\t{}\t{}\t{s_max}\t{}\t{}\t{}\t{}\n",
+            c.w_d,
+            c.c,
+            c.shift,
+            c.d,
+            cut_str(c.cut),
+            u8::from(skip),
+            scores.join(" ")
+        )
+    };
+    let s_ref_sq = 32767u128 * 32767u128;
+    let mut st = 0x4b1d_2026_u64;
+    let mut rows = Vec::new();
+    for i in 0..400 {
+        let len = [1, 2, 7, 15, 16][i % 5];
+        let scores: Vec<u64> = if i % 4 == 0 {
+            vec![0; len]
+        } else {
+            let bits = if i % 3 == 0 { 64 } else { 24 };
+            (0..len)
+                .map(|j| if j % 3 == 0 { 0 } else { draw(&mut st, bits) })
+                .collect()
+        };
+        let mag = draw(&mut st, 36) as i64;
+        let d = if i.is_multiple_of(2) { -mag } else { mag };
+        let w_d = if i % 17 == 0 {
+            0
+        } else {
+            draw(&mut st, 32) as u32
+        };
+        let w_s = if i % 19 == 0 {
+            0
+        } else {
+            draw(&mut st, 32) as u32
+        };
+        let c = u128::from(w_s) * s_ref_sq;
+        let (s_max, _) = hybrid_block_step(w_d, c, &scores, 0, d, i64::MIN);
+        let key = i128::from(w_d) * i128::from(d) + (c as i128) * i128::from(s_max);
+        let s0 = min_shift(key, 0);
+        for shift in [s0, s0 + 3] {
+            let q = i64::try_from(key >> shift).unwrap();
+            for cut in [q + 1, q + 2, q + 3, i64::MIN] {
+                rows.push(Case {
+                    w_d,
+                    c,
+                    shift,
+                    d,
+                    cut,
+                    out: hybrid_block_step(w_d, c, &scores, shift, d, cut),
+                    scores: scores.clone(),
+                });
+            }
+        }
+    }
+    let skipped = rows.iter().filter(|c| c.out.1).count();
+    assert!(skipped * 10 > rows.len(), "{skipped} of {}", rows.len());
+    assert!(skipped * 10 < rows.len() * 9, "{skipped} of {}", rows.len());
+
+    // Control rows: `s_max` excluding the largest sparse score, and a flipped decision.
+    let c = rows
+        .iter()
+        .find(|r| r.out.0 > 0 && r.out.0 < u64::MAX && r.cut != i64::MIN)
+        .unwrap();
+    let (s_max, skip) = c.out;
+    let controls = [
+        Case {
+            scores: vec![s_max, s_max + 1],
+            out: (s_max, skip),
+            ..*c
+        },
+        Case {
+            scores: c.scores.clone(),
+            out: (s_max, !skip),
+            ..*c
+        },
+    ];
+    let payload: String = rows
+        .iter()
+        .chain(&controls)
+        .enumerate()
+        .map(|(i, c)| row(i, c))
+        .collect();
+    let verdicts = run_lean_lines("hybrid-block", payload);
+    let (body, last) = verdicts.split_at(rows.len());
+    for (i, (v, c)) in body.iter().zip(&rows).enumerate() {
+        assert!(v.ends_with("\tOK"), "{v} for {}", row(i, c));
+    }
+    assert!(last[0].contains("\tFAIL\t0\t"), "{}", last[0]);
+    assert!(last[1].contains("\tFAIL\t1\t0"), "{}", last[1]);
+}
+
 /// The cosine scan's skip threshold is `lazyVThresh`, also at the ends of the `i64` range.
 #[test]
 fn differential_rust_vs_lean_cosine_skip_threshold() {

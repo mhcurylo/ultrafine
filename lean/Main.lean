@@ -71,6 +71,11 @@ Modes:
       `N` and on `N·U·N`) and `skip` are the engine's outputs. Emits `<id>\tOK`, or
       `<id>\tFAIL\t<bounds>\t<skip>` with each check as 1 (passed) or 0.
 
+  --mode hybrid-block
+      Checks the test that drops a hybrid tile on its maximum sparse score (`HybridBlockOk`):
+        <id>\t<W>\t<C>\t<shift>\t<sMax>\t<d>\t<cut>\t<skip>\t<S0> <S1> ...
+      Emits `<id>\tOK`, or `<id>\tFAIL\t<bounds>\t<skip>` with each check as 1 (passed) or 0.
+
   --mode cosine-skip
       Checks the threshold of the cosine lazy skip against `lazyVThresh` (`Guard/Streaming.lean`):
         <id>\t<cut>\t<eMax>\t<threshold>
@@ -502,6 +507,25 @@ private def checkBlockLine (fields : List String) : Except String String := do
       let sk := skip == skipSpec (2 ^ s) (b.key lo hi m d) cut
       return s!"{id}\tFAIL\t{bitStr bounds}\t{bitStr sk}"
   | _ => .error "expected 10 tab-separated fields"
+
+private def checkHybridBlockLine (fields : List String) : Except String String := do
+  match fields with
+  | [id, ws, cs, sh, smaxs, ds, cuts, sks, scoresS] =>
+      let W ← parseNatStrict ws
+      let C ← parseNatStrict cs
+      let s ← parseNatStrict sh
+      let sMax ← parseNatStrict smaxs
+      let d ← parseIntStrict ds
+      let cut ← parseCut cuts
+      let skip ← parseBit sks
+      let toks := if scoresS.isEmpty then [] else scoresS.splitOn " "
+      let scores ← toks.mapM parseNatStrict
+      if decide (HybridBlockOk W C s sMax d cut scores skip) then
+        return s!"{id}\tOK"
+      let bounds := decide (SparseBoundsCert sMax scores)
+      let sk := skip == skipSpec (2 ^ s) (hybridBlockKey W C sMax d) cut
+      return s!"{id}\tFAIL\t{bitStr bounds}\t{bitStr sk}"
+  | _ => .error "expected 9 tab-separated fields"
 
 private def checkCosineSkipLine (fields : List String) : Except String String := do
   match fields with
@@ -1110,6 +1134,13 @@ private def runSelfTest : IO UInt32 := do
   ok := ok && (← checkEq "block_l2_m_too_large" (decide (BlockOk (.l2 3) 1 2 5 37 4 none docs false)) false)
   ok := ok && (← checkEq "block_negative_dot" (decide (BlockOk .dot 0 2 5 36 (-4) (some (-6)) docs false)) true)
 
+  -- 15b. Hybrid block check: W = 3, C = 2, sMax = 5, d = 4 -> ub = 22 = 2·(13 - 2).
+  let hScores : List Nat := [0, 5, 2]
+  ok := ok && (← checkEq "hybrid_block_tie_no_skip" (decide (HybridBlockOk 3 2 1 5 4 (some 13) hScores false)) true)
+  ok := ok && (← checkEq "hybrid_block_skip" (decide (HybridBlockOk 3 2 1 5 4 (some 14) hScores true)) true)
+  ok := ok && (← checkEq "hybrid_block_smax_too_small" (decide (HybridBlockOk 3 2 1 4 4 (some 14) hScores true)) false)
+  ok := ok && (← checkEq "hybrid_block_negative_dot" (decide (HybridBlockOk 3 2 0 0 (-4) (some (-9)) [0, 0] true)) true)
+
   -- 16. Cosine skip threshold: no cutoff, ordinary, clamped at the smallest `i64`.
   ok := ok && (← checkEq "cosine_no_cut" (lazyVThresh none 3) (-9223372036854775808))
   ok := ok && (← checkEq "cosine_thresh" (lazyVThresh (some 10) 4) 6)
@@ -1163,7 +1194,7 @@ private def runSelfTest : IO UInt32 := do
     return 1
 
 private def printUsage : IO Unit := do
-  IO.println "Usage: ultrafine-guard [--self-test] [--mode scores|topk|dot-blockwise|wal-replay|metric|block|cosine-skip|wrap|search|sparse-layers|rrf|ttl|calls|dot-l2|streaming|delta|layers] [--k K] [--uniform] [--emit-scores]"
+  IO.println "Usage: ultrafine-guard [--self-test] [--mode scores|topk|dot-blockwise|wal-replay|metric|block|hybrid-block|cosine-skip|wrap|search|sparse-layers|rrf|ttl|calls|dot-l2|streaming|delta|layers] [--k K] [--uniform] [--emit-scores]"
 
 def main (args : List String) : IO UInt32 := do
   let mut selfTest := false
@@ -1219,6 +1250,8 @@ def main (args : List String) : IO UInt32 := do
     runCheckMode checkMetricLine
   else if mode == "block" then
     runCheckMode checkBlockLine
+  else if mode == "hybrid-block" then
+    runCheckMode checkHybridBlockLine
   else if mode == "cosine-skip" then
     runCheckMode checkCosineSkipLine
   else if mode == "wrap" then

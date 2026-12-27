@@ -104,7 +104,7 @@ fn resolve_bin(root: &Path, local_rel: &Path, fallback: &str) -> PathBuf {
 }
 
 /// Exact number of `#print axioms` checks expected in `lean/AxiomCheck.lean`.
-const EXPECTED_AXIOM_CHECKS: usize = 623;
+const EXPECTED_AXIOM_CHECKS: usize = 638;
 
 fn collect_lean_modules(lean_dir: &Path, dir: &Path, out: &mut std::collections::BTreeSet<String>) {
     for entry in fs::read_dir(dir).unwrap_or_else(|e| panic!("read_dir {}: {e}", dir.display())) {

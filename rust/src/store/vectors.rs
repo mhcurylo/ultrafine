@@ -15,6 +15,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use super::inner::doc_rec;
+use crate::disk::checksum::FileChecksums;
 use crate::engine::{
     BlockBound, DocRec, MapSpec, ScanMask, SearchResult, Segment, TieOrder, VerifiedIndex,
     search_segments, search_segments_batch,
@@ -128,32 +129,18 @@ impl Vectors {
         Ok(v)
     }
 
-    /// One index holding the rows of `slots` (within `len`), copied. `CorruptIndex` when a mapped
-    /// block of them is damaged.
-    pub(super) fn range_index(
-        &self,
-        slots: Range<usize>,
-        threads: Threads,
-    ) -> Result<VerifiedIndex> {
-        const BATCH: usize = 4096;
-        let pd = self.padded_dim();
-        let mut out = VerifiedIndex::empty(self.dim())?;
-        let mut buf = Vec::with_capacity(BATCH.min(slots.len()) * pd);
-        let mut scratch = vec![0i16; pd];
-        for (p, &base) in self.parts.iter().zip(&self.bases) {
-            let mut exact = p.index.row_copier();
-            for slot in slots.start.max(base)..slots.end.min(base + p.len()) {
-                buf.extend_from_slice(exact.row(slot - base, &mut scratch)?);
-                if buf.len() == BATCH * pd {
-                    out.push_i16_batch(&buf, threads);
-                    buf.clear();
-                }
-            }
-        }
-        if !buf.is_empty() {
-            out.push_i16_batch(&buf, threads);
-        }
-        Ok(out)
+    /// One in-memory index holding the rows of `slots` (within `len`), copied without
+    /// re-quantizing. `CorruptIndex` when a mapped block of them is damaged.
+    pub(super) fn range_index(&self, slots: Range<usize>) -> Result<VerifiedIndex> {
+        let slots: Vec<usize> = slots.collect();
+        self.gather_in_memory(&slots)
+    }
+
+    /// Write the rows of `slots` (within `len`) to `dir` (`index.ufv` + `exact_i16.bin`) with
+    /// `O(padded_dim)` exact-row scratch and no re-quantization, returning their block checksums.
+    pub(super) fn save_range(&self, slots: Range<usize>, dir: &Path) -> Result<[FileChecksums; 2]> {
+        let slots: Vec<usize> = slots.collect();
+        VerifiedIndex::write_gathered(&self.indexes(), &self.bases, &slots, dir).map(|(_, c)| c)
     }
 
     /// `index` (rows `0..slots` of this store) as a part, with the records of those slots.
@@ -172,7 +159,7 @@ impl Vectors {
 
     /// Replace the rows `0..main.len()` with `main`: parts below it are dropped and the rows
     /// past it of a part it cuts are copied into a part of their own.
-    pub(super) fn rebase(&mut self, main: VectorPart, threads: Threads) -> Result<()> {
+    pub(super) fn rebase(&mut self, main: VectorPart) -> Result<()> {
         let cut = main.len();
         let mut parts = vec![Arc::new(main)];
         let mut bases = vec![0];
@@ -183,7 +170,7 @@ impl Vectors {
                 bases.push(b);
             } else if end > cut {
                 parts.push(Arc::new(VectorPart::with_recs(
-                    self.range_index(cut..end, threads)?,
+                    self.range_index(cut..end)?,
                     p.recs[cut - b..].to_vec(),
                 )));
                 bases.push(cut);
@@ -467,23 +454,25 @@ impl Vectors {
     }
 
     /// [`Self::gather_in_memory`] written to `dir` and reopened (exact rows mapped when
-    /// `use_mmap`).
+    /// `use_mmap`), with per-block CRC32s of `index.ufv` and `exact_i16.bin`.
     pub(super) fn gather_to_dir(
         &self,
         live: &[usize],
         dir: &Path,
         use_mmap: bool,
-    ) -> Result<VerifiedIndex> {
+    ) -> Result<(VerifiedIndex, [FileChecksums; 2])> {
         VerifiedIndex::gather_to_dir(&self.indexes(), &self.bases, live, dir, use_mmap)
     }
 
-    /// Write every row to `dir` (`index.ufv` + `exact_i16.bin`), as one index would save them.
-    pub(super) fn save(&self, dir: &Path) -> Result<()> {
+    /// Write every row to `dir` (`index.ufv` + `exact_i16.bin`), as one index would save them,
+    /// returning their block checksums.
+    pub(super) fn save(&self, dir: &Path) -> Result<[FileChecksums; 2]> {
         if self.parts.len() == 1 {
-            return self.main().save(dir);
+            let (ufv, exact) = self.main().save_with_checksums(dir)?;
+            return Ok([ufv, exact.expect("fresh segment dir has no exact_i16.bin")]);
         }
         let all: Vec<usize> = (0..self.len).collect();
-        VerifiedIndex::write_gathered(&self.indexes(), &self.bases, &all, dir).map(drop)
+        VerifiedIndex::write_gathered(&self.indexes(), &self.bases, &all, dir).map(|(_, c)| c)
     }
 }
 
@@ -602,6 +591,17 @@ mod tests {
         for f in ["index.ufv", "exact_i16.bin"] {
             assert!(std::fs::read(d.join(f)).unwrap() == std::fs::read(e.join(f)).unwrap());
         }
+        let f_dir = tmp.path().join("f");
+        let g_dir = tmp.path().join("g");
+        let sub = 7..v.len() - 11;
+        let range_crcs = v.save_range(sub.clone(), &f_dir).unwrap();
+        v.range_index(sub).unwrap().save(&g_dir).unwrap();
+        for f in ["index.ufv", "exact_i16.bin"] {
+            assert!(std::fs::read(f_dir.join(f)).unwrap() == std::fs::read(g_dir.join(f)).unwrap());
+        }
+        crate::disk::checksum::write_checksums(&f_dir).unwrap();
+        let want_table = crate::disk::checksum::read_checksums(&f_dir).unwrap();
+        assert_eq!(want_table.files, range_crcs);
         let q = rows(1, pd, 77);
         let n = v.len();
         let mut dead = ChunkedBitset::new();
@@ -806,8 +806,8 @@ mod tests {
                     PartOp::Release => held.clear(),
                     PartOp::Rebase(pct) => {
                         let cut = v.len() * pct / 100;
-                        let main = v.part_of(v.range_index(0..cut, None).unwrap(), cut).unwrap();
-                        v.rebase(main, None).unwrap();
+                        let main = v.part_of(v.range_index(0..cut).unwrap(), cut).unwrap();
+                        v.rebase(main).unwrap();
                     }
                 }
                 for p in held.iter().chain([&v]).flat_map(|v| &v.parts) {
