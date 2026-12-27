@@ -116,8 +116,8 @@ impl VerifiedStore {
     /// frame (CRC32, sequence, op decoding). Read-only: nothing is repaired. Writers wait for the
     /// duration; searches do not.
     ///
-    /// Only what is on disk is checked: WAL frames still buffered under
-    /// [`FsyncPolicy::Batched`](crate::FsyncPolicy) / `None` are not seen until [`Self::flush`].
+    /// WAL frames not yet synced under [`FsyncPolicy::Batched`](crate::FsyncPolicy) / `None` are
+    /// checked too, but a power loss may still drop them until [`Self::flush`].
     ///
     /// Damage to the last synced WAL frames cannot be told from a crash when nothing was written
     /// after their sync: it is reported as [`VerifyReport::wal_torn_tail`], with

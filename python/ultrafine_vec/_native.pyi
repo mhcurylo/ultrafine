@@ -691,7 +691,7 @@ class VerifiedStore:
         Re-checks every ``payloads.bin`` frame (CRC32 + JSON), every WAL frame (CRC32,
         sequence, decoding), the ``index.ufv`` / ``exact_i16.bin`` header and layout sizes,
         and every 64 KiB block of every generation file against ``checksums.bin``. Damage is
-        reported, not raised. Only flushed WAL frames are seen.
+        reported, not raised. WAL frames that are not synced yet are checked too.
 
         Damage to the last synced writes cannot be told from a crash when nothing was written
         after their sync: it is reported as ``wal_torn_tail``, with ``ok`` true.
