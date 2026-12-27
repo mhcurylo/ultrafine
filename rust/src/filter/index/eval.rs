@@ -1,7 +1,7 @@
 //! Three-valued filter evaluation over field indexes.
 
-use std::borrow::{Borrow, Cow};
-use std::ops::Bound;
+use std::borrow::Borrow;
+use std::ops::{BitOrAssign, Bound};
 
 use roaring::{MultiOps, RoaringBitmap};
 use serde_json::Value;
@@ -113,38 +113,43 @@ pub(super) enum OrderedOp<'a> {
     All(&'a [FilterValue]),
 }
 
-/// Every slot of `sets`. Merging sets one by one copies the result so far for each of them, which
-/// is quadratic in their number; [`MultiOps::union`] has a fixed cost per 65,536-slot container,
-/// so when many sets hold few slots altogether, collecting and sorting avoids sweeping sparse
-/// containers.
-fn union<S: Borrow<RoaringBitmap>>(sets: &[S]) -> RoaringBitmap {
+/// Every slot of `sets`. Merging sets one by one costs time quadratic in their number;
+/// [`MultiOps::union`] has a fixed cost per 65,536-slot container, so when many sets hold few
+/// slots altogether or few per container, collecting and sorting avoids sweeping sparse
+/// containers. Few sets are merged as they come: holding all of them first costs more than the
+/// merge saves.
+fn union<S: Borrow<RoaringBitmap>>(sets: impl ExactSizeIterator<Item = S>) -> RoaringBitmap
+where
+    RoaringBitmap: BitOrAssign<S>,
+{
     const MANY: usize = 16;
     const SMALL_TOTAL: u64 = 2048;
-    if sets.len() >= MANY {
-        let mut total = 0u64;
-        let mut small = true;
+    const SMALL_PER_CONTAINER: u64 = 48;
+    if sets.len() < MANY {
+        let mut out = RoaringBitmap::new();
         for s in sets {
-            total += s.borrow().len();
-            if total > SMALL_TOTAL {
-                small = false;
-                break;
-            }
+            out |= s;
         }
-        if small {
-            let mut slots = Vec::with_capacity(total as usize);
-            for s in sets {
-                slots.extend(s.borrow().iter());
-            }
-            slots.sort_unstable();
-            slots.dedup();
-            return RoaringBitmap::from_sorted_iter(slots)
-                .expect("sorted and deduplicated slots ascend strictly");
-        }
-        return sets.iter().map(Borrow::borrow).union();
+        return out;
     }
-    sets.iter()
-        .map(Borrow::borrow)
-        .fold(RoaringBitmap::new(), |out, s| out | s)
+    let sets: Vec<S> = sets.collect();
+    let last = sets.iter().filter_map(|s| s.borrow().max()).max();
+    let containers = last.map_or(0, |slot| u64::from(slot >> 16) + 1);
+    let small = SMALL_TOTAL.max(SMALL_PER_CONTAINER * containers);
+    let mut total = 0u64;
+    for s in &sets {
+        total += s.borrow().len();
+        if total > small {
+            return sets.iter().map(Borrow::borrow).union();
+        }
+    }
+    let mut slots = Vec::with_capacity(total as usize);
+    for s in &sets {
+        slots.extend(s.borrow().iter());
+    }
+    slots.sort_unstable();
+    slots.dedup();
+    RoaringBitmap::from_sorted_iter(slots).expect("sorted and deduplicated slots ascend strictly")
 }
 
 /// The maps of a keyword field: `scalar` for string values, `elem` for the items of arrays of
@@ -167,14 +172,16 @@ impl<'a> KeywordMaps<'a> {
         let (mut many, mut ones) = (Vec::new(), Vec::new());
         for hit in keys.iter().flat_map(|s| self.holders(s)) {
             match (hit, cand) {
-                (KeySlots::Many(bm), Some(c)) => many.push(Cow::Owned(c & bm)),
-                (KeySlots::Many(bm), None) => many.push(Cow::Borrowed(bm)),
+                (KeySlots::Many(bm), _) => many.push(bm),
                 (KeySlots::One(s), Some(c)) if !c.contains(s) => {}
                 (KeySlots::One(s), _) => ones.push(s),
                 (KeySlots::Absent, _) => {}
             }
         }
-        let mut out = union(&many);
+        let mut out = match cand {
+            Some(c) => union(many.into_iter().map(|bm| c & bm)),
+            None => union(many.into_iter()),
+        };
         ones.sort_unstable();
         out.extend(ones);
         out
@@ -373,7 +380,7 @@ pub(super) fn probe_ordered_map<K: Ord + Copy, M: OrderedKeys<K>>(
     let key = |k: K| map.probe_slots(keyed, cand, Bound::Included(k), Bound::Included(k));
     let keys_in = |values: &[FilterValue]| -> Option<RoaringBitmap> {
         let keys = values.iter().map(key_of).collect::<Option<Vec<_>>>()?;
-        Some(union(&keys.into_iter().map(key).collect::<Vec<_>>()))
+        Some(union(keys.into_iter().map(key)))
     };
     let definite = match &op {
         OrderedOp::Ne(_) | OrderedOp::Nin(_) => {
@@ -494,10 +501,7 @@ pub(super) fn evaluate_ordered_map<K: Ord + Copy, M: OrderedKeys<K>>(
     extract: fn(&Value) -> Option<K>,
 ) -> EvalPlan {
     let key_of = |v: &FilterValue| v.as_json().and_then(extract);
-    let union_of = |keys: Vec<K>| {
-        let sets: Vec<_> = keys.iter().map(|&k| map.key_slots(keyed, k)).collect();
-        union(&sets)
-    };
+    let union_of = |keys: Vec<K>| union(keys.into_iter().map(|k| map.key_slots(keyed, k)));
     let unc = fallback.clone();
     match op {
         OrderedOp::Eq(value) => {
@@ -637,13 +641,23 @@ mod tests {
             .map(|i| RoaringBitmap::from_iter((0u32..25).map(|j| i * 100_000 + j * 3)))
             .collect();
         let want_small = small.iter().fold(RoaringBitmap::new(), |acc, b| acc | b);
-        assert_eq!(union(&small), want_small);
+        assert_eq!(union(small.iter()), want_small);
+        assert_eq!(union(small.into_iter()), want_small);
 
-        // >= 16 sets exceeding `SMALL_TOTAL` (`MultiOps::union` path).
+        // More than `SMALL_TOTAL` slots, but fewer than `SMALL_PER_CONTAINER` of each container.
+        let sparse: Vec<RoaringBitmap> = (0u32..20)
+            .map(|i| RoaringBitmap::from_iter((0u32..200).map(|j| i + j * 50_000)))
+            .collect();
+        let want_sparse = sparse.iter().fold(RoaringBitmap::new(), |acc, b| acc | b);
+        assert_eq!(union(sparse.iter()), want_sparse);
+        assert_eq!(union(sparse.into_iter()), want_sparse);
+
+        // >= 16 sets exceeding both limits (`MultiOps::union` path).
         let large: Vec<RoaringBitmap> = (0u32..20)
             .map(|i| RoaringBitmap::from_iter((0u32..200).map(|j| i * 150 + j)))
             .collect();
         let want_large = large.iter().fold(RoaringBitmap::new(), |acc, b| acc | b);
-        assert_eq!(union(&large), want_large);
+        assert_eq!(union(large.iter()), want_large);
+        assert_eq!(union(large.into_iter()), want_large);
     }
 }

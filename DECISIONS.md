@@ -1426,3 +1426,23 @@ Closes item 1 of D-183.
 **Not measured:** load on c4a (idle only); a second c4 host; 8 threads under load; L2 and Dot; several segments. The timings were taken on `79c2a1b`. Later code scans a contiguous filter like an unfiltered range and gathers scattered docs with fewer instructions, so the contiguous cells are the least certain.
 **Revive if:** a split no longer adds CPU time, or searches know how many cores are free without the costs found in D-115 and D-119.
 **Refs:** `rust/examples/fanout_sweep.rs`, `rust/examples/fanout_load.rs`, `bench/cloud/run_fanout.sh`; local commit `90d8cba` (prototype), not pushed; D-113, D-122, D-183.
+
+## D-194 KILLED: No new values for the skip, bound, gather and Rig batch constants on the row layout (2026-12-27)
+Closes items 2, 3 and 4 of D-183. Item 1 is closed by D-193, item 5 by D-192.
+**Decision:** The Rig caps stay 8 (unfiltered) and 64 (filtered), a scan skips 16 docs at a time, `BOUND_DOCS` 128, `GATHER_AHEAD` 8 and `RUN_DOCS` 32 stay, on all platforms.
+**Why:** No alternative met the rule set before the run on either machine that was measured, c4 (4 threads) and c4a (8 threads). A constant had to average 1.02x on every machine with no cell below 0.97x, a Rig cap 1.05x the throughput from 16 callers on with no cell below 0.95x. Averages are c4 / c4a.
+- Skip 32 docs 0.97x / 0.96x, 64 docs 0.95x / 0.96x, no skip 0.86x / 0.89x (0.44x for Dot batches of 8 at 128 dims on c4). `BOUND_DOCS` 64 0.99x / 1.00x, 512 1.00x / 0.98x. 36 unfiltered cells, 128, 768 and 1536 dims, three metrics.
+- `GATHER_AHEAD` 4 0.99x / 1.00x, 12 1.00x / 1.01x, 16 0.99x / 1.00x; `RUN_DOCS` 16 1.01x / 1.00x, off 1.00x / 1.00x. 48 filtered cosine cells. A second build of the same code gave 1.03x / 1.00x.
+- Rig, 768 dims, 100k and 1M docs: an unfiltered cap of 16 loses 6% to 14% with 16 callers; a filtered cap of 32 falls to 0.52x (1% filter, 128 callers, c4a); a filtered cap of 128 averages 0.96x to 0.99x.
+**Trade-off left out:** the filtered cap of 128 lowers the p99 of a 1% filter on c4 from 318 to 17 ms at 80% load (1M docs) and from 341 to 7.5 ms at 95% (100k docs), for 1% to 12% less throughput with 128 callers. On c4a the gain shows only at 95% load.
+**Not measured:** AMD; skips finer than 16 docs, which need new kernels; L2 and Dot in the gathers; the gathers with the last metadata line hinted.
+**Revive if:** the gather or skip kernels change, or the p99 near full load matters more than the throughput of the Rig coalescer.
+**Refs:** `9c341d5`; `TILE_DOCS`, `BOUND_DOCS`, `GATHER_AHEAD`, `RUN_DOCS`, `MAX_BATCH_SIZE`, `MAX_FILTERED_BATCH_SIZE`; D-183, D-192, D-193.
+
+## D-195 IMPLEMENTED: Fewer than 16 `in` values are merged as they come, and the limit for sorting grows with the store (2026-12-27)
+Amends D-182.
+**Decision:** `union` merges fewer than 16 sets one by one while they are built. From 16 sets on it sorts the rows if there are at most 2048, or at most 48 per 65,536 rows of the store, and uses roaring's multi-way union above that.
+**Why:** D-182 built all sets before it merged them. On c4a, `in` with 4 to 12 numbers took 10% to 28% longer than before D-182 at 1M to 10M rows, and 16 numbers at 10M rows 35% longer. Now one cell of the sweep is more than 5% and 5 µs slower than before D-182: 12 text values at 4M rows on c4, 116 instead of 110 µs in two launches, on the same merge as before D-182. 100 text values at 10M rows take 107 instead of 271 µs on c4a, 500 numbers at 4M rows 5 instead of 34 ms as with D-182.
+**Rejected:** moving owned sets into the multi-way union, up to 9% slower from 24 numbers on c4a; one limit of 4096 rows, 1.8x slower for 16 text values at 1M rows; sorting from 8 values on, up to 1.5x slower.
+**Not measured:** AMD; stores over 10M rows. The limit per 65,536 rows was timed in one launch per machine at 4M and 10M rows.
+**Refs:** `union` in `rust/src/filter/index/eval.rs`; D-182.
