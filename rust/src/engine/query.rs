@@ -6,7 +6,6 @@ use crate::quant::FloatElem;
 use crate::simd::SimdTier;
 use crate::simd::quantize::fill_query;
 use crate::simd::rows::RowQuery;
-use crate::types::BLOCK_SIZE;
 
 /// Maximum blocks stored inline in [`PreparedQuery`] (`64 * 32 = 2048` dims, zero heap allocs).
 const MAX_INLINE_BLOCKS: usize = 64;
@@ -228,6 +227,7 @@ thread_local! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::BLOCK_SIZE;
 
     #[test]
     fn prepared_query_heap_spill_above_2048_dims_matches_exact() {

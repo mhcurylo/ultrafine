@@ -186,9 +186,14 @@ impl RowQuery {
 
     /// Codes, scales and scaled sums of every group.
     #[cfg(test)]
-    pub(crate) fn contents(&self) -> Vec<([i8; GROUP_CODES], [i32; 8], [i32; 8])> {
-        let parts = |g: &QueryGroup| (g.codes, g.scales, g.scaled_sums);
-        self.groups().iter().map(parts).collect()
+    pub(crate) fn contents(&self) -> Vec<i32> {
+        let mut all = Vec::new();
+        for g in self.groups() {
+            all.extend(g.codes.map(i32::from));
+            all.extend(g.scales);
+            all.extend(g.scaled_sums);
+        }
+        all
     }
 
     #[inline(always)]

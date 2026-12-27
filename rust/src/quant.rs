@@ -4,7 +4,6 @@
 use crate::error::{Result, UltrafineError};
 use crate::simd::SimdTier;
 use crate::simd::quantize::{unit_codes, unit_codes_f32, unit_codes_f64};
-use crate::types::S_REF;
 
 /// Validate that all `f32` coordinates are finite.
 #[inline]
@@ -244,6 +243,7 @@ fn finish_unit_into<T: Copy>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::S_REF;
 
     /// The rule that rounds the unit value to `f32` before scaling; it disagrees with the `f64`
     /// rule on some inputs.
