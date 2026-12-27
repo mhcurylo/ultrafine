@@ -203,7 +203,18 @@ jobs:
           (cd dist && sha256sum * > SHA256SUMS.txt)
           python3 - <<'PY' > release_notes.md
           import os, re
-          tag = os.environ["TAG"].removeprefix("v").split("-")[0]  # a candidate shows the notes of its release
+          version = os.environ["TAG"].removeprefix("v")
+          tag, _, candidate = version.partition("-")  # a candidate shows the notes of its release
+          if candidate:
+              py = tag + candidate.replace(".", "")
+              print(f"""Release candidate of {tag}. `pip` and `cargo` install it only when asked for it by version:
+
+          ```sh
+          pip install ultrafine-vec=={py}
+          cargo add ultrafine-vec@={version}
+          uvx ultrafine-migrate@{py} SRC DST
+          ```
+          """)
           text = open("CHANGELOG.md", encoding="utf-8").read()
           m = re.search(rf"^## \[{re.escape(tag)}\][^\n]*\n(.*?)(?=^## \[|\Z)", text, re.M | re.S)
           print(m.group(1).strip() if m else f"Release v{tag}")

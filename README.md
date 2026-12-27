@@ -59,7 +59,7 @@ cargo add ultrafine-vec
 cargo add rig-ultrafine
 ```
 
-Building from source in a checkout requires stable Rust `>= 1.89` and Python `>= 3.11`:
+Building from source in a checkout requires stable Rust `>= 1.90` and Python `>= 3.11`:
 
 ```sh
 cd python && maturin develop --release
@@ -284,7 +284,7 @@ When several Python threads search one store at once, pass `threads=1` to `searc
 - Linux: `x86_64`, `aarch64`
 - macOS: Apple Silicon (`arm64`), Intel (`x86_64`)
 - Python: `>= 3.11` (prebuilt `abi3` wheels)
-- Rust: `>= 1.89`
+- Rust: `>= 1.90`; `rig-ultrafine` needs `>= 1.97.1`, as `rig-core` does
 - Windows is not supported.
 
 ## Features

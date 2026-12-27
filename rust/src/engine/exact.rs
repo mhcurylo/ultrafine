@@ -570,26 +570,35 @@ mod tests {
                 .map(|s| s.mapped().unwrap().mark_hinted(0, 1))
         };
         assert!(hinted().all(|fresh| fresh));
-        // Faults outside the Stage-2 window do not wipe the hinted bitmap.
-        // SAFETY: `file` is open; the call only drops clean pages from the page cache.
-        let err = unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
-        assert_eq!(err, 0);
-        assert_eq!(std::hint::black_box(stores[1].mapped().unwrap())[0], 1);
-        let probe = ExactReadProbe::start(true);
-        probe.finish(stores.iter());
+        // Read a byte that is not in memory, and check that it took a major fault: the kernel does
+        // not evict a page that a mapping still refers to, so that reference goes first.
+        let read_evicted = || {
+            let rows = stores[1].mapped().unwrap();
+            // SAFETY: the range is the whole read-only mapping of `file`, whose pages are read from
+            // the file again.
+            let err =
+                unsafe { libc::madvise(rows.as_ptr() as *mut _, rows.len(), libc::MADV_DONTNEED) };
+            assert_eq!(err, 0);
+            // SAFETY: `file` is open; the call only drops clean pages from the page cache.
+            let err =
+                unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+            assert_eq!(err, 0);
+            let before = thread_major_faults();
+            assert_eq!(std::hint::black_box(rows)[0], 1);
+            assert_ne!(thread_major_faults(), before);
+        };
+        // A fault before the probe starts keeps the hints.
+        read_evicted();
+        ExactReadProbe::start(true).finish(stores.iter());
         assert!(hinted().all(|fresh| !fresh));
-        // A probe with `reads_mmap == false` skips syscalls and never clears hints.
+        // So does a fault under a probe that no mapped store was read for.
         let probe = ExactReadProbe::start(false);
-        let err = unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
-        assert_eq!(err, 0);
-        assert_eq!(std::hint::black_box(stores[1].mapped().unwrap())[0], 1);
+        read_evicted();
         probe.finish(stores.iter());
         assert!(hinted().all(|fresh| !fresh));
-        // A major fault inside the Stage-2 window clears hints on every mapped store.
-        let err = unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
-        assert_eq!(err, 0);
+        // A fault while the probe runs makes every mapped store hint again.
         let probe = ExactReadProbe::start(true);
-        assert_eq!(std::hint::black_box(stores[1].mapped().unwrap())[0], 1);
+        read_evicted();
         probe.finish(stores.iter());
         assert!(hinted().all(|fresh| fresh));
     }

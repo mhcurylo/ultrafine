@@ -13,7 +13,7 @@ pip install ultrafine-migrate
 ultrafine-migrate SRC DST
 ```
 
-Or build from crates.io (Rust 1.89 or later):
+Or build from crates.io (Rust 1.98 or later):
 
 ```sh
 cargo install --locked ultrafine-migrate

@@ -6,6 +6,8 @@ A deterministic embedded vector search library with a SIMD Rust core. A `Verifie
 
 ## 1. Quickstart Usage
 
+The Python blocks of this guide build on each other: run in order, in an empty directory, they work as they are.
+
 ### Mutable `VerifiedStore` (WAL + `UFP1` Disk Payloads + Payload Indexes + `FilterExpr`)
 
 ```python
@@ -65,8 +67,15 @@ with VerifiedStore.open_or_create(
 ```python
 from ultrafine_vec import store_from_texts
 
-store = store_from_texts(texts, embed, metadatas=metas)
-hits, cert = store.search(embed(["query"])[0], k=5)
+def embed(texts: list[str]) -> np.ndarray:
+    """Counts letters, so that this runs without a model. Call your embedding model here."""
+    return np.array([[t.lower().count(c) for c in "abcdefghijklmnopqrstuvwxyz"] for t in texts], dtype=np.float32)
+
+texts = ["The cat sat on the mat.", "Rust has no garbage collector.", "A kitten is a young cat."]
+notes = store_from_texts(texts, embed, metadatas=[{"topic": "cats"}, {"topic": "code"}, {"topic": "cats"}], ids=[1, 2, 3])
+hits, cert = notes.search(embed(["young cats"])[0], k=2, filter={"op": "eq", "key": "topic", "value": "cats"})
+for hit in hits:
+    print(hit["id"], round(hit["score"], 3), hit["payload"]["text"])
 ```
 
 **Threads.** `threads=` on every constructor sets the store's budget: `None` (default) uses rayon's global pool, `1` runs every scan on the calling thread and spawns no threads, `n > 1` starts one pool of `n` threads once. `threads=` on `search` / `search_batch` / `search_hybrid` / `search_mmr` caps a single call's share (`1`: inline). Results are bit-identical across all thread settings, and the GIL is released during every search.
@@ -78,7 +87,16 @@ The default is for one caller at a time. When several Python threads search one 
 **asyncio.** There is no async API. Run a call on a thread, with `threads=1` when several run at once:
 
 ```python
-hits, cert = await asyncio.to_thread(store.search, query, k=5, threads=1)
+import asyncio
+
+async def answer(question: str) -> list[str]:
+    hits, cert = await asyncio.to_thread(notes.search, embed([question])[0], k=1, threads=1)
+    return [hit["payload"]["text"] for hit in hits]
+
+async def main() -> None:
+    print(await asyncio.gather(answer("garbage"), answer("mat")))
+
+asyncio.run(main())
 ```
 
 ### Sparse & Exact Hybrid Search (`search_sparse`, `search_hybrid`, `rrf_fuse`)
@@ -110,7 +128,7 @@ Each call on a store reads its newest version, so a write between two calls can 
 
 ```python
 query, terms = vecs[0], ([1, 7], [1.0, 1.0])
-with store.view() as view:
+with VerifiedStore.load("./hybrid_db") as store, store.view() as view:
     dense = view.search(query, k=100, with_payload=False).hits
     sparse = view.search_sparse(terms, k=100, with_payload=False).hits
     fused = rrf_fuse([[h["id"] for h in dense], [h["id"] for h in sparse]], limit=10)
@@ -131,6 +149,32 @@ python -m ultrafine_vec inspect ./db --verify --json --at-seq 42
 `inspect` opens the store read-only (shared lock, never modifies the directory) and prints `stats()` and `metadata`. `--at-seq N` inspects the point-in-time state at WAL sequence `N`; `--verify` runs `VerifiedStore.verify_dir` (which also works on stores too damaged to open); `--json` prints one JSON object. Exit status: `0` OK, `1` integrity problems found, `2` store could not be opened or inspected.
 
 ### Filter Language & Payload Indexes
+
+```python
+from ultrafine_vec import FilterDict, VerifiedStore
+
+shop = VerifiedStore.in_memory(dim=2)
+shop.upsert(
+    np.array([[1, 0], [0.9, 0.1], [0, 1]], dtype=np.float32),
+    ids=[1, 2, 3],
+    payloads=[
+        {"brand": "acme", "price": 20, "tags": ["new"], "added": "2026-01-10"},
+        {"brand": "acme", "price": 80, "tags": ["sale", "new"], "added": "2026-03-01"},
+        {"brand": "beta", "price": 50, "tags": [], "added": "2025-12-24"},
+    ],
+)
+cheap_or_on_sale: FilterDict = {"op": "and", "filters": [
+    {"op": "eq", "key": "brand", "value": "acme"},
+    {"op": "or", "filters": [
+        {"op": "lt", "key": "price", "value": 30},
+        {"op": "contains", "key": "tags", "value": "sale"},
+    ]},
+]}
+hits, cert = shop.search([1.0, 0.0], k=10, filter=cheap_or_on_sale)
+assert [hit["id"] for hit in hits] == [1, 2]
+assert shop.count(filter={"op": "gte", "key": "added", "value": "2026-01-01"}) == 2
+assert shop.delete_by_filter({"op": "not", "filter": {"op": "in", "key": "brand", "values": ["acme"]}}) == 1
+```
 
 A filter is a `FilterDict` mapping or the same structure as a JSON string. Every operator rejects unknown or missing keys with `UltrafineValueError`, and non-finite floats (`NaN`, `±Inf`) raise `UltrafineValueError`.
 
@@ -157,6 +201,16 @@ A filter is a `FilterDict` mapping or the same structure as a JSON string. Every
 
 ### TTL (`expires_at_ms`)
 
+```python
+cache = VerifiedStore.in_memory(dim=2)
+cache.set_clock(now_ms=1_000)  # a fixed clock for the example; leave it out to use the real time
+cache.upsert(np.eye(2, dtype=np.float32), ids=[1, 2], payloads=[{"expires_at_ms": 1_500}, {}])
+assert len(cache) == 2
+cache.set_clock(now_ms=1_500)
+assert len(cache) == 1 and cache.get(1) is None  # hidden, but still stored
+assert cache.purge_expired() == 1
+```
+
 `expires_at_ms` is a reserved top-level payload key holding an expiry instant in Unix epoch milliseconds: a non-negative `int` (`0..2**64`) or `None` (no expiry). Any other value (negative integer, `float`, `bool`, `str`, container) raises `UltrafineValueError` on write (`upsert`, `upsert_exact`, `update`, `patch_payload`).
 
 - A record with `expires_at_ms <= store.now_ms()` is hidden from `search*`, `get`, `get_many`, `get_sparse`, `list`, `list_page`, `count`, `len()`, `state_hash()`, `update()`, and `patch_payload()`.
@@ -164,6 +218,36 @@ A filter is a `FilterDict` mapping or the same structure as a JSON string. Every
 - `store.set_clock(now_ms=N)` freezes the store clock at `N` (Unix ms) for deterministic tests; `store.set_clock(now_ms=None)` restores the system wall clock; `store.now_ms()` reads the current clock. `store.state_hash(now_ms=N)` evaluates expiry at `N`, and `store.view()` freezes `now_ms()` at creation time.
 
 ### Durability, CRUD, Pagination, Recovery & Admin
+
+```python
+with VerifiedStore.open_or_create("./notes", dim=2, metric="cosine") as db:
+    db.upsert(np.eye(2, dtype=np.float32), ids=[1, 2], payloads=[{"v": 1}, {"v": 1}])
+    before = db.backup("./notes_backup")  # the sequence number of the last write in the copy
+    db.update(1, payload={"v": 2})
+    db.delete([2])
+
+    # Copy every record to another store, page by page, bit for bit.
+    copy = VerifiedStore.in_memory(dim=2)
+    page = db.list_page(limit=1000, with_vectors=True)
+    while page["records"]:
+        copy.upsert_exact(
+            page["codes"],
+            page["norms_q20"],
+            [r["id"] for r in page["records"]],
+            payloads=[r["payload"] for r in page["records"]],
+            doc_ids=[r["doc_id"] for r in page["records"]],
+            sparse=page["sparse"],
+        )
+        if page["next"] is None:
+            break
+        page = db.list_page(limit=1000, cursor=page["next"], with_vectors=True)
+    assert copy.state_hash() == db.state_hash()
+
+# The state before the update, read from the write-ahead log.
+with VerifiedStore.open_readonly("./notes", at_seq=before) as past:
+    assert [r["payload"] for r in past.get_many([1, 2])] == [{"v": 1}, {"v": 1}]
+assert VerifiedStore.verify_dir("./notes_backup")["ok"]
+```
 
 - **Durability and `fsync_policy`:** Writable directory stores default to `durability="wal"`. Setting `durability="manual"` skips the WAL so writes reach disk only on `checkpoint()` or `save()` (a crash or `close()` loses subsequent writes; a payload of `4 GiB` or more is rejected at `checkpoint()` / `save()` rather than on write). Under `durability="wal"`, `fsync_policy` controls `sync_data()`:
   - `"every_op"` (default): syncs each call's frames before applying; acknowledged writes are durable before readers see them.
@@ -200,7 +284,50 @@ Filesystem I/O failures raise plain `OSError` (`FileNotFoundError`, `FileExistsE
 
 ### Consumer Framework Integrations
 
-The adapters take and return any string id. One that is not itself a record id is stored under `record_id_from_name(id)`, which is the id the backing `VerifiedStore` shows. All three Python adapters accept `threads=` and support `close()` and `with ...:` context management.
+The adapters take and return any string id. One that is not itself a record id is stored under `record_id_from_name(id)`, which is the id the backing `VerifiedStore` shows. All three Python adapters accept `threads=` and support `close()` and `with ...:` context management. The examples use the fake embeddings of each framework, so that they run without a model; pass your own instead.
+
+```python
+from langchain_core.embeddings import DeterministicFakeEmbedding
+from ultrafine_vec.integrations.langchain import UltrafineVectorStore
+
+with UltrafineVectorStore(DeterministicFakeEmbedding(size=384), persist_directory="./langchain_db") as vs:
+    vs.add_texts(
+        ["Refunds take five days.", "Shipping is free."],
+        metadatas=[{"tenant": "acme"}, {"tenant": "beta"}],
+        ids=["refunds", "shipping"],
+    )
+    retriever = vs.as_retriever(search_kwargs={"k": 1, "filter": {"tenant": "acme"}})
+    print(retriever.invoke("How long does a refund take?")[0].page_content)
+```
+
+```python
+from llama_index.core import MockEmbedding, StorageContext, VectorStoreIndex
+from llama_index.core.schema import TextNode
+from ultrafine_vec.integrations.llamaindex import UltrafineLlamaIndexVectorStore
+
+with UltrafineLlamaIndexVectorStore(persist_dir="./llamaindex_db") as vector_store:
+    index = VectorStoreIndex(
+        [TextNode(id_="refunds", text="Refunds take five days."), TextNode(id_="shipping", text="Shipping is free.")],
+        storage_context=StorageContext.from_defaults(vector_store=vector_store),
+        embed_model=MockEmbedding(embed_dim=384),
+    )
+    print(index.as_retriever(similarity_top_k=1).retrieve("How long does a refund take?")[0].text)
+```
+
+The configuration of Mem0's `Memory` accepts only the vector stores that Mem0 ships, so use this adapter directly:
+
+```python
+from ultrafine_vec.integrations.mem0 import UltrafineMem0VectorStore
+
+with UltrafineMem0VectorStore(collection_name="memories", embedding_model_dims=2, path="./mem0_db") as memories:
+    memories.insert(
+        vectors=[[1.0, 0.0], [0.0, 1.0]],
+        payloads=[{"data": "Likes tea", "user_id": "ana"}, {"data": "Likes coffee", "user_id": "ben"}],
+        ids=["m1", "m2"],
+    )
+    found = memories.search("tea", [0.9, 0.1], top_k=1, filters={"user_id": "ana"})
+    print(found[0].id, found[0].payload)
+```
 
 - **LangChain:** `ultrafine_vec.integrations.langchain.UltrafineVectorStore` (`pip install "ultrafine-vec[langchain]"`) — passes `VectorStoreIntegrationTests`; `as_retriever()` gives a `VectorStoreRetriever`, and `.client` is the backing `VerifiedStore`.
 - **LlamaIndex:** `ultrafine_vec.integrations.llamaindex.UltrafineLlamaIndexVectorStore` (`pip install "ultrafine-vec[llamaindex]"`) — `BasePydanticVectorStore` with `stores_text=True`, all 14 `FilterOperator`s, MMR, 1:N `ref_doc_id` delete cascade, and `VectorStoreIndex.as_retriever()`. `aquery` runs each search on its own thread; pass `threads=1` for concurrent queries.
@@ -220,7 +347,7 @@ The adapters take and return any string id. One that is not itself a record id i
 
 ## 2. Supported Platforms & Limits
 
-- **Supported platforms:** Linux (`x86_64`, `aarch64`) and macOS (`arm64`, `x86_64`), Python `>= 3.11`, Rust `>= 1.89`. Windows is not supported.
+- **Supported platforms:** Linux (`x86_64`, `aarch64`) and macOS (`arm64`, `x86_64`), Python `>= 3.11`, Rust `>= 1.90`. Windows is not supported.
 - **Format stability (`0.x`):** During `0.x`, on-disk store formats may change between minor releases. A build refuses a version it does not read with `UnsupportedFormatError`, leaving the directory unchanged. `0.5.0` writes version 3 and also opens version 2 (`0.4.x`); its first checkpoint or compaction makes the store version 3, which `0.4.x` does not open. Stores written by `0.3.x` or earlier are not opened. A migration tool, `ultrafine-migrate` (`uvx ultrafine-migrate SRC DST` or `pip install ultrafine-migrate`), converts `0.2.x` and `0.3.x` stores, and directories that `VerifiedIndex.save` wrote in `0.4.x` or earlier. `list_page` and `upsert_exact` provide logical export and import.
 - **Single-node embedded library:** Single-writer advisory `.lock` (`File::try_lock`), checksummed `UFW1` WAL crash recovery, atomic `manifest.json` generation swaps, `UFP1` disk-backed payloads, streaming compaction, and `roaring` + sorted-array payload indexes. No distributed sharding or replication.
 - **Reference precision:** The top-`k` ids and their order equal an `INT16` brute-force search (`S_REF = 32767`); exact-score ties break by `id` ascending.
@@ -241,7 +368,7 @@ The adapters take and return any string id. One that is not itself a record id i
    - Computes `tau` (`k`-th largest lower bound) and `sigma` (`(k+1)`-th largest upper bound).
    - Documents with `hi_i < tau` are pruned; boundary documents straddling the cutoff are rescored in exact `i16` arithmetic.
 5. **Formal verification chain (zero axioms):**
-   - Core interval arithmetic, metric reductions, sparse/RRF ordering, and WAL algebra are proved in Lean 4 with zero axioms (`AxiomCheck.lean`, `623` clean symbols) and differential-tested against `ultrafine-guard`.
+   - Core interval arithmetic, metric reductions, sparse/RRF ordering, and WAL algebra are proved in Lean 4 with zero axioms (`AxiomCheck.lean`) and differential-tested against `ultrafine-guard`.
 
 ---
 

@@ -127,6 +127,31 @@ jobs:
           grep -qx 'README.md' /tmp/rig-pkg.txt
 
   # Timings go to the job summary; nothing gates on them.
+  # The `rust-version` of each published crate, with the locked dependencies.
+  rust-version:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    name: rust-version-${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check each crate with the oldest Rust it declares
+        run: |
+          set -euo pipefail
+          check() {
+            v="$(cargo metadata --no-deps --format-version 1 --manifest-path "$2" | jq -er --arg p "$1" '.packages[] | select(.name == $p) | .rust_version')"
+            echo "$1: Rust $v"
+            rustup toolchain install "$v" --profile minimal
+            cargo "+$v" check --locked --manifest-path "$2" -p "$1"
+          }
+          check ultrafine-vec Cargo.toml
+          check ultrafine-vec-py Cargo.toml
+          check rig-ultrafine Cargo.toml
+          check ultrafine-migrate crates/ultrafine-migrate/Cargo.toml
+
   microbench:
     strategy:
       fail-fast: false
@@ -245,9 +270,9 @@ jobs:
           print("Wheel OK:", whls[0])
           PY
 
-      - name: Test abi3 wheel on Python 3.11 & 3.13
+      - name: Test abi3 wheel on Python 3.11, 3.13 & 3.14
         run: |
-          for pyver in 3.11 3.13; do
+          for pyver in 3.11 3.13 3.14; do
             uv venv --python "$pyver" ".venv-$pyver"
             uv pip install --python ".venv-$pyver/bin/python" numpy dist/*.whl
             ".venv-$pyver/bin/ultrafine" inspect --help >/dev/null
@@ -426,9 +451,9 @@ jobs:
               print("Wheel OK:", whls[0])
           PY
 
-      - name: Test arm64 abi3 wheel on Python 3.11 & 3.13
+      - name: Test arm64 abi3 wheel on Python 3.11, 3.13 & 3.14
         run: |
-          for pyver in 3.11 3.13; do
+          for pyver in 3.11 3.13 3.14; do
             uv venv --python "$pyver" ".venv-$pyver"
             uv pip install --python ".venv-$pyver/bin/python" numpy dist-arm64/*.whl
             ".venv-$pyver/bin/ultrafine" inspect --help >/dev/null

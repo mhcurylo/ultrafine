@@ -1,50 +1,50 @@
 # Call map
 
-Paths are relative to `rust/src/` unless they start with `rust/`, `python/`, `crates/` or `lean/`. Two short forms: `pyi:N` is line N of `python/ultrafine_vec/_native.pyi`, and `py/x.rs:N` is line N of `python/src/x.rs`. Line numbers are those of the sources at `0dbf988`.
+Paths are relative to `rust/src/` unless they start with `rust/`, `python/`, `crates/` or `lean/`. Two short forms: `pyi:N` is line N of `python/ultrafine_vec/_native.pyi`, and `py/x.rs:N` is line N of `python/src/x.rs`. Line numbers are those of the sources at `5afa49d`.
 
 ## A. Python and Rust public API
 
-A binding converts its arguments, releases the GIL (`py/errors.rs:142`) and calls the Rust method. The GIL is kept by the plain getters (such as py/store.rs:762), `in_memory` py/store.rs:371, `set_clock` py/store.rs:540 and `get_sparse` py/reads.rs:307.
+A binding converts its arguments, releases the GIL (`py/errors.rs:142`) and calls the Rust method. The GIL is kept by the plain getters (such as py/store.rs:779), `in_memory` py/store.rs:384, `set_clock` py/store.rs:557 and `get_sparse` py/reads.rs:307.
 
 ### Open and lifecycle
 
 | Python API | PyO3 binding | Rust public API | Internal entry point | Notes, asymmetries |
 |---|---|---|---|---|
-| `VerifiedStore(...)` pyi:224 | py/store.rs:267 | `StoreOptions::create` store/options.rs:291 | `create_with` store/open.rs:31 | Without a directory Python makes an in-memory store |
-| `load` pyi:254 | py/store.rs:344 | `StoreOptions::load` store/options.rs:320 | `open_dir` store/open.rs:96 | |
-| `in_memory` pyi:278 | py/store.rs:371 | `StoreOptions::in_memory` store/options.rs:276 | `create_with` store/open.rs:31 | Rust also has `VerifiedStore::in_memory` store/options.rs:119 |
-| `open_readonly` pyi:287 | py/store.rs:390 | `open_readonly`, `open_readonly_at` store/options.rs:375, store/options.rs:392 | `readonly` store/options.rs:396 | One Python method with `at_seq=` for two Rust methods |
-| `open_or_create` pyi:316 | py/store.rs:430 | `StoreOptions::open_or_create` store/options.rs:339 | `open_locked` store/open.rs:123 | |
-| `close`, `closed` pyi:738, pyi:753 | py/store.rs:756, py/store.rs:762 | `close`, `is_closed` store/lifecycle.rs:321, store/mod.rs:126 | same | Python also closes open stores at exit py/lib.rs:97 |
-| `read_only`, `dim`, `metric`, `gen_id`, `last_seq`, `is_payload_disk_backed`, `len()` pyi:756, pyi:798, pyi:778 | py/store.rs:768, py/store.rs:809 | getters store/mod.rs:120, store/mod.rs:138 | published version | |
-| `is_mmap_backed` pyi:789 | py/store.rs:862 | `info().is_mmap` store/admin.rs:100 | same | No Rust getter |
+| `VerifiedStore(...)` pyi:224 | py/store.rs:272 | `StoreOptions::create` store/options.rs:291 | `create_with` store/open.rs:31 | Without a directory Python makes an in-memory store |
+| `load` pyi:254 | py/store.rs:349 | `StoreOptions::load` store/options.rs:320 | `open_dir` store/open.rs:96 | |
+| `in_memory` pyi:278 | py/store.rs:384 | `StoreOptions::in_memory` store/options.rs:276 | `create_with` store/open.rs:31 | Rust also has `VerifiedStore::in_memory` store/options.rs:119 |
+| `open_readonly` pyi:287 | py/store.rs:407 | `open_readonly`, `open_readonly_at` store/options.rs:375, store/options.rs:392 | `readonly` store/options.rs:396 | One Python method with `at_seq=` for two Rust methods |
+| `open_or_create` pyi:316 | py/store.rs:447 | `StoreOptions::open_or_create` store/options.rs:339 | `open_locked` store/open.rs:123 | |
+| `close`, `closed` pyi:738, pyi:753 | py/store.rs:773, py/store.rs:779 | `close`, `is_closed` store/lifecycle.rs:361, store/mod.rs:127 | same | Python also closes open stores at exit py/lib.rs:97 |
+| `read_only`, `dim`, `metric`, `gen_id`, `last_seq`, `is_payload_disk_backed`, `len()` pyi:756, pyi:798, pyi:778 | py/store.rs:785, py/store.rs:826 | getters store/mod.rs:121, store/mod.rs:139 | published version | |
+| `is_mmap_backed` pyi:789 | py/store.rs:879 | `info().is_mmap` store/admin.rs:100 | same | No Rust getter |
 | Functions `record_id_from_name`, `rrf_fuse`, `set_fsync_enabled`, `fsync_enabled` pyi:1050, pyi:1058, pyi:1038, pyi:1047 | py/ids.rs:113, py/lib.rs:40 | `RecordId::from_name`, `rrf_fuse`, `set_fsync_enabled`, `fsync_enabled` record_id.rs:45, rrf.rs:72, disk/durable.rs:22, disk/durable.rs:28 | same | Not methods of a store |
-| none | none | `persist_dir`, `thread_budget`, `is_empty` store/mod.rs:132, store/mod.rs:114, store/mod.rs:144 | same | Rust only |
+| none | none | `persist_dir`, `thread_budget`, `is_empty` store/mod.rs:133, store/mod.rs:115, store/mod.rs:145 | same | Rust only |
 
 ### Writes
 
 | Python API | PyO3 binding | Rust public API | Internal entry point | Notes, asymmetries |
 |---|---|---|---|---|
-| `upsert` pyi:344 | py/store.rs:466 | `upsert` store/write.rs:105 | `write_records` store/write.rs:153 | Python takes arrays, Rust takes `UpsertRecord` store/types.rs:30 |
-| `replace_documents` pyi:363 | py/store.rs:480 | `replace_documents` store/write.rs:135 | `write_records` store/write.rs:153 | |
-| `upsert_exact` pyi:384 | py/store.rs:572 | `upsert_exact` store/write.rs:313 | `mutate` store/version.rs:247 | Takes stored codes, no rounding |
-| `update` pyi:405 | py/store.rs:503 | `update`, `update_vector`, `update_payload` store/write.rs:397, store/write.rs:410, store/write.rs:482 | `mutate` store/version.rs:247 | One Python method for three |
-| `patch_payload` pyi:604 | py/store.rs:672 | `patch_payload` store/write.rs:527 | `merge_json_patch` store/write.rs:74 | |
-| `delete`, `delete_by_doc_id`, `delete_by_filter` pyi:419, pyi:431, pyi:433 | py/store.rs:526, py/store.rs:555, py/store.rs:562 | same names store/write.rs:614, store/write.rs:634, store/write.rs:654 | `tombstone_slots` store/inner.rs:780 | |
-| `purge_expired`, `clear` pyi:421, pyi:547 | py/store.rs:533, py/store.rs:626 | same names store/write.rs:688, store/write.rs:706 | `clear_state` store/inner.rs:849 | `clear` keeps the dimension |
-| `set_clock`, `now_ms` pyi:427, pyi:429 | py/store.rs:540, py/store.rs:549 | `set_clock`, `now_ms` store/admin.rs:88, store/admin.rs:94 | `Clock` ttl.rs:25 | Python sets a number, Rust an `Arc<dyn Clock>` |
+| `upsert` pyi:344 | py/store.rs:483 | `upsert` store/write.rs:105 | `write_records` store/write.rs:153 | Python takes arrays, Rust takes `UpsertRecord` store/types.rs:30 |
+| `replace_documents` pyi:363 | py/store.rs:497 | `replace_documents` store/write.rs:135 | `write_records` store/write.rs:153 | |
+| `upsert_exact` pyi:384 | py/store.rs:589 | `upsert_exact` store/write.rs:313 | `mutate` store/version.rs:272 | Takes stored codes, no rounding |
+| `update` pyi:405 | py/store.rs:520 | `update`, `update_vector`, `update_payload` store/write.rs:397, store/write.rs:410, store/write.rs:482 | `mutate` store/version.rs:272 | One Python method for three |
+| `patch_payload` pyi:604 | py/store.rs:689 | `patch_payload` store/write.rs:527 | `merge_json_patch` store/write.rs:74 | |
+| `delete`, `delete_by_doc_id`, `delete_by_filter` pyi:419, pyi:431, pyi:433 | py/store.rs:543, py/store.rs:572, py/store.rs:579 | same names store/write.rs:623, store/write.rs:643, store/write.rs:663 | `tombstone_slots` store/inner.rs:793 | |
+| `purge_expired`, `clear` pyi:421, pyi:547 | py/store.rs:550, py/store.rs:643 | same names store/write.rs:689, store/write.rs:707 | `clear_state` store/inner.rs:862 | `clear` keeps the dimension |
+| `set_clock`, `now_ms` pyi:427, pyi:429 | py/store.rs:557, py/store.rs:566 | `set_clock`, `now_ms` store/admin.rs:88, store/admin.rs:94 | `Clock` ttl.rs:25 | Python sets a number, Rust an `Arc<dyn Clock>` |
 
 ### Search: dense, sparse, hybrid, MMR
 
 | Python API | PyO3 binding | Rust public API | Internal entry point | Notes, asymmetries |
 |---|---|---|---|---|
 | `search` pyi:439 | py/reads.rs:89 | `search` store/view.rs:169 | `Searches::search` store/query.rs:114 | |
-| `search_batch` pyi:475 | py/reads.rs:128 | `search_batch`, `search_batch_filters` store/view.rs:236, store/view.rs:255 | store/query.rs:297, store/query.rs:326 | One Python method for two |
-| `search_mmr` pyi:506 | py/reads.rs:190 | `search_mmr` store/view.rs:279 | store/query.rs:494 | Cosine stores only store/query.rs:507 |
+| `search_batch` pyi:475 | py/reads.rs:128 | `search_batch`, `search_batch_filters` store/view.rs:236, store/view.rs:255 | store/query.rs:304, store/query.rs:333 | One Python method for two |
+| `search_mmr` pyi:506 | py/reads.rs:190 | `search_mmr` store/view.rs:279 | store/query.rs:502 | Cosine stores only store/query.rs:515 |
 | `search_sparse` pyi:627 | py/reads.rs:239 | `search_sparse` store/view.rs:184 | store/query.rs:142 | |
 | `search_hybrid` pyi:648 | py/reads.rs:270 | `search_hybrid` store/view.rs:204 | store/query.rs:181 | Cosine stores only store/query.rs:191 |
-| `sparse_scale` pyi:625 | py/store.rs:701 | `sparse_scale` store/view.rs:215 | store/query.rs:284 | |
-| none | py/store.rs:111 | `quantize_sparse` store/view.rs:224 | store/query.rs:288 | Python quantizes the weights inside each call |
+| `sparse_scale` pyi:625 | py/store.rs:718 | `sparse_scale` store/view.rs:215 | store/query.rs:291 | |
+| none | py/store.rs:115 | `quantize_sparse` store/view.rs:224 | store/query.rs:295 | Python quantizes the weights inside each call |
 
 ### Reads, payload indexes, maintenance
 
@@ -54,21 +54,21 @@ A binding converts its arguments, releases the GIL (`py/errors.rs:142`) and call
 | `list`, `list_page` pyi:800, pyi:808 | py/reads.rs:50, py/reads.rs:66 | same names store/view.rs:96, store/view.rs:116 | `list_impl` store/read.rs:133 | The cursor is `ListCursor` store/types.rs:185 |
 | `count`, `state_hash` pyi:622, pyi:677 | py/reads.rs:229, py/reads.rs:315 | same names store/view.rs:131, store/view.rs:148 | store/read.rs:181, store/read.rs:201 | |
 | `get_sparse` pyi:675 | py/reads.rs:307 | `get_sparse` store/view.rs:156 | store/read.rs:242 | |
-| `create_payload_index`, `drop_payload_index`, `list_payload_indexes` pyi:611, pyi:618, pyi:620 | py/store.rs:680, py/store.rs:688, py/store.rs:694 | same names store/write.rs:573, store/write.rs:593, store/write.rs:606 | `build_payload_index` store/search.rs:238 | A filter also builds a missing index store/version.rs:216 |
-| `checkpoint`, `flush`, `compact` pyi:728, pyi:736, pyi:549 | py/store.rs:745, py/store.rs:751, py/store.rs:631 | same names store/lifecycle.rs:92, store/lifecycle.rs:132, store/lifecycle.rs:497 | tree 5 | |
-| `cluster_by`, `cluster_key` pyi:556, pyi:571 | py/store.rs:638, py/store.rs:645 | same names store/lifecycle.rs:524, store/lifecycle.rs:550 | `compact_build` store/inner.rs:875 | |
-| `save`, `snapshot`, `backup` pyi:573, pyi:585, pyi:594 | py/store.rs:651, py/store.rs:658, py/store.rs:665 | same names store/lifecycle.rs:351, store/lifecycle.rs:378, store/lifecycle.rs:404 | `write_copy` store/inner.rs:553, `backup_to` store/lifecycle.rs:408 | |
-| `verify`, `verify_dir`, `scrub` pyi:688, pyi:718, pyi:703 | py/store.rs:712, py/store.rs:737, py/store.rs:721 | same names store/admin.rs:130, store/admin.rs:149, store/admin.rs:171 | `verify_dir_unlocked` store/integrity.rs:100 | |
-| `stats`, `info`, `metadata`, `set_metadata` pyi:686, pyi:776, pyi:759, pyi:761 | py/store.rs:706, py/store.rs:804, py/store.rs:774, py/store.rs:780 | same names store/admin.rs:277, store/admin.rs:100, store/admin.rs:53, store/admin.rs:74 | `persist_metadata` store/inner.rs:697 | Metadata is not in the WAL |
+| `create_payload_index`, `drop_payload_index`, `list_payload_indexes` pyi:611, pyi:618, pyi:620 | py/store.rs:697, py/store.rs:705, py/store.rs:711 | same names store/write.rs:573, store/write.rs:596, store/write.rs:615 | `build_payload_index` store/search.rs:254 | A filter also builds a missing index store/version.rs:176 |
+| `checkpoint`, `flush`, `compact` pyi:728, pyi:736, pyi:549 | py/store.rs:762, py/store.rs:768, py/store.rs:648 | same names store/lifecycle.rs:94, store/lifecycle.rs:189, store/lifecycle.rs:542 | tree 5 | |
+| `cluster_by`, `cluster_key` pyi:556, pyi:571 | py/store.rs:655, py/store.rs:662 | same names store/lifecycle.rs:569, store/lifecycle.rs:595 | `compact_build` store/inner.rs:888 | |
+| `save`, `snapshot`, `backup` pyi:573, pyi:585, pyi:594 | py/store.rs:668, py/store.rs:675, py/store.rs:682 | same names store/lifecycle.rs:396, store/lifecycle.rs:423, store/lifecycle.rs:449 | `write_copy` store/inner.rs:559, `backup_to` store/lifecycle.rs:453 | |
+| `verify`, `verify_dir`, `scrub` pyi:688, pyi:718, pyi:703 | py/store.rs:729, py/store.rs:754, py/store.rs:738 | same names store/admin.rs:130, store/admin.rs:149, store/admin.rs:171 | `verify_dir_unlocked` store/integrity.rs:100 | |
+| `stats`, `info`, `metadata`, `set_metadata` pyi:686, pyi:776, pyi:759, pyi:761 | py/store.rs:723, py/store.rs:821, py/store.rs:791, py/store.rs:797 | same names store/admin.rs:277, store/admin.rs:100, store/admin.rs:53, store/admin.rs:74 | `persist_metadata` store/inner.rs:710 | Metadata is not in the WAL |
 
 ### `StoreView` and `StoreManager`
 
 | Python API | PyO3 binding | Rust public API | Internal entry point | Notes, asymmetries |
 |---|---|---|---|---|
-| `store.view()` pyi:535 | py/store.rs:620 | `VerifiedStore::view` store/view.rs:298 | `read_healthy` store/version.rs:190 | |
-| `StoreView` reads and searches pyi:873, pyi:918 | py/reads.rs:23 | store/view.rs:390 | store/view.rs:354 | The store and the view share one macro, store/view.rs:73 |
+| `store.view()` pyi:535 | py/store.rs:637 | `VerifiedStore::view` store/view.rs:298 | `read_healthy` store/version.rs:220 | |
+| `StoreView` reads and searches pyi:873, pyi:918 | py/reads.rs:23 | store/view.rs:407 | store/view.rs:358 | The store and the view share one macro, store/view.rs:73 |
 | `StoreView.close`, `closed` pyi:1016, pyi:1019 | py/reads.rs:369, py/reads.rs:381 | none | drop of the `Arc` | Rust callers drop the value |
-| none | none | `StoreManager::open`, `create_collection`, `get_collection`, `list_collections`, `delete_collection`, `collection_info`, `reset_collection` store/manager.rs:83, store/manager.rs:122, store/manager.rs:147, store/manager.rs:155, store/manager.rs:172, store/manager.rs:195, store/manager.rs:205 | `RwLock` over the collections store/manager.rs:59 | Rust only |
+| none | none | `StoreManager::open`, `create_collection`, `get_collection`, `list_collections`, `delete_collection`, `collection_info`, `reset_collection` store/manager.rs:83, store/manager.rs:122, store/manager.rs:147, store/manager.rs:147, store/manager.rs:172, store/manager.rs:195, store/manager.rs:205 | `RwLock` over the collections store/manager.rs:59 | Rust only |
 
 ## B. Call trees
 
@@ -77,8 +77,8 @@ A binding converts its arguments, releases the GIL (`py/errors.rs:142`) and call
 ### 1. `store.open_or_create(...)`
 
 ```
-py/store.rs:430 open_or_create
-`- py/store.rs:459 detach [GIL-DROP]
+py/store.rs:447 open_or_create
+`- py/store.rs:476 detach [GIL-DROP]
    `- store/options.rs:339 StoreOptions::open_or_create
       |- store/options.rs:239 lock_dir: validate, create the directory
       |  `- disk/wal/lock.rs:32 DirLock::acquire [LOCK:.lock file]
@@ -87,40 +87,40 @@ py/store.rs:430 open_or_create
       |  |- disk/wal/replay.rs:112 scan_wal [COPY], reads only
       |  |- disk/wal/replay.rs:52 check_damage: refuses before any file changes
       |  |- disk/manifest.rs:347 cleanup_at_open: files the manifest does not name
-      |  |- store/chunks.rs:468 load_layout
-      |  |  `- store/persist.rs:57 read_segment, block CRCs of index.ufv, sparse.bin and an unmapped exact_i16.bin
-      |  |- store/search.rs:238 build_payload_index, from store/open.rs:153
+      |  |- store/chunks.rs:470 load_layout
+      |  |  `- store/persist.rs:60 read_segment, block CRCs of index.ufv, sparse.bin and an unmapped exact_i16.bin
+      |  |- store/search.rs:254 build_payload_index, from store/open.rs:153
       |  |- disk/wal/replay.rs:222 repair_wal: cut the torn tail, sync
-      |  `- store/inner.rs:801 apply_wal_op, once per op, from store/open.rs:227
+      |  `- store/inner.rs:814 apply_wal_op, once per op, from store/open.rs:227
       |- store/options.rs:211 check_existing: name, dim and metric against the manifest
       `- no manifest: store/options.rs:253 create_store
-         `- store/lifecycle.rs:92 checkpoint, from store/options.rs:357, WAL stores only
+         `- store/lifecycle.rs:94 checkpoint, from store/options.rs:357, WAL stores only
 ```
 
 ### 2. `store.upsert(...)`
 
 ```
-py/store.rs:466 upsert -> py/store.rs:161 write_rows
+py/store.rs:483 upsert -> py/store.rs:165 write_rows
 |- py/convert.rs:445 extract_vectors_2d [COPY]
-`- py/store.rs:183 detach [GIL-DROP]
+`- py/store.rs:187 detach [GIL-DROP]
    `- store/write.rs:105 upsert -> store/write.rs:153 write_records
       |- store/write.rs:173 dimension, store/write.rs:179 payload checks
-      |- quant.rs:171 prepare_unit_f32_into, from store/write.rs:203 [RAYON] for 256 rows or more
+      |- quant.rs:173 prepare_unit_f32_into, from store/write.rs:203 [RAYON] for 256 rows or more
       |- store/write.rs:56 NewRows::prepare: row columns of a bulk batch [RAYON]
-      `- store/version.rs:247 mutate [LOCK:writer], no rayon from here on
-         |- store/version.rs:261 read_inner [LOCK:inner] [SNAP]
+      `- store/version.rs:272 mutate [LOCK:writer], no rayon from here on
+         |- store/version.rs:286 read_inner [LOCK:inner] [SNAP]
          |- plan store/write.rs:245: capacity, prechecks, stale deletes, nothing changed yet
-         |- store/inner.rs:161 append_frames [LOCK:wal] one write per call disk/wal/writer.rs:173
-         |- EveryOp: disk/wal/sync.rs:104 wait_durable, from store/version.rs:282
-         |- store/version.rs:138 write_inner: in place, or a copy if a reader holds the version
+         |- store/inner.rs:169 append_frames [LOCK:wal] one write per call disk/wal/writer.rs:173
+         |- EveryOp: disk/wal/sync.rs:125 wait_durable, from store/version.rs:334
+         |- store/version.rs:145 write_inner: in place, or a copy if a reader holds the version
          |- apply store/write.rs:262: push rows, ids, payloads, indexes, tombstones [COPY]
-         |- store/version.rs:302 publish [LOCK:inner]
-         |- due: store/lifecycle.rs:279 compact_holding_writer, from store/version.rs:309
-         |- due: store/lifecycle.rs:103 checkpoint_holding_writer, from store/version.rs:315
-         `- store/version.rs:326 writer released
-            |- GroupCommit, Batched: wait_durable, from store/version.rs:327
-            |- due: store/lifecycle.rs:157 fold_disk [LOCK:fold] [LOCK:fold_io]
-            `- due: store/lifecycle.rs:230 fold_deltas [LOCK:fold]
+         |- store/version.rs:327 publish [LOCK:inner]
+         |- due: store/lifecycle.rs:313 compact_holding_writer, from store/version.rs:334
+         |- due: store/lifecycle.rs:105 checkpoint_holding_writer, from store/version.rs:340
+         `- store/version.rs:351 writer released
+            |- GroupCommit, Batched: wait_durable, from store/version.rs:352
+            |- due: store/lifecycle.rs:189 fold_disk [LOCK:fold] [LOCK:fold_io]
+            `- due: store/lifecycle.rs:264 fold_deltas [LOCK:fold]
 ```
 
 ### 3. `store.search(...)` with a metadata filter
@@ -130,22 +130,22 @@ py/reads.rs:89 search
 |- py/convert.rs:360 extract_vector_f32_or_f64 [COPY], py/convert.rs:497 parse_filter
 |- py/reads.rs:120 detach [GIL-DROP]
 |  `- store/view.rs:169 search -> store/query.rs:114 Searches::search
-|     |- store/version.rs:200 read_filtered_many [LOCK:inner] [SNAP]
-|     |  `- field without an index: store/version.rs:214 [LOCK:writer], build, publish
-|     |- quant.rs:392 query to i16 codes and Q20 norm, from store/query.rs:134
+|     |- store/version.rs:230 read_filtered_many [LOCK:inner] [SNAP]
+|     |  `- field without an index: store/version.rs:241 [LOCK:writer], build, publish
+|     |- quant.rs:394 query to i16 codes and Q20 norm, from store/query.rs:134
 |     `- threads.rs:169 ThreadBudget::run [RAYON]
-|        `- store/search.rs:357 search_padded
-|           |- store/search.rs:290 scan_candidates: live, expiry, ids, doc ids
-|           |  `- store/search.rs:261 eval_filter_bitmap: indexes, then stored payloads
-|           `- store/search.rs:411 search_padded_in
-|              |- store/search.rs:468 ranked_in, repeats with a larger fetch if short
-|              |  `- store/search.rs:637 run_metric_topk -> store/vectors.rs:406 search
+|        `- store/search.rs:371 search_padded
+|           |- store/search.rs:304 scan_candidates: live, expiry, ids, doc ids
+|           |  `- store/search.rs:275 eval_filter_bitmap: indexes, then stored payloads
+|           `- store/search.rs:425 search_padded_in
+|              |- store/search.rs:482 ranked_in, repeats with a larger fetch if short
+|              |  `- store/search.rs:651 run_metric_topk -> store/vectors.rs:376 search
 |              |     |- engine/query.rs:92 prepare_query: i8 query, norms rounded up
-|              |     |- pass 1: engine/scan.rs:372 scan_segments, i8 x u8 intervals [RAYON]
-|              |     `- pass 2: engine/finish.rs:29 finish_segments, on the calling thread (a batch fans out engine/segments.rs:202)
+|              |     |- pass 1: engine/scan.rs:373 scan_segments, i8 x u8 intervals [RAYON]
+|              |     `- pass 2: engine/finish.rs:29 finish_segments, on the calling thread (a batch fans out engine/segments.rs:217)
 |              |        |- engine/finish.rs:54 i16 query x u8 rows, over 64 candidates only
 |              |        `- engine/finish.rs:129 dot_i16 on exact rows, rank by (key, id)
-|              `- store/search.rs:445 read_hits: scores rounded, payloads read [COPY]
+|              `- store/search.rs:459 read_hits: scores rounded, payloads read [COPY]
 `- py/to_py.rs:80 search_result_to_py [COPY]
 ```
 
@@ -153,54 +153,54 @@ py/reads.rs:89 search
 
 ```
 py/reads.rs:270 search_hybrid
-|- py/convert.rs:360 dense query [COPY], py/store.rs:111 sparse_vector [COPY]
+|- py/convert.rs:360 dense query [COPY], py/store.rs:115 sparse_vector [COPY]
 `- py/reads.rs:300 detach [GIL-DROP]
    `- store/view.rs:204 search_hybrid -> store/query.rs:181
-      |- store/version.rs:200 read_filtered_many [LOCK:inner] [SNAP]
-      |- store/search.rs:290 scan_candidates, on the calling thread
-      |- sparse/layers.rs:269 scores_all or sparse/layers.rs:311 scores_for_bitmap: exact sparse dots
+      |- store/version.rs:230 read_filtered_many [LOCK:inner] [SNAP]
+      |- store/search.rs:304 scan_candidates, on the calling thread
+      |- sparse/layers.rs:302 scores_all or sparse/layers.rs:413 scores_for_bitmap: exact sparse dots
       |- threads.rs:169 ThreadBudget::run [RAYON]
-      |  `- store/vectors.rs:406 search with the key w_d D + c S, engine/metric.rs:755
-      `- store/search.rs:438 hit_payload, on the calling thread [COPY]
+      |  `- store/vectors.rs:376 search with the key w_d D + c S, engine/metric.rs:875
+      `- store/search.rs:452 hit_payload, on the calling thread [COPY]
 ```
 
 ### 5. `store.compact()` and `store.checkpoint()`
 
 ```
-py/store.rs:631 compact [GIL-DROP] -> store/lifecycle.rs:497 [LOCK:writer]
-`- store/lifecycle.rs:279 compact_holding_writer
-   |- store/lifecycle.rs:282 read_inner [LOCK:inner] [SNAP], searches go on
-   |- store/inner.rs:875 compact_build: live rows to a new generation [COPY]
-   |- store/lifecycle.rs:291 commit: manifest rename disk/manifest.rs:314
-   `- store/inner.rs:968 compact_install, then old files removed store/inner.rs:1006
+py/store.rs:648 compact [GIL-DROP] -> store/lifecycle.rs:542 [LOCK:writer]
+`- store/lifecycle.rs:313 compact_holding_writer
+   |- store/lifecycle.rs:316 read_inner [LOCK:inner] [SNAP], searches go on
+   |- store/inner.rs:888 compact_build: live rows to a new generation [COPY]
+   |- store/lifecycle.rs:325 commit: manifest rename disk/manifest.rs:314
+   `- store/inner.rs:988 compact_install, then old files removed store/lifecycle.rs:337
 
-py/store.rs:745 checkpoint [GIL-DROP] -> store/lifecycle.rs:92 [LOCK:writer]
-|- store/lifecycle.rs:103 checkpoint_holding_writer
-|  |- store/lifecycle.rs:104 read_inner [LOCK:inner] [SNAP]
-|  |- store/inner.rs:589 checkpoint_write
-|  |  |- chunk: store/chunks.rs:186 write_chunk, rows since the last checkpoint
-|  |  `- full: store/inner.rs:594, a new generation
-|  |- store/lifecycle.rs:114 commit
-|  `- store/inner.rs:616 checkpoint_install: new empty WAL, old files removed
-`- writer released store/lifecycle.rs:96, then store/lifecycle.rs:157 fold_disk if due
-   |- store/lifecycle.rs:189 snapshot [SNAP]
-   |- store/chunks.rs:341 fold_write without the writer mutex [LOCK:fold_io] [COPY]
-   `- store/chunks.rs:379 fold_stage, commit, install [LOCK:writer]
+py/store.rs:762 checkpoint [GIL-DROP] -> store/lifecycle.rs:94 [LOCK:writer]
+|- store/lifecycle.rs:105 checkpoint_holding_writer
+|  |- store/lifecycle.rs:106 read_inner [LOCK:inner] [SNAP]
+|  |- store/inner.rs:595 checkpoint_write
+|  |  |- chunk: store/chunks.rs:184 write_chunk, rows since the last checkpoint
+|  |  `- full: store/inner.rs:600, a new generation
+|  |- store/lifecycle.rs:142 commit
+|  `- store/inner.rs:627 checkpoint_install: new empty WAL, then old files removed store/lifecycle.rs:153
+`- writer released store/lifecycle.rs:98, then store/lifecycle.rs:189 fold_disk if due
+   |- store/lifecycle.rs:218 snapshot [SNAP]
+   |- store/chunks.rs:343 fold_write without the writer mutex [LOCK:fold_io] [COPY]
+   `- store/chunks.rs:381 fold_stage, commit, install [LOCK:writer]
 ```
 
 ### 6. `store.view()`
 
 ```
-py/store.rs:620 view [GIL-DROP] -> store/view.rs:298
-|- store/version.rs:190 read_healthy [LOCK:inner] [SNAP]
+py/store.rs:637 view [GIL-DROP] -> store/view.rs:298
+|- store/version.rs:220 read_healthy [LOCK:inner] [SNAP]
 |- store/view.rs:300 clock frozen, store/view.rs:302 WAL handle dropped from the copy
-|- reads: store/view.rs:354 Versioned for StoreView, the pinned version only
-|  `- field without an index: store/view.rs:365 builds it in the view [LOCK:view]
-|- meanwhile a write copies what it changes, store/version.rs:144
+|- reads: store/view.rs:358 Versioned for StoreView, the pinned version only
+|  `- field without an index: store/view.rs:369 builds it in the view [LOCK:view]
+|- meanwhile a write copies what it changes, store/version.rs:151
 `- py/reads.rs:369 close, or drop: the last Arc frees rows and maps; no code of its own runs
 ```
 
-A view stays readable after `close` of the store, and fails with `StorePoisoned` once a write of the store has failed (`store/view.rs:332`). After a compaction it is the only owner of the old index (`store/view.rs:328`).
+A view stays readable after `close` of the store, and fails with `StorePoisoned` once a write of the store has failed (`store/view.rs:333`). After a compaction it is the only owner of the old index (`store/view.rs:329`).
 
 ## C. Adapters
 

@@ -1,6 +1,6 @@
 # File map
 
-The path column is written from the group's root, given above each table. An entry `name :N` is line N of the file in its row. Line numbers are those of the sources at `0dbf988`.
+The path column is written from the group's root, given above each table. An entry `name :N` is line N of the file in its row. Line numbers are those of the sources at `5afa49d`.
 
 - Core: a maintainer must understand it to change behaviour safely.
 - Seam: it translates, wires or stores; read it when you touch that edge.
@@ -12,12 +12,12 @@ Files that only declare modules are grouped, as are the per-ISA files of one ker
 
 | Path | Job owned | Key entry point | Tier |
 |---|---|---|---|
-| `lib.rs` | Public exports, determinism contract | exports :129 | Core |
-| `quant.rs` | Float to `i16` codes and Q20 norm | `prepare_unit_f64_padded` :164 | Core |
+| `lib.rs` | Public exports, determinism contract | exports :131 | Core |
+| `quant.rs` | Float to `i16` codes and Q20 norm | `prepare_unit_f64_padded` :166 | Core |
 | `threads.rs` | Thread budgets, no fan-out under locks | `ThreadBudget::run` :169 | Core |
 | `ttl.rs` | Clocks, expiry index and its layers | `ExpiryLayers` :243 | Core |
 | `threshold.rs` | Exact comparison of a key with an `f64` threshold | `cosine_at_least` :99 | Core |
-| `payload.rs` | `payloads.bin` frames, spans, changed slots | `PayloadStore` :114 | Seam |
+| `payload.rs` | `payloads.bin` frames, spans, changed slots | `PayloadStore` :115 | Seam |
 | `record_payload.rs` | JSON-object payload type and limits | `validate_payload` :23 | Seam |
 | `record_id.rs` | 128-bit ids, ids from names | `RecordId::from_name` :45 | Seam |
 | `rrf.rs` | Exact reciprocal rank fusion | `rrf_fuse` :72 | Black box: `lean/Ultrafine/Guard/Rrf.lean` |
@@ -25,63 +25,63 @@ Files that only declare modules are grouped, as are the per-ISA files of one ker
 | `error.rs` | Error enum | `UltrafineError` :12 | Seam |
 | `util/bitset.rs` | Chunked copy-on-write bitset | `ChunkedBitset` :12 | Seam |
 | `util/cow_vec.rs` | Chunked copy-on-write vector and map | `ChunkedVec` :28 | Seam |
-| `store/mod.rs` | Handle, its locks and their order | `VerifiedStore` :50 | Core |
-| `store/version.rs` | Pin a version, write protocol, publish | `mutate` :247 | Core |
-| `store/inner.rs` | One version's state; apply, checkpoint, compact | `StoreInner` :39 | Core |
-| `store/write.rs` | Public writes: validate, plan, apply | `write_records` :153 | Core |
-| `store/lifecycle.rs` | Checkpoint, folds, compact, save, backup, close | `checkpoint` :92 | Core |
-| `store/chunks.rs` | Delta chunks, merge rule, disk fold, load | `chunk_plan` :134 | Core |
+| `store/mod.rs` | Handle, its locks and their order | `VerifiedStore` :51 | Core |
+| `store/version.rs` | Pin a version, write protocol, publish | `mutate` :272 | Core |
+| `store/inner.rs` | One version's state; apply, checkpoint, compact | `StoreInner` :48 | Core |
+| `store/write.rs` | Public writes: validate, plan, apply | `write_records` :154 | Core |
+| `store/lifecycle.rs` | Checkpoint, folds, compact, save, backup, close | `checkpoint` :146 | Core |
+| `store/chunks.rs` | Delta chunks, merge rule, disk fold, load | `chunk_plan` :132 | Core |
 | `store/open.rs` | Open sequence and WAL replay | `open_locked` :123 | Core |
-| `store/search.rs` | Candidates, id tie-break, exact scores, hits | `ranked_in` :468 | Core |
+| `store/search.rs` | Candidates, id tie-break, exact scores, hits | `ranked_in` :482 | Core |
 | `store/query.rs` | Dense, sparse, hybrid, batch and MMR search | `Searches` :93 | Core |
-| `store/vectors.rs` | Main and Delta parts of the engine index | `Vectors::search` :406 | Core |
+| `store/vectors.rs` | Main and Delta parts of the engine index | `Vectors::search` :387 | Core |
 | `store/ids.rs` | Id to slot, Main and Delta, lazy build | `LazyIds` :293 | Core |
-| `store/view.rs` | Snapshots; the read API shared with the store | `StoreView` :334 | Core |
+| `store/view.rs` | Snapshots; the read API shared with the store | `StoreView` :335 | Core |
 | `store/options.rs` | Builder and the open variants | `open_or_create` :339 | Seam |
 | `store/read.rs` | Get, list, count, state hash | `Reads` :13 | Seam |
 | `store/admin.rs` | Info, metadata, verify, scrub, stats | `verify` :130 | Seam |
 | `store/integrity.rs` | Offline checks of a directory | `verify_dir_unlocked` :100 | Seam |
 | `store/maintenance.rs` | Retry policy of failed maintenance | `after_write` :134 | Seam |
 | `store/manager.rs` | Many named stores in one directory | `StoreManager` :57 | Seam |
-| `store/persist.rs` | Write and read one segment directory | `read_segment` :57 | Seam |
+| `store/persist.rs` | Write and read one segment directory | `read_segment` :60 | Seam |
 | `store/state_hash.rs` | BLAKE3 of the logical state | `StateHasher` :15 | Seam |
 | `store/types.rs` | Records, options, reports | `SearchOptions` :223 | Seam |
-| `engine/mod.rs` | Internal index type, limits, rounding up | `VerifiedIndex` :110 | Core |
+| `engine/mod.rs` | Internal index type, limits, rounding up | `VerifiedIndex` :112 | Core |
 | `engine/query.rs` | Quantized query and its error bounds | `prepare_query` :92 | Core |
-| `engine/scan.rs` | Pass 1: masks, tiles, cutoff, fan-out | `scan_segments` :372 | Core |
+| `engine/scan.rs` | Pass 1: masks, tiles, cutoff, fan-out | `scan_segments` :373 | Core |
 | `engine/certify.rs` | Sure, boundary, pruned; streaming cutoff | `StreamingTopK` :189 | Core |
 | `engine/finish.rs` | Refinement, pass 2, certificate | `finish_segments` :29 | Core |
-| `engine/metric.rs` | Exact keys and interval maps per metric | `IntMap` :284 | Core |
+| `engine/metric.rs` | Exact keys and interval maps per metric | `IntMap` :276 | Core |
 | `engine/segments.rs` | One search over several parts | `search_segments` :58 | Seam |
 | `engine/rows.rs` | Row codes and error norms in RAM | `QuantRows` :39 | Core |
-| `engine/exact.rs` | `i16` rows, mapped or owned; prefetch | `ExactStore` :165 | Seam |
-| `engine/ufv.rs` | `index.ufv` format | `load_checked` :414 | Seam |
+| `engine/exact.rs` | `i16` rows, mapped or owned; prefetch | `ExactStore` :214 | Seam |
+| `engine/ufv.rs` | `index.ufv` format | `load_checked` :439 | Seam |
 | `engine/build.rs` | Build and append from `i16` rows | `push_i16_batch` :43 | Seam |
-| `engine/compact.rs` | Gather live rows into a new index | `gather_to_dir` :144 | Seam |
+| `engine/compact.rs` | Gather live rows into a new index | `gather_to_dir` :140 | Seam |
 | `engine/mmr.rs` | Greedy MMR selection | `mmr_select` :9 | Seam |
 | `engine/api.rs` | Helpers for this crate's tests and benches only | `search_segments_f32` :210 | Seam |
 | `disk/manifest.rs` | Manifest, staging and commit, orphan cleanup | `Staging` :256 | Core |
 | `disk/durable.rs` | Every sync and rename, fault injection | `sync_all` :178 | Core |
 | `disk/config.rs` | Store and fsync settings | `FsyncPolicy` :16 | Seam |
 | `disk/segment.rs` | `segment.bin` format | `Segment` :45 | Seam |
-| `disk/checksum.rs` | `checksums.bin`, block CRCs | `check_blocks` :404 | Seam |
+| `disk/checksum.rs` | `checksums.bin`, block CRCs | `check_blocks` :493 | Seam |
 | `disk/wal/writer.rs` | Append one call in one write | `append_batch` :158 | Core |
 | `disk/wal/replay.rs` | Scan, torn tail, damage proof, repair | `scan_wal` :112 | Core |
-| `disk/wal/sync.rs` | Shared syncs and poisoning | `wait_durable` :104 | Core |
+| `disk/wal/sync.rs` | Shared syncs and poisoning | `wait_durable` :125 | Core |
 | `disk/wal/lock.rs` | Directory lock | `DirLock` :10 | Seam |
 | `disk/wal/frame.rs` | WAL frame format | `WalOp` :61 | Seam |
-| `filter/expr.rs` | Filter language, matching one payload | `FilterExpr::matches` :359 | Core |
+| `filter/expr.rs` | Filter language, matching one payload | `FilterExpr::matches` :365 | Core |
 | `filter/value.rs` | Filter literal type | `FilterValue` :19 | Seam |
 | `filter/index/layers.rs` | Main, frozen and active index layers | `MetaLayers` :123 | Core |
 | `filter/index/eval.rs` | Definite and uncertain slots of a filter | `EvalPlan` :21 | Core |
 | `filter/index/field.rs` | One field's index, choice of access path | `MetadataIndex` :623 | Seam |
 | `filter/index/keyword.rs` | Keyword to slot sets | `KeywordKeys` :99 | Black box: `rust/src/filter/index/tests.rs` |
 | `filter/index/ordered.rs` | Ordered keys for ranges | `SortedKeys` :174 | Black box: `rust/src/filter/index/tests.rs` |
-| `sparse/layers.rs` | Sparse Main and Delta, exact dots | `SparseLayers` :26 | Core |
-| `sparse/index.rs` | Postings, forward rows, `sparse.bin` | `SparseIndex` :123 | Black box: `rust/src/sparse/tests.rs` |
+| `sparse/layers.rs` | Sparse Main and Delta, exact dots | `SparseLayers` :31 | Core |
+| `sparse/index.rs` | Postings, forward rows, `sparse.bin` | `SparseIndex` :125 | Black box: `rust/src/sparse/tests.rs` |
 | `sparse/topk.rs` | Sparse top-k with ties | `collect_top_k` :66 | Seam |
 | `sparse/vector.rs` | Sparse vector type, weight rounding | `quantize_weights` :101 | Seam |
-| `simd/mod.rs` | CPU tier detection | `SimdTier::detect` :84 | Seam |
+| `simd/mod.rs` | CPU tier detection | `SimdTier::detect` :85 | Seam |
 | `simd/rows/mod.rs` | Code layout, `i8 x u8` kernel dispatch | `RowCodes` :230 | Seam |
 | `simd/rows/{avx2,avx512,neon,scalar}.rs` | Pass 1 kernels | `values` `simd/rows/scalar.rs:30` | Black box: `rust/tests/simd_parity.rs` |
 | `simd/quantize/mod.rs` | Rounding constants, dispatch | `MAX_STEP` :25 | Seam |
@@ -95,7 +95,7 @@ Files that only declare modules are grouped, as are the per-ISA files of one ker
 | Path | Job owned | Key entry point | Tier |
 |---|---|---|---|
 | `lib.rs` | Module, exit hook, `rrf_fuse` | `_native` :88 | Seam |
-| `store.rs` | `VerifiedStore` binding: open, writes, maintenance | `PyVerifiedStore` :60 | Core |
+| `store.rs` | `VerifiedStore` binding: open, writes, maintenance | `PyVerifiedStore` :64 | Core |
 | `reads.rs` | Reads and searches of store and view | `read_methods!` :23 | Core |
 | `errors.rs` | GIL release, panic catch, exception types | `detach_checked` :137 | Core |
 | `convert.rs` | Arrays, filters, payloads into Rust | `extract_vectors_2d` :445 | Seam |
@@ -108,14 +108,14 @@ Files that only declare modules are grouped, as are the per-ISA files of one ker
 
 | Path | Job owned | Key entry point | Tier |
 |---|---|---|---|
-| `__init__.py` | Public names | `__all__` :81 | Seam |
-| `_native.pyi` | Types and docs of the native module | `VerifiedStore` :186 | Seam |
-| `types.py` | Typed dictionaries of filters and records | `CompareFilter` :97 | Seam |
+| `__init__.py` | Public names | `__all__` :82 | Seam |
+| `_native.pyi` | Types and docs of the native module | `VerifiedStore` :187 | Seam |
+| `types.py` | Typed dictionaries of filters and records | `CompareFilter` :98 | Seam |
 | `texts.py` | Store from texts and an embedder | `store_from_texts` :14 | Seam |
 | `__main__.py` | Command line `inspect` | `main` :103 | Seam |
-| `integrations/langchain.py` | LangChain vector store | `UltrafineVectorStore` :55 | Seam |
-| `integrations/llamaindex.py` | LlamaIndex vector store | class :96 | Seam |
-| `integrations/mem0.py` | mem0 vector store | class :170 | Seam |
+| `integrations/langchain.py` | LangChain vector store | `UltrafineVectorStore` :56 | Seam |
+| `integrations/llamaindex.py` | LlamaIndex vector store | class :98 | Seam |
+| `integrations/mem0.py` | mem0 vector store | class :171 | Seam |
 | `integrations/_ids.py` | String id to `RecordId` and back | `to_record_id` :31 | Seam |
 | `integrations/_kwargs.py`, `integrations/__init__.py` | Refuse unknown keyword arguments | `integrations/_kwargs.py:8` | Seam |
 
@@ -130,7 +130,7 @@ The oracle of every black box here is the Lean kernel; `lean/AllAxiomsCheck.lean
 | `Ultrafine/Spec/Interval.lean` | Score intervals and their order | `interval_order_sound` :102 | Core |
 | `Ultrafine/Spec/Dot.lean` | Error bounds of quantized dots | `dot_l2_enclosure_both` :176 | Core |
 | `Ultrafine/Spec/TopK.lean` | Sure, boundary, pruned, ties | `topk_pruned_sound` :254 | Core |
-| `Ultrafine/Spec/Metric.lean` | Dot, L2 and hybrid keys | `l2_key_orders_by_distance` :403 | Core |
+| `Ultrafine/Spec/Metric.lean` | Dot, L2 and hybrid keys | `l2_key_orders_by_distance` :428 | Core |
 | `Ultrafine/Spec/Streaming.lean` | Scan in pieces, skips | `streaming_certificate` :170 | Core |
 | `Ultrafine/Spec/Exact.lean` | Search equals brute force | `cosine_search_exact` :263 | Core |
 | `Ultrafine/Spec/Layout.lean` | Main and Delta, folds, layered filters | `layout_fold` :244 | Core |
@@ -138,7 +138,7 @@ The oracle of every black box here is the Lean kernel; `lean/AllAxiomsCheck.lean
 | `Ultrafine/Spec/Calls.lean` | Whole calls survive a cut | `calls_durable_survive` :87 | Core |
 | `Ultrafine/Spec/Ttl.lean` | Expiry and purge | `wal_purge_sound` :76 | Core |
 | `Ultrafine/Spec/Rrf.lean` | Rank fusion order and overflow | `rrf_no_overflow` :118 | Core |
-| `Main.lean` | `ultrafine-guard`, compared with Rust | `main` :1168 | Seam |
+| `Main.lean` | `ultrafine-guard`, compared with Rust | `main` :1199 | Seam |
 | `AxiomCheck.lean`, `AllAxiomsCheck.lean` | Axiom audits | `lean/AllAxiomsCheck.lean:9` | Seam |
 | `lakefile.lean`, `Ultrafine.lean`, `Ultrafine/{Arith,Guard,Wal}.lean`, `Blur.lean` | Build and import lists | `lean/Ultrafine.lean:1` | Seam |
 | `Ultrafine/Guard/Interval.lean` | Interval order proofs | `intervalLt_intervalOrder` :100 | Black box |

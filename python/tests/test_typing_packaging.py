@@ -28,7 +28,7 @@ def test_version_matches_pyproject_and_metadata() -> None:
     cargo_text = (REPO_ROOT / "Cargo.toml").read_text()
     m = re.search(r'^version\s*=\s*"([^"]+)"', cargo_text, re.M)
     assert m is not None
-    declared = m.group(1)
+    declared = m.group(1).replace("-rc.", "rc")  # a candidate: Cargo `X.Y.Z-rc.N`, PyPI `X.Y.ZrcN`
     assert ultrafine_vec.__version__ == declared
     assert ultrafine_vec.__version__ == importlib.metadata.version("ultrafine-vec")
     assert "__version__" in ultrafine_vec.__all__

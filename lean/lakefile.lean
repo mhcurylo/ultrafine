@@ -2,7 +2,7 @@ import Lake
 open Lake DSL
 
 package ultrafine where
-  version := v!"0.4.1"
+  version := v!"0.5.0"
   leanOptions := #[⟨`autoImplicit, false⟩]
 
 @[default_target]

@@ -56,6 +56,7 @@ Rows have 768 dimensions unless the table says otherwise, and the tenants' rows 
 - **`cluster_by` matters less,** because searches in stores without it are so much faster. It still helps: one query over a tenant of 4,000 or 65,000 rows is 1.6x to 3.9x faster with it, before 6x to 14x.
 - **File formats:** stores are written as format version 3, with `index.ufv` version 5 and write-ahead log version 4. `UnsupportedFormat.supported` is the newest version that can be read. The log of a `0.4.x` store is read and continued as it is until the first checkpoint.
 - **A forked child can only search a store it inherited.** Writes, checkpoints, compactions, checks, copies and `close` fail there with `ForkedStore` (`ReadOnlyStoreError` in Python), also with `threads=1` and for in-memory stores. Before, a child and its parent could overwrite each other's writes. Open the store in the child instead, after the parent closed it.
+- **Rust version:** `ultrafine-vec` needs Rust 1.90, `rig-ultrafine` 1.97.1 and `ultrafine-migrate` 1.98, because their dependencies do. `0.4.1` declared 1.89, which was too low. The Python wheels need no Rust.
 - **`snapshot` and `save` refuse a destination inside the store directory,** as `backup` does.
 
 ### Added
@@ -63,7 +64,7 @@ Rows have 768 dimensions unless the table says otherwise, and the tenants' rows 
 - **Python:** `VerifiedStore.in_memory` accepts `sparse_scale` and `auto_compact_tombstone_ratio`; `StoreView` exposes `sparse_scale`; `SparseIntInput` types the integer sparse weights of `upsert_exact`; the LangChain, LlamaIndex and Mem0 adapters accept `threads=` and support `close()` and `with` blocks.
 - **Rust:** `VerifiedStore`, `StoreView` and `StoreManager` implement `Debug`; added `VerifiedStore::is_mmap_backed()` and `FilterExpr::wildcard()`.
 - **`ultrafine-migrate`** also converts a directory written by `VerifiedIndex.save`, of any release up to `0.4.1`, to a store. See **Removed**.
-- **Guide:** `PYTHON_LIBRARY.md` covers filters and auto-indexing, TTL (`expires_at_ms`), durability, recovery and admin calls, the exception hierarchy, `asyncio`, and notes for users of FAISS and Qdrant.
+- **Guide:** `PYTHON_LIBRARY.md` covers filters and auto-indexing, TTL (`expires_at_ms`), durability, recovery and admin calls, the exception hierarchy, `asyncio`, and notes for users of FAISS and Qdrant. It has examples for the LangChain, LlamaIndex and Mem0 adapters, and the test suite runs every Python example of the guide and the READMEs.
 
 ### Removed
 - **`VerifiedIndex` is no longer public,** in Python and in Rust. It is still the engine inside every `VerifiedStore`. A cosine store with row numbers as ids gives the same hits in the same order:

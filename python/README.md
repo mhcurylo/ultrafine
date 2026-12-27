@@ -75,6 +75,17 @@ Inspect or verify a persisted store from the command line:
 ultrafine inspect ./db --verify
 ```
 
+With LangChain (`pip install "ultrafine-vec[langchain]"`):
+
+```python
+from langchain_core.embeddings import DeterministicFakeEmbedding  # use your embedding model
+from ultrafine_vec.integrations.langchain import UltrafineVectorStore
+
+with UltrafineVectorStore(DeterministicFakeEmbedding(size=384), persist_directory="./langchain_db") as vs:
+    vs.add_texts(["Refunds take five days.", "Shipping is free."], ids=["refunds", "shipping"])
+    docs = vs.as_retriever(search_kwargs={"k": 1}).invoke("How long does a refund take?")
+```
+
 Full API, sparse/hybrid search, and adapter documentation: [`PYTHON_LIBRARY.md`](https://github.com/mhcurylo/ultrafine/blob/main/PYTHON_LIBRARY.md).
 
 ## Format stability (`0.x`)

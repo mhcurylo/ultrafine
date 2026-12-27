@@ -1,26 +1,26 @@
 # The math in plain English
 
-Paths are relative to `rust/src/` unless they start with `rust/`, `python/`, `crates/` or `lean/`. Line numbers are those of the sources at `0dbf988`.
+Paths are relative to `rust/src/` unless they start with `rust/`, `python/`, `crates/` or `lean/`. Line numbers are those of the sources at `5afa49d`.
 
-A search answers a question about integers: rank the stored `i16` rows by an exact integer key, and break ties by `RecordId`. Floats become integers once, on the way in (`quant.rs:161`). "Exact" below means exact for those integers, not for the caller's floats.
+A search answers a question about integers: rank the stored `i16` rows by an exact integer key, and break ties by `RecordId`. Floats become integers once, on the way in (`quant.rs:163`). "Exact" below means exact for those integers, not for the caller's floats.
 
 ## 1. Length and direction are stored apart
 
-A vector `x` is split into its length and its direction (`quant.rs:164`):
+A vector `x` is split into its length and its direction (`quant.rs:166`):
 
 | Part | Stored as | Rule | Citation |
 |---|---|---|---|
-| Direction `u` | `i16` per dimension | `round(x / length * 32767)`, ties to even | `quant.rs:161`, `types.rs:13` |
-| Length `N` | integer in units of `2^-20` | Below `2^40`; `0` only for the zero vector | `quant.rs:91`, `quant.rs:93` |
+| Direction `u` | `i16` per dimension | `round(x / length * 32767)`, ties to even | `quant.rs:163`, `types.rs:13` |
+| Length `N` | integer in units of `2^-20` | Below `2^40`; `0` only for the zero vector | `quant.rs:93`, `quant.rs:95` |
 
 One integer dot product `D = u_q . u_d` then serves all metrics. `U_d` is the row's dot product with itself, stored beside its codes (`engine/rows.rs:50`).
 
 | Metric | Ranks by (larger is better) | Why this gives the right order | Citation |
 |---|---|---|---|
-| Cosine | `D` | Lengths do not matter | `store/search.rs:648` |
-| Dot | `N_d * D` | The query's length multiplies every score alike, so it can be left out | `engine/metric.rs:274` |
-| L2 | `2 N_q N_d D - N_d^2 U_d` | This is `N_q^2 U_q`, the same for every row, minus the squared distance | `engine/metric.rs:275` |
-| Hybrid | `w_d D + c S`, `S` the exact sparse dot | A weighted sum of two integers | `engine/metric.rs:755` |
+| Cosine | `D` | Lengths do not matter | `store/search.rs:662` |
+| Dot | `N_d * D` | The query's length multiplies every score alike, so it can be left out | `engine/metric.rs:266` |
+| L2 | `2 N_q N_d D - N_d^2 U_d` | This is `N_q^2 U_q`, the same for every row, minus the squared distance | `engine/metric.rs:267` |
+| Hybrid | `w_d D + c S`, `S` the exact sparse dot | A weighted sum of two integers | `engine/metric.rs:875` |
 
 The keys are computed in `i128` with nothing rounded. The score a caller sees comes from the key after ranking, rounded towards the worse side, so a hit passes a threshold exactly when its shown score does (`store/search.rs:84`).
 
@@ -54,7 +54,7 @@ A dot product is never larger than the product of the two lengths. So
 
 Each length is a square root rounded up to an integer (`engine/mod.rs:81`), so `e` can be too large but not too small (`engine/query.rs:84`). The true `D` is in `[v - e, v + e]`.
 
-The other metrics move that interval, they do not guess again. For Dot and L2 the key grows with `D`, so the ends map to ends. If the result is too wide for `i64` it is divided by a power of two, rounded down, and the radius gets 2 more units to cover the rounding (`engine/metric.rs:278`). Ranking uses the undivided key.
+The other metrics move that interval, they do not guess again. For Dot and L2 the key grows with `D`, so the ends map to ends. If the result is too wide for `i64` it is divided by a power of two, rounded down, and the radius gets 2 more units to cover the rounding (`engine/metric.rs:270`). Ranking uses the undivided key.
 
 If more than 64 rows remain undecided, they are scored again with the full `i16` query against the same row copy. The first part of `e` disappears and the intervals shrink (`engine/finish.rs:54`, `engine/query.rs:67`).
 
@@ -87,7 +87,7 @@ Example, with intervals A = 9..11, B = 6..10, C = 2..4:
 | 1 | 9 | 10 | none | A, B | C |
 | 2 | 6 | 4 | A, B | none | C |
 
-Pass 2 reads the `i16` rows of the boundary, computes their exact keys and fills the places the sure winners leave (`engine/finish.rs:150`). It reads the sure winners too, but only to order them and report their scores (`engine/finish.rs:98`).
+Pass 2 reads the `i16` rows of the boundary, computes their exact keys and fills the places the sure winners leave (`engine/finish.rs:156`). It reads the sure winners too, but only to order them and report their scores (`engine/finish.rs:98`).
 
 Ties: suppose rows ranked `k` and `k+1` have the same exact key. Neither can be a sure winner, because more than `k` rows score as high. Neither can be out, because fewer than `k` score strictly higher. Both are in the boundary, both get an exact key, and only then does the smaller `RecordId` win (`engine/finish.rs:132`, `store/search.rs:142`). Pass 1 never settles a tie (`engine/certify.rs:5`), so insertion order, compaction and thread count cannot show in a result.
 
@@ -101,13 +101,13 @@ Spec files restate each theorem with its hypotheses, and are the ones to read. G
 | Bound with the exact query | `dot_l2_enclosure` `lean/Ultrafine/Spec/Dot.lean:167` | `engine/query.rs:56` |
 | Shifted byte codes give the same `v` | `shifted_block_dot_exact` `lean/Ultrafine/Spec/Dot.lean:195` | `simd/rows/mod.rs:1` |
 | Sums that wrap in 32 bits come out exact when the total fits | `wrap32_exact` `lean/Ultrafine/Spec/Dot.lean:217` | `simd/rows/mod.rs:61` |
-| The larger L2 key is the nearer row | `l2_key_orders_by_distance` `lean/Ultrafine/Spec/Metric.lean:403` | `engine/metric.rs:275` |
-| Divided intervals still contain the key | `dot_shifted_encloses`, `l2_shifted_encloses`, `hybrid_shifted_encloses` `lean/Ultrafine/Spec/Metric.lean:57`, `lean/Ultrafine/Spec/Metric.lean:66`, `lean/Ultrafine/Spec/Metric.lean:77` | `engine/metric.rs:278` |
+| The larger L2 key is the nearer row | `l2_key_orders_by_distance` `lean/Ultrafine/Spec/Metric.lean:428` | `engine/metric.rs:267` |
+| Divided intervals still contain the key | `dot_shifted_encloses`, `l2_shifted_encloses`, `hybrid_shifted_encloses` `lean/Ultrafine/Spec/Metric.lean:57`, `lean/Ultrafine/Spec/Metric.lean:66`, `lean/Ultrafine/Spec/Metric.lean:77` | `engine/metric.rs:270` |
 | A sure winner is in every top `k` | `topk_winners_sound` `lean/Ultrafine/Spec/TopK.lean:245` | `engine/certify.rs:361` |
 | A pruned row is in no top `k` | `topk_pruned_sound` `lean/Ultrafine/Spec/TopK.lean:254` | `engine/certify.rs:363` |
-| A tie across place `k` is in the boundary | `topk_tie_class_survives` `lean/Ultrafine/Spec/TopK.lean:303` | `engine/finish.rs:154` |
+| A tie across place `k` is in the boundary | `topk_tie_class_survives` `lean/Ultrafine/Spec/TopK.lean:303` | `engine/finish.rs:160` |
 | The scan in pieces gives the certificate of the whole | `streaming_certificate` `lean/Ultrafine/Spec/Streaming.lean:170` | `engine/certify.rs:306` |
-| Early skips drop only what the full test drops | `block_drop_is_push`, `cosine_lazy_skip_is_push` `lean/Ultrafine/Spec/Streaming.lean:185`, `lean/Ultrafine/Spec/Streaming.lean:195` | `engine/certify.rs:236`, `engine/metric.rs:608` |
+| Early skips drop only what the full test drops | `block_drop_is_push`, `cosine_lazy_skip_is_push` `lean/Ultrafine/Spec/Streaming.lean:185`, `lean/Ultrafine/Spec/Streaming.lean:195` | `engine/certify.rs:236`, `engine/metric.rs:571` |
 | Search equals brute force, ties and order included | `cosine_search_exact`, `metric_search_exact` `lean/Ultrafine/Spec/Exact.lean:263`, `lean/Ultrafine/Spec/Exact.lean:272` | `engine/finish.rs:29` |
 | The ranking does not depend on history | `ranking_history_independent` `lean/Ultrafine/Spec/Exact.lean:116` | `store/search.rs:126` |
 

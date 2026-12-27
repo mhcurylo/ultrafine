@@ -2,7 +2,7 @@
 
 [![crates.io](https://img.shields.io/badge/crates.io-rig--ultrafine-e6822a?logo=rust)](https://crates.io/crates/rig-ultrafine)
 [![docs.rs](https://img.shields.io/badge/docs.rs-rig--ultrafine-66c2a5?logo=docsdotrs)](https://docs.rs/rig-ultrafine)
-[![Rust >=1.89](https://img.shields.io/badge/rust-%3E%3D1.89-orange?logo=rust)](https://github.com/mhcurylo/ultrafine/blob/main/Cargo.toml)
+[![Rust >=1.97.1](https://img.shields.io/badge/rust-%3E%3D1.97.1-orange?logo=rust)](https://github.com/mhcurylo/ultrafine/blob/main/Cargo.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/mhcurylo/ultrafine/blob/main/LICENSE)
 ![AI: Claude/Gemini](https://img.shields.io/badge/AI-Claude%2FGemini-8A2BE2)
 
@@ -16,7 +16,7 @@ Implementing `VectorStoreIndex<Filter = Filter<serde_json::Value>>` unlocks Rig'
 
 - Linux: `x86_64`, `aarch64`
 - macOS: Apple Silicon (`arm64`), Intel (`x86_64`)
-- Rust: `>= 1.89`
+- Rust: `>= 1.97.1`, as `rig-core` requires
 - Windows is not supported.
 
 ## Install

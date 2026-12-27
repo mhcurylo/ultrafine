@@ -25,13 +25,16 @@ For maintainers. Every release is first published as a release candidate (rc). O
   ```sh
   .tools/bin/cargo-semver-checks semver-checks -p ultrafine-vec -p rig-ultrafine --baseline-rev vA.B.C --release-type minor
   ```
-- [ ] Push `main` and wait for green CI.
+- [ ] Push `main` and wait for green CI. It has no macOS job: run the release pipeline without publishing, which has.
+  ```sh
+  gh workflow run release.yml -f dry_run=true
+  ```
 - [ ] Tag. `release.yml` builds everything, macOS included, then publishes.
   ```sh
   git tag vX.Y.Z-rc.1 && git push origin vX.Y.Z-rc.1
   ```
 
-PyPI shows the candidate as `X.Y.Zrc1`, GitHub as a pre-release. `pip` and `cargo` install it only when asked for it by version (or with `pip install --pre`).
+PyPI shows the candidate as `X.Y.Zrc1`, GitHub as a pre-release, not as "Latest". `pip` and `cargo` install it only when asked for it by version (`pip install ultrafine-vec==X.Y.Zrc1`, `cargo add ultrafine-vec@=X.Y.Z-rc.1`). `pip install --pre` also takes candidates of the dependencies.
 
 ## 3. Benchmark the candidate
 
