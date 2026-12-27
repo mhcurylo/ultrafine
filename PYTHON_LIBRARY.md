@@ -347,7 +347,7 @@ with UltrafineMem0VectorStore(collection_name="memories", embedding_model_dims=2
 
 ## 2. Supported Platforms & Limits
 
-- **Supported platforms:** Linux (`x86_64`, `aarch64`) and macOS (`arm64`, `x86_64`), Python `>= 3.11`, Rust `>= 1.90`. Windows is not supported.
+- **Supported platforms:** Linux (`x86_64`, `aarch64`) and macOS (`arm64`, `x86_64`), Python `>= 3.11`, Rust `>= 1.90`. Windows is not supported. On `x86_64` the AVX-512 kernels need `avx512f`, `avx512bw` and `avx512vl`; other CPUs run AVX2 or, without it, much slower scalar code, with the same results.
 - **Format stability (`0.x`):** During `0.x`, on-disk store formats may change between minor releases. A build refuses a version it does not read with `UnsupportedFormatError`, leaving the directory unchanged. `0.5.0` writes version 3 and also opens version 2 (`0.4.x`); its first checkpoint or compaction makes the store version 3, which `0.4.x` does not open. Stores written by `0.3.x` or earlier are not opened. A migration tool, `ultrafine-migrate` (`uvx ultrafine-migrate SRC DST` or `pip install ultrafine-migrate`), converts `0.2.x` and `0.3.x` stores, and directories that `VerifiedIndex.save` wrote in `0.4.x` or earlier. `list_page` and `upsert_exact` provide logical export and import.
 - **Single-node embedded library:** Single-writer advisory `.lock` (`File::try_lock`), checksummed `UFW1` WAL crash recovery, atomic `manifest.json` generation swaps, `UFP1` disk-backed payloads, streaming compaction, and `roaring` + sorted-array payload indexes. No distributed sharding or replication.
 - **Reference precision:** The top-`k` ids and their order equal an `INT16` brute-force search (`S_REF = 32767`); exact-score ties break by `id` ascending.

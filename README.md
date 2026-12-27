@@ -284,6 +284,7 @@ When several Python threads search one store at once, pass `threads=1` to `searc
 - Linux: `x86_64`, `aarch64`
 - macOS: Apple Silicon (`arm64`), Intel (`x86_64`)
 - Python: `>= 3.11` (prebuilt `abi3` wheels)
+- CPU: `x86_64` with AVX2, better with AVX-512 (`avx512f`, `avx512bw` and `avx512vl`; fastest with `avx512vnni`), or any `aarch64`, better with `dotprod` and `i8mm`. The best set is chosen at run time and the results are the same on all; an `x86_64` CPU without AVX2 runs scalar code, which is much slower.
 - Rust: `>= 1.90`; `rig-ultrafine` needs `>= 1.97.1`, as `rig-core` does
 - Windows is not supported.
 
