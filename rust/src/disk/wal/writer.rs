@@ -1,17 +1,18 @@
 //! Append-only WAL writer.
 
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use super::frame::{WAL_HEADER_LEN, WalOp, encode_frame_into, frame_len, wal_header};
+use super::frame::{WAL_HEADER_LEN, WalHeader, WalOp, encode_frame_into, frame_len};
 use crate::disk::config::{FsyncPolicy, StoreConfig};
 use crate::error::{Result, UltrafineError};
 
 /// Append-only WAL writer bound to a specific checkpoint generation.
 pub struct WalWriter {
     file: File,
+    header: WalHeader,
     policy: FsyncPolicy,
     next_seq: u64,
     /// Highest seq a completed sync is known to cover; written into every frame.
@@ -41,7 +42,7 @@ fn seq_after(last_seq: u64, n: u64) -> Result<u64> {
 }
 
 impl WalWriter {
-    /// Create a fresh WAL file with the 16-byte `UFW1` header and `sync_all()`.
+    /// Create a fresh WAL file with its `UFW1` header and `sync_all()`.
     pub fn create_new(
         path: &Path,
         gen_id: u64,
@@ -55,10 +56,12 @@ impl WalWriter {
             .write(true)
             .truncate(true)
             .open(path)?;
-        file.write_all(&wal_header(gen_id))?;
+        let (header, bytes) = WalHeader::fresh(gen_id);
+        file.write_all(&bytes)?;
         crate::disk::durable::sync_all(&file)?;
         Ok(Self {
             file,
+            header,
             policy,
             next_seq,
             durable_seq: last_seq,
@@ -72,7 +75,8 @@ impl WalWriter {
     }
 
     /// Open an existing validated WAL file, holding `ops_written` frames up to `last_seq`, at EOF
-    /// for appending. Those frames count as not synced until [`Self::flush`].
+    /// for appending, in the version of its header. Those frames count as not synced until
+    /// [`Self::flush`].
     pub fn open_existing(
         path: &Path,
         last_seq: u64,
@@ -80,9 +84,14 @@ impl WalWriter {
         policy: FsyncPolicy,
     ) -> Result<Self> {
         let next_seq = seq_after(last_seq, 1)?;
-        let file = OpenOptions::new().read(true).append(true).open(path)?;
+        let mut file = OpenOptions::new().read(true).append(true).open(path)?;
         let bytes_written = file.metadata()?.len();
+        let mut start = Vec::with_capacity(WAL_HEADER_LEN);
+        (&mut file)
+            .take(WAL_HEADER_LEN as u64)
+            .read_to_end(&mut start)?;
         Ok(Self {
+            header: WalHeader::parse(&start)?,
             file,
             policy,
             next_seq,
@@ -156,7 +165,8 @@ impl WalWriter {
         let mut seq = self.next_seq;
         let mut last_seq = seq;
         for (i, op) in ops.iter().enumerate() {
-            encode_frame_into(&mut buf, seq, self.durable_seq, op, i + 1 == ops.len());
+            let call_end = i + 1 == ops.len();
+            encode_frame_into(&mut buf, &self.header, seq, self.durable_seq, op, call_end);
             last_seq = seq;
             seq += 1;
         }

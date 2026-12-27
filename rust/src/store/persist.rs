@@ -1,7 +1,7 @@
 //! Reading and writing one segment directory: `segment.bin`, `sparse.bin`, `index.ufv` and
 //! `checksums.bin` (payloads are written and opened by the caller).
 
-use crate::disk::checksum;
+use crate::disk::checksum::{self, read_checksums};
 use crate::disk::durable::sync_dir;
 use crate::disk::segment::{self, Segment};
 use crate::engine::{UfvCheck, VerifiedIndex};
@@ -34,6 +34,13 @@ pub(super) fn write_segment(
     Ok(sync_dir(dir)?)
 }
 
+/// The index that this process just wrote to segment directory `dir`, mapped.
+pub(super) fn map_written(dir: &Path) -> Result<VerifiedIndex> {
+    let index = VerifiedIndex::load_checked(dir, true, UfvCheck::Unchecked)?;
+    index.record_exact_blocks(&read_checksums(dir)?)?;
+    Ok(index)
+}
+
 /// `CorruptIndex` errors of reading segment directory `dir`, prefixed with its name.
 pub(super) fn in_segment(dir: &Path, e: UltrafineError) -> UltrafineError {
     match e {
@@ -54,13 +61,9 @@ pub(super) fn read_segment(
     let corrupt = |why: String| Err(UltrafineError::CorruptIndex(why));
     let s = segment::read(dir)?;
     let rows = s.ids.len();
-    let table = checksum::read_checksums(dir)?;
+    let table = read_checksums(dir)?;
     let index = if dir.join("index.ufv").exists() {
-        let Some((expected, block_bytes)) = table.file("index.ufv") else {
-            return corrupt("index.ufv is not covered by checksums.bin".to_string());
-        };
-        let check = UfvCheck::Blocks(expected, block_bytes);
-        let index = VerifiedIndex::load_checked(dir, use_mmap, check)?;
+        let index = VerifiedIndex::load_checked(dir, use_mmap, UfvCheck::Blocks(&table))?;
         if index.len() != rows || Some(index.dim()) != s.dim {
             return corrupt(format!(
                 "index has {} rows of dim {}, segment.bin {rows} of dim {:?}",
@@ -80,7 +83,7 @@ pub(super) fn read_segment(
         None
     };
     let sparse = if s.sparse_nnz > 0 {
-        let sp = SparseIndex::read(&dir.join(SPARSE_FILE), rows)?;
+        let sp = SparseIndex::decode(&table.read_file(dir, SPARSE_FILE)?, rows)?;
         if sp.nnz() as u64 != s.sparse_nnz {
             return corrupt(format!(
                 "segment.bin sparse_nnz {} != sparse.bin nnz {}",

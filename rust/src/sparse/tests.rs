@@ -186,7 +186,8 @@ fn layers_append_fold_and_give_up() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("sparse.bin");
     l.write(&path).unwrap();
-    let back = SparseLayers::from_main(SparseIndex::read(&path, n).unwrap());
+    let back =
+        SparseLayers::from_main(SparseIndex::decode(&std::fs::read(&path).unwrap(), n).unwrap());
     same_as_flat(&back, n);
     // Trailing empty rows past every layer still count as slots.
     let _shared = l.clone();
@@ -197,7 +198,12 @@ fn layers_append_fold_and_give_up() {
     n += 1;
     same_as_flat(&l, n);
     l.write(&path).unwrap();
-    assert_eq!(SparseIndex::read(&path, n).unwrap().n_slots(), n);
+    assert_eq!(
+        SparseIndex::decode(&std::fs::read(&path).unwrap(), n)
+            .unwrap()
+            .n_slots(),
+        n
+    );
     assert!(l.freeze());
     let fold = l.build_next_main();
     l = l.compacted(&(0..n).collect::<Vec<_>>());
@@ -472,11 +478,11 @@ fn persist_compact_clear() {
     ix.push_row(None);
     ix.push_row(Some(&sv(&[(7, 9)])));
     ix.write(&p).unwrap();
-    let back = SparseIndex::read(&p, 3).unwrap();
+    let back = SparseIndex::decode(&std::fs::read(&p).unwrap(), 3).unwrap();
     assert_eq!(back.row(0), ix.row(0));
     assert_eq!(back.row(1), None);
     assert_eq!(back.row(2), ix.row(2));
-    assert!(SparseIndex::read(&p, 4).is_err());
+    assert!(SparseIndex::decode(&std::fs::read(&p).unwrap(), 4).is_err());
     let c = back.compacted(&[0, 2]);
     assert_eq!((c.n_slots(), c.nnz()), (2, 3));
     assert_eq!(
@@ -487,7 +493,12 @@ fn persist_compact_clear() {
     e.clear();
     assert_eq!((e.n_slots(), e.nnz()), (0, 0));
     SparseIndex::default().write(&p).unwrap();
-    assert_eq!(SparseIndex::read(&p, 0).unwrap().n_slots(), 0);
+    assert_eq!(
+        SparseIndex::decode(&std::fs::read(&p).unwrap(), 0)
+            .unwrap()
+            .n_slots(),
+        0
+    );
     let good = fs::read(&p).unwrap();
     for (i, bad) in [
         b"XXXX".to_vec(),
@@ -499,7 +510,7 @@ fn persist_compact_clear() {
     {
         let q = dir.path().join(format!("bad{i}.bin"));
         fs::write(&q, bad).unwrap();
-        assert!(SparseIndex::read(&q, 0).is_err());
+        assert!(SparseIndex::decode(&std::fs::read(&q).unwrap(), 0).is_err());
     }
     // Non-canonical row and non-monotone offsets.
     let mut ix2 = SparseIndex::with_empty_rows(0);
@@ -509,10 +520,10 @@ fn persist_compact_clear() {
     let dims0 = 24 + 2 * 8;
     raw[dims0..dims0 + 4].copy_from_slice(&9u32.to_le_bytes());
     fs::write(&p, &raw).unwrap();
-    assert!(SparseIndex::read(&p, 1).is_err());
+    assert!(SparseIndex::decode(&std::fs::read(&p).unwrap(), 1).is_err());
     raw[24 + 8..24 + 16].copy_from_slice(&1u64.to_le_bytes());
     fs::write(&p, &raw).unwrap();
-    assert!(SparseIndex::read(&p, 1).is_err());
+    assert!(SparseIndex::decode(&std::fs::read(&p).unwrap(), 1).is_err());
 }
 
 #[test]

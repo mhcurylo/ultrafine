@@ -54,7 +54,9 @@ Rows have 768 dimensions unless the table says otherwise, and the tenants' rows 
   | 960 | 1,096 | 1,168 |
 
 - **`cluster_by` matters less,** because searches in stores without it are so much faster. It still helps: one query over a tenant of 4,000 or 65,000 rows is 1.6x to 3.9x faster with it, before 6x to 14x.
-- **File formats:** stores are written as format version 3, with `index.ufv` version 5. `UnsupportedFormat.supported` is the newest version that can be read.
+- **File formats:** stores are written as format version 3, with `index.ufv` version 5 and write-ahead log version 4. `UnsupportedFormat.supported` is the newest version that can be read. The log of a `0.4.x` store is read and continued as it is until the first checkpoint.
+- **A forked child can only search a store it inherited.** Writes, checkpoints, compactions, checks, copies and `close` fail there with `ForkedStore` (`ReadOnlyStoreError` in Python), also with `threads=1` and for in-memory stores. Before, a child and its parent could overwrite each other's writes. Open the store in the child instead, after the parent closed it.
+- **`snapshot` and `save` refuse a destination inside the store directory,** as `backup` does.
 
 ### Added
 - **Python:** a `SearchCertificate` can be pickled and copied, and so can a whole search result. Certificates with equal fields are equal; before, only the same object was.
@@ -83,6 +85,12 @@ Rows have 768 dimensions unless the table says otherwise, and the tenants' rows 
 - **What belonged to it:** in Python `SearchTimings` and `UltrafineIndexError`; in Rust `VerifiedIndexBuilder`, `PassTimings`, `SearchResult`, `TILE_DOCS`, `quantize_f32_to_i16_padded` and `quantize_f64_to_i16_padded` (`quantize_f32_to_i16` stays public). The Rust error variants `BufferLengthMismatch`, `MaskLengthMismatch`, `OutOfBoundsId` and `DuplicateAllowedId` are gone too: no store call returned them.
 
 ### Fixed
+- **Relative paths:** a store opened by a relative path stays in its directory when the process changes its working directory. Before, the next checkpoint went to, and could replace, a store in the new one.
+- **Damaged vectors are not copied:** `checkpoint`, `compact`, `snapshot` and `save` fail with `CorruptIndex` when a stored vector they copy does not match its checksum. Before, the copy got a valid checksum and `verify` no longer found the damage. Until such a store is restored from a backup it accepts writes, but not every checkpoint succeeds.
+- **Damage found at open:** `sparse.bin` is checked at every open, and `exact_i16.bin` when it is read into memory (`mmap=False`).
+- **Lost `manifest.json`:** opening or creating a store in a directory with the files of a store but no `manifest.json` fails with `CorruptIndex`. Before, `open_or_create` deleted those files.
+- **`delete_collection`** that is interrupted no longer keeps the manager from opening the other collections. Creating the collection again removes what is left.
+- **Write-ahead log:** a log that was cut inside its header, or that misses a write in the middle, is refused with `CorruptWal`. Before, the store opened without the lost writes. An interrupted write is no longer taken for damage because of the bytes in its `doc_id`.
 - **A thread limit on one search** (`threads=` in Python, `with_threads` in Rust) holds for every store. Before, a store filled by many writes could use more threads than the limit, up to its whole pool.
 - **The first filter on a field** no longer blocks other searches while the index of that field is built. This also holds for a `StoreView` and for `delete_by_filter`.
 - **`search_batch(filters=...)` with one filter for all queries** uses all threads also when the filter matches fewer than 8,192 rows, as `filter=` does.

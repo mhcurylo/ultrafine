@@ -2459,9 +2459,8 @@ fn differential_rust_vs_lean_wal_calls() {
     assert_eq!(off, wal_bytes.len());
     assert_eq!(frame_ends.len(), 22);
 
-    // Build crash cuts: header-truncated, every exact frame boundary, and the middle
-    // and last byte of every frame.
-    let mut cuts: Vec<(String, usize, usize)> = vec![("hdr_half".to_string(), 8, 0)];
+    // Build crash cuts: every exact frame boundary, and the middle and last byte of every frame.
+    let mut cuts: Vec<(String, usize, usize)> = Vec::new();
     for n in 0..=frame_ends.len() {
         let byte_cut = if n == 0 {
             WAL_HEADER_LEN

@@ -15,6 +15,15 @@ use ultrafine_vec::{
     SparseSearchOptions, StoreSearchResult, VerifiedStore,
 };
 
+/// The CRC32 of a WAL frame whose bytes before the CRC are `covered`, in a version 4 file that
+/// starts with `header`.
+pub fn wal_frame_crc(header: &[u8], covered: &[u8]) -> u32 {
+    let mut h = crc32fast::Hasher::new();
+    h.update(&header[16..24]);
+    h.update(covered);
+    h.finalize()
+}
+
 /// `n` proptest cases, or `PROPTEST_CASES`.
 pub fn cases(n: u32) -> ProptestConfig {
     let mut c = ProptestConfig::default();

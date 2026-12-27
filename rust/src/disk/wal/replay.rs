@@ -1,20 +1,19 @@
 //! WAL replay, damage detection and tail repair.
 
 use std::fs::{self, OpenOptions};
-use std::io::{Seek, Write};
 use std::path::Path;
 
-use super::frame::{CALL_END, FrameHead, MIN_FRAME_LEN, WAL_HEADER_LEN, WalOp, decode_op};
-use super::frame::{wal_header, wal_header_matches};
+use super::frame::{CALL_END, FrameHead, MIN_FRAME_LEN, WalHeader, WalOp, decode_op};
 use crate::error::{Result, UltrafineError};
 
 /// The whole calls at the start of a WAL file, and what follows them.
 #[derive(Debug, Clone)]
 pub struct WalReplayResult {
+    pub(super) header: WalHeader,
     pub ops: Vec<WalOp>,
     /// Sequence number of the last op in `ops`, which ends a call (the base seq without ops).
     pub last_seq: u64,
-    /// Bytes after `ops` (or an incomplete header) that a repair drops.
+    /// Bytes after `ops` that a repair drops.
     pub truncated_tail: bool,
     /// Sequence number of each op in `ops`.
     pub seqs: Vec<u64>,
@@ -46,7 +45,7 @@ impl WalReplayResult {
         self.frame_ends
             .last()
             .copied()
-            .unwrap_or(WAL_HEADER_LEN as u64)
+            .unwrap_or(self.header.len as u64)
     }
 
     /// The `CorruptWal` error for `damage`, naming the last seq that can be recovered.
@@ -88,7 +87,7 @@ pub fn replay_wal_with(
     let replay = scan_wal(path, expected_gen_id, base_last_seq)?;
     replay.check_damage()?;
     if repair {
-        repair_wal(path, expected_gen_id, &replay)?;
+        repair_wal(path, &replay)?;
     }
     Ok(replay)
 }
@@ -106,9 +105,10 @@ pub fn replay_wal_with(
 /// is damaged too.
 ///
 /// # Errors
-/// `CorruptWal` for a missing file, a header mismatch, a `base_last_seq` of `u64::MAX`, and a frame
-/// before the end of the log that passes its CRC but carries impossible sequence numbers or an
-/// undecodable op.
+/// `CorruptWal` for a missing file, an incomplete or damaged header, one of another generation, a
+/// `base_last_seq` of `u64::MAX`, and a frame before the end of the log that passes its CRC but
+/// does not carry the seq after the one before it (a frame is missing), or impossible sequence
+/// numbers or an undecodable op.
 pub fn scan_wal(path: &Path, expected_gen_id: u64, base_last_seq: u64) -> Result<WalReplayResult> {
     if !path.exists() {
         return Err(UltrafineError::CorruptWal(format!(
@@ -122,7 +122,15 @@ pub fn scan_wal(path: &Path, expected_gen_id: u64, base_last_seq: u64) -> Result
         )));
     }
     let bytes = fs::read(path)?;
+    let header = WalHeader::parse(&bytes)?;
+    if header.gen_id != expected_gen_id {
+        return Err(UltrafineError::CorruptWal(format!(
+            "WAL header: gen_id mismatch: got {}, expected {expected_gen_id}",
+            header.gen_id
+        )));
+    }
     let mut out = WalReplayResult {
+        header,
         ops: Vec::new(),
         last_seq: base_last_seq,
         truncated_tail: false,
@@ -132,19 +140,15 @@ pub fn scan_wal(path: &Path, expected_gen_id: u64, base_last_seq: u64) -> Result
         unproven_frames: 0,
         damage: None,
     };
-    if !wal_header_matches(&bytes, expected_gen_id)? {
-        out.truncated_tail = true;
-        return Ok(out);
-    }
 
     let mut last_seq = base_last_seq;
-    let mut offset = WAL_HEADER_LEN;
+    let mut offset = out.header.len;
     while offset < bytes.len() {
         let rest = &bytes[offset..];
-        let Some(head) = FrameHead::parse(rest).filter(|h| h.crc_ok(rest)) else {
+        let Some(head) = FrameHead::parse(rest).filter(|h| h.crc_ok(&out.header, rest)) else {
             out.truncated_tail = true;
             let seq = last_seq + 1;
-            let (unproven, proof) = search_after_bad_frame(rest, seq);
+            let (unproven, proof) = search_after_bad_frame(&out.header, rest, seq);
             out.unproven_frames = unproven;
             out.damage = proof.map(|proof_seq| WalDamage {
                 offset: offset as u64,
@@ -154,7 +158,7 @@ pub fn scan_wal(path: &Path, expected_gen_id: u64, base_last_seq: u64) -> Result
             break;
         };
         let (seq, durable) = (head.seq, head.durable_seq);
-        if seq <= last_seq || durable >= seq || seq == u64::MAX {
+        if seq != last_seq + 1 || durable >= seq || seq == u64::MAX {
             return Err(UltrafineError::CorruptWal(format!(
                 "impossible WAL sequence: seq {seq} (durable {durable}) after {last_seq}"
             )));
@@ -189,7 +193,7 @@ pub fn scan_wal(path: &Path, expected_gen_id: u64, base_last_seq: u64) -> Result
 /// The bad frame's length is not trusted, so every byte offset is tried. The CRC is computed only
 /// where the fixed fields are possible: at most one seq per [`MIN_FRAME_LEN`] bytes since the bad
 /// frame.
-fn search_after_bad_frame(rest: &[u8], bad_seq: u64) -> (usize, Option<u64>) {
+fn search_after_bad_frame(header: &WalHeader, rest: &[u8], bad_seq: u64) -> (usize, Option<u64>) {
     let mut intact = 0;
     let mut at = MIN_FRAME_LEN;
     while at < rest.len() {
@@ -200,7 +204,7 @@ fn search_after_bad_frame(rest: &[u8], bad_seq: u64) -> (usize, Option<u64>) {
                 && h.seq > bad_seq
                 && h.seq <= max_seq
                 && h.durable_seq < h.seq
-                && h.crc_ok(candidate)
+                && h.crc_ok(header, candidate)
         });
         match frame {
             Some(h) if h.durable_seq >= bad_seq => return (intact, Some(h.seq)),
@@ -214,19 +218,13 @@ fn search_after_bad_frame(rest: &[u8], bad_seq: u64) -> (usize, Option<u64>) {
     (intact, None)
 }
 
-/// Drop what follows the calls of `replay` (or rewrite an incomplete header), and sync.
-pub fn repair_wal(path: &Path, gen_id: u64, replay: &WalReplayResult) -> Result<()> {
+/// Drop what follows the calls of `replay`, and sync.
+pub fn repair_wal(path: &Path, replay: &WalReplayResult) -> Result<()> {
     if !replay.truncated_tail {
         return Ok(());
     }
-    let mut file = OpenOptions::new().read(true).write(true).open(path)?;
-    if file.metadata()?.len() < WAL_HEADER_LEN as u64 {
-        file.set_len(0)?;
-        file.rewind()?;
-        file.write_all(&wal_header(gen_id))?;
-    } else {
-        file.set_len(replay.valid_len())?;
-    }
+    let file = OpenOptions::new().write(true).open(path)?;
+    file.set_len(replay.valid_len())?;
     crate::disk::durable::sync_data(&file)?;
     Ok(())
 }

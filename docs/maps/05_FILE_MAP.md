@@ -26,27 +26,27 @@ Files that only declare modules are grouped, as are the per-ISA files of one ker
 | `util/bitset.rs` | Chunked copy-on-write bitset | `ChunkedBitset` :12 | Seam |
 | `util/cow_vec.rs` | Chunked copy-on-write vector and map | `ChunkedVec` :28 | Seam |
 | `store/mod.rs` | Handle, its locks and their order | `VerifiedStore` :50 | Core |
-| `store/version.rs` | Pin a version, write protocol, publish | `mutate` :220 | Core |
-| `store/inner.rs` | One version's state; apply, checkpoint, compact | `StoreInner` :38 | Core |
-| `store/write.rs` | Public writes: validate, plan, apply | `write_records` :152 | Core |
-| `store/lifecycle.rs` | Checkpoint, folds, compact, save, backup, close | `checkpoint` :67 | Core |
+| `store/version.rs` | Pin a version, write protocol, publish | `mutate` :247 | Core |
+| `store/inner.rs` | One version's state; apply, checkpoint, compact | `StoreInner` :39 | Core |
+| `store/write.rs` | Public writes: validate, plan, apply | `write_records` :153 | Core |
+| `store/lifecycle.rs` | Checkpoint, folds, compact, save, backup, close | `checkpoint` :92 | Core |
 | `store/chunks.rs` | Delta chunks, merge rule, disk fold, load | `chunk_plan` :134 | Core |
 | `store/open.rs` | Open sequence and WAL replay | `open_locked` :123 | Core |
 | `store/search.rs` | Candidates, id tie-break, exact scores, hits | `ranked_in` :468 | Core |
 | `store/query.rs` | Dense, sparse, hybrid, batch and MMR search | `Searches` :93 | Core |
-| `store/vectors.rs` | Main and Delta parts of the engine index | `Vectors::search` :395 | Core |
+| `store/vectors.rs` | Main and Delta parts of the engine index | `Vectors::search` :406 | Core |
 | `store/ids.rs` | Id to slot, Main and Delta, lazy build | `LazyIds` :293 | Core |
 | `store/view.rs` | Snapshots; the read API shared with the store | `StoreView` :334 | Core |
-| `store/options.rs` | Builder and the open variants | `open_or_create` :329 | Seam |
+| `store/options.rs` | Builder and the open variants | `open_or_create` :339 | Seam |
 | `store/read.rs` | Get, list, count, state hash | `Reads` :13 | Seam |
 | `store/admin.rs` | Info, metadata, verify, scrub, stats | `verify` :130 | Seam |
 | `store/integrity.rs` | Offline checks of a directory | `verify_dir_unlocked` :100 | Seam |
 | `store/maintenance.rs` | Retry policy of failed maintenance | `after_write` :134 | Seam |
-| `store/manager.rs` | Many named stores in one directory | `StoreManager` :66 | Seam |
-| `store/persist.rs` | Write and read one segment directory | `read_segment` :50 | Seam |
+| `store/manager.rs` | Many named stores in one directory | `StoreManager` :57 | Seam |
+| `store/persist.rs` | Write and read one segment directory | `read_segment` :57 | Seam |
 | `store/state_hash.rs` | BLAKE3 of the logical state | `StateHasher` :15 | Seam |
 | `store/types.rs` | Records, options, reports | `SearchOptions` :223 | Seam |
-| `engine/mod.rs` | Internal index type, limits, rounding up | `VerifiedIndex` :108 | Core |
+| `engine/mod.rs` | Internal index type, limits, rounding up | `VerifiedIndex` :110 | Core |
 | `engine/query.rs` | Quantized query and its error bounds | `prepare_query` :92 | Core |
 | `engine/scan.rs` | Pass 1: masks, tiles, cutoff, fan-out | `scan_segments` :372 | Core |
 | `engine/certify.rs` | Sure, boundary, pruned; streaming cutoff | `StreamingTopK` :189 | Core |
@@ -54,22 +54,22 @@ Files that only declare modules are grouped, as are the per-ISA files of one ker
 | `engine/metric.rs` | Exact keys and interval maps per metric | `IntMap` :284 | Core |
 | `engine/segments.rs` | One search over several parts | `search_segments` :58 | Seam |
 | `engine/rows.rs` | Row codes and error norms in RAM | `QuantRows` :39 | Core |
-| `engine/exact.rs` | `i16` rows, mapped or owned; prefetch | `ExactStore` :139 | Seam |
-| `engine/ufv.rs` | `index.ufv` format | `load_checked` :415 | Seam |
+| `engine/exact.rs` | `i16` rows, mapped or owned; prefetch | `ExactStore` :165 | Seam |
+| `engine/ufv.rs` | `index.ufv` format | `load_checked` :414 | Seam |
 | `engine/build.rs` | Build and append from `i16` rows | `push_i16_batch` :43 | Seam |
 | `engine/compact.rs` | Gather live rows into a new index | `gather_to_dir` :144 | Seam |
 | `engine/mmr.rs` | Greedy MMR selection | `mmr_select` :9 | Seam |
 | `engine/api.rs` | Helpers for this crate's tests and benches only | `search_segments_f32` :210 | Seam |
-| `disk/manifest.rs` | Manifest, staging and commit, orphan cleanup | `Staging` :185 | Core |
+| `disk/manifest.rs` | Manifest, staging and commit, orphan cleanup | `Staging` :256 | Core |
 | `disk/durable.rs` | Every sync and rename, fault injection | `sync_all` :178 | Core |
 | `disk/config.rs` | Store and fsync settings | `FsyncPolicy` :16 | Seam |
 | `disk/segment.rs` | `segment.bin` format | `Segment` :45 | Seam |
-| `disk/checksum.rs` | `checksums.bin`, block CRCs | `check_blocks` :356 | Seam |
-| `disk/wal/writer.rs` | Append one call in one write | `append_batch` :149 | Core |
+| `disk/checksum.rs` | `checksums.bin`, block CRCs | `check_blocks` :404 | Seam |
+| `disk/wal/writer.rs` | Append one call in one write | `append_batch` :158 | Core |
 | `disk/wal/replay.rs` | Scan, torn tail, damage proof, repair | `scan_wal` :112 | Core |
 | `disk/wal/sync.rs` | Shared syncs and poisoning | `wait_durable` :104 | Core |
 | `disk/wal/lock.rs` | Directory lock | `DirLock` :10 | Seam |
-| `disk/wal/frame.rs` | WAL frame format | `WalOp` :51 | Seam |
+| `disk/wal/frame.rs` | WAL frame format | `WalOp` :61 | Seam |
 | `filter/expr.rs` | Filter language, matching one payload | `FilterExpr::matches` :359 | Core |
 | `filter/value.rs` | Filter literal type | `FilterValue` :19 | Seam |
 | `filter/index/layers.rs` | Main, frozen and active index layers | `MetaLayers` :123 | Core |

@@ -1,14 +1,15 @@
 //! Exact `i16` reference store.
 
+use crate::disk::checksum::{ChecksumTable, FileChecksums, VerifyingReader};
 use crate::error::{Result, UltrafineError};
 use crate::simd::{dot_i16_i16, dot_i16_le_bytes};
 use memmap2::Mmap;
 use std::fs::{File, Metadata};
-use std::io::{BufReader, Read};
+use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 #[cfg(target_os = "linux")]
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, OnceLock};
 
 /// Device and inode of a file. No other file has them while the file is mapped, also after its
 /// path was replaced or removed.
@@ -45,6 +46,9 @@ const GRANULE: usize = 4096;
 /// [`Self::forget_hints`] makes every granule hinted again. The record steers hints only, so its races cannot change a result.
 pub struct MappedRows {
     mmap: Mmap,
+    /// The file's recorded block CRC32s and the block size, compared when rows are copied to
+    /// another file; searches do not compare them.
+    blocks: OnceLock<(FileChecksums, usize)>,
     #[cfg(target_os = "linux")]
     hinted: Box<[AtomicU64]>,
 }
@@ -66,7 +70,29 @@ impl MappedRows {
                 .map(|_| AtomicU64::new(0))
                 .collect(),
             mmap,
+            blocks: OnceLock::new(),
         }
+    }
+
+    fn set_blocks(&self, (file, block_bytes): (&FileChecksums, usize)) -> Result<()> {
+        file.check_len(self.mmap.len() as u64)?;
+        self.blocks.get_or_init(|| (file.clone(), block_bytes));
+        Ok(())
+    }
+
+    /// Write the whole file to `w`, each block compared with its recorded CRC32 first.
+    ///
+    /// # Errors
+    /// `CorruptIndex` naming the first block that differs; `Io`.
+    pub(super) fn write_checked(&self, w: &mut impl Write) -> Result<()> {
+        let Some((file, block_bytes)) = self.blocks.get() else {
+            return Ok(w.write_all(&self.mmap)?);
+        };
+        for (i, block) in self.mmap.chunks(*block_bytes).enumerate() {
+            file.check_block(&self.mmap, *block_bytes, i)?;
+            w.write_all(block)?;
+        }
+        Ok(())
     }
 
     /// Ask for the pages of bytes `start..end`. Errors are ignored: the reads work without it.
@@ -304,6 +330,24 @@ impl ExactStore {
         self.mapped().is_some()
     }
 
+    /// Record the CRC32s of the mapped `exact_i16.bin`, which this process wrote before `table`,
+    /// for the copies made from it later. Nothing to do for rows in memory.
+    ///
+    /// # Errors
+    /// `CorruptIndex` when `table` does not describe the mapped file.
+    pub(super) fn record_blocks(&self, table: &ChecksumTable) -> Result<()> {
+        match self.mapped() {
+            Some(m) => m.set_blocks(table.file("exact_i16.bin")?),
+            None => Ok(()),
+        }
+    }
+
+    /// Compare every block of a mapped file that has recorded CRC32s.
+    pub(super) fn check_blocks(&self) -> Result<()> {
+        self.mapped()
+            .map_or(Ok(()), |m| m.write_checked(&mut std::io::sink()))
+    }
+
     fn mapped(&self) -> Option<&MappedRows> {
         match self {
             ExactStore::Memory(_) => None,
@@ -313,11 +357,59 @@ impl ExactStore {
     }
 }
 
+/// Reads exact rows that are copied to a new file or index, which gets checksums of its own: each
+/// block of a mapped file is compared with its recorded CRC32 before the first row in it is
+/// returned, so that a copy cannot make damaged bytes valid.
+pub(crate) struct RowCopier<'a> {
+    store: &'a ExactStore,
+    padded_dim: usize,
+    /// One bit per block compared; empty without recorded CRC32s.
+    compared: Vec<u64>,
+}
+
+impl<'a> RowCopier<'a> {
+    pub(super) fn new(store: &'a ExactStore, padded_dim: usize) -> Self {
+        let blocks = store.mapped().and_then(|m| m.blocks.get());
+        let words = blocks.map_or(0, |(f, _)| f.block_crcs.len().div_ceil(64));
+        Self {
+            store,
+            padded_dim,
+            compared: vec![0; words],
+        }
+    }
+
+    /// The padded exact row `doc`.
+    ///
+    /// # Errors
+    /// `CorruptIndex` naming the block of the row that fails its CRC32.
+    pub(crate) fn row<'s>(&'s mut self, doc: usize, scratch: &'s mut [i16]) -> Result<&'s [i16]> {
+        if let Some(m) = self.store.mapped()
+            && let Some((file, block_bytes)) = m.blocks.get()
+        {
+            let row = self.padded_dim * 2;
+            // Rows past the mapping were appended in memory.
+            if doc * row < m.len() {
+                for block in doc * row / block_bytes..((doc + 1) * row).div_ceil(*block_bytes) {
+                    let bit = 1u64 << (block % 64);
+                    if self.compared[block / 64] & bit == 0 {
+                        file.check_block(m, *block_bytes, block)?;
+                        self.compared[block / 64] |= bit;
+                    }
+                }
+            }
+        }
+        Ok(self.store.doc_slice(doc, self.padded_dim, scratch))
+    }
+}
+
+/// With `blocks`, the file must have the recorded length; its CRC32s are compared here when it is
+/// read into memory, and when rows are copied when it is mapped.
 pub(super) fn open_exact_file(
     exact_path: PathBuf,
     n_docs: usize,
     expected_exact_bytes: usize,
     use_mmap: bool,
+    blocks: Option<(&FileChecksums, usize)>,
 ) -> Result<ExactStore> {
     let exact_file = File::open(&exact_path)?;
     let actual_exact_bytes = exact_file.metadata()?.len();
@@ -327,14 +419,24 @@ pub(super) fn open_exact_file(
         )));
     }
 
+    if let Some((file, _)) = blocks {
+        file.check_len(actual_exact_bytes)?;
+    }
+
     if n_docs == 0 {
         Ok(ExactStore::Memory(Vec::new()))
     } else if use_mmap {
-        ExactStore::map(&exact_file)
+        let store = ExactStore::map(&exact_file)?;
+        if let (Some(m), Some(b)) = (store.mapped(), blocks) {
+            m.set_blocks(b)?;
+        }
+        Ok(store)
     } else {
         let mut raw_exact = vec![0u8; expected_exact_bytes];
-        let mut er = BufReader::with_capacity(4 * 1024 * 1024, exact_file);
+        let er = BufReader::with_capacity(4 * 1024 * 1024, exact_file);
+        let mut er = VerifyingReader::new(er, blocks.map(|b| b.0), blocks.map_or(1, |b| b.1));
         er.read_exact(&mut raw_exact)?;
+        er.finish()?;
         let vec: Vec<i16> = raw_exact
             .as_chunks::<2>()
             .0

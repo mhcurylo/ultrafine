@@ -288,27 +288,6 @@ fn torn_wal_tail_is_skipped_without_repair() {
 }
 
 #[test]
-fn short_wal_header_is_not_rewritten() {
-    let tmp = TempDir::new().unwrap();
-    let dir = tmp.path().join("s");
-    seeded(&dir);
-    let wal = active_wal(&dir);
-    let full = std::fs::read(&wal).unwrap();
-    std::fs::write(&wal, &full[..5]).unwrap();
-    let r = VerifiedStore::options()
-        .mmap(false)
-        .open_readonly(&dir)
-        .unwrap();
-    assert_eq!(r.len(), 2, "only the checkpointed state (a, b)");
-    drop(r);
-    assert_eq!(std::fs::read(&wal).unwrap(), &full[..5]);
-    // writer repairs: header rewritten in full (longer than the 5-byte prefix).
-    drop(VerifiedStore::options().mmap(false).load(&dir).unwrap());
-    let fixed = std::fs::read(&wal).unwrap();
-    assert!(fixed.len() > 5 && fixed[..5] == full[..5]);
-}
-
-#[test]
 fn open_leaves_directory_untouched() {
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path().join("s");

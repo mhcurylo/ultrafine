@@ -1931,7 +1931,7 @@ def test_numpy_buffers_are_copied_before_the_gil_is_released() -> None:
 _FORK_SCRIPT = """
 import os, signal, sys
 import numpy as np
-from ultrafine_vec import VerifiedStore
+from ultrafine_vec import ReadOnlyStoreError, VerifiedStore
 
 case = sys.argv[1]
 threads = 2 if case == "own_pool" else None
@@ -1954,8 +1954,22 @@ def answers(store):
     filters = [{"op": "eq", "key": "g", "value": i % 2} for i in range(len(queries))]
     out = [store.search(queries[0]), store.search_batch(queries)]
     out.append(store.search_batch(queries, filters=filters))
-    store.upsert(rows[:300], ids=list(range(300)), payloads=groups[:300])
-    return repr((out, store.search(queries[1])))
+    return repr(out)
+
+
+def refuses_writes(store):
+    for call in (
+        lambda: store.upsert(rows[:300], ids=list(range(300))),
+        store.clear,
+        store.compact,
+        store.close,
+    ):
+        try:
+            call()
+        except ReadOnlyStoreError:
+            continue
+        return False
+    return True
 
 
 def n_threads():
@@ -1977,6 +1991,7 @@ if pid == 0:
             assert n_threads() == before + 2, "the child did not start its own pool"
         else:
             assert answers(store) == want
+            assert refuses_writes(store)
             assert answers(build(2)) == want  # a pool that the child starts
         status = 0
     finally:

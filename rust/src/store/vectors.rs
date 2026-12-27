@@ -128,7 +128,8 @@ impl Vectors {
         Ok(v)
     }
 
-    /// One index holding the rows of `slots` (within `len`), copied.
+    /// One index holding the rows of `slots` (within `len`), copied. `CorruptIndex` when a mapped
+    /// block of them is damaged.
     pub(super) fn range_index(
         &self,
         slots: Range<usize>,
@@ -139,11 +140,14 @@ impl Vectors {
         let mut out = VerifiedIndex::empty(self.dim())?;
         let mut buf = Vec::with_capacity(BATCH.min(slots.len()) * pd);
         let mut scratch = vec![0i16; pd];
-        for slot in slots {
-            buf.extend_from_slice(self.exact_row(slot, &mut scratch));
-            if buf.len() == BATCH * pd {
-                out.push_i16_batch(&buf, threads);
-                buf.clear();
+        for (p, &base) in self.parts.iter().zip(&self.bases) {
+            let mut exact = p.index.row_copier();
+            for slot in slots.start.max(base)..slots.end.min(base + p.len()) {
+                buf.extend_from_slice(exact.row(slot - base, &mut scratch)?);
+                if buf.len() == BATCH * pd {
+                    out.push_i16_batch(&buf, threads);
+                    buf.clear();
+                }
             }
         }
         if !buf.is_empty() {
@@ -298,6 +302,9 @@ impl Vectors {
     ///
     /// The target is found from the part lengths first, so each row is copied at most once
     /// however many parts merge: the caller holds the writer mutex.
+    ///
+    /// A part with a damaged block is not copied, and only the parts after it merge: the copy would
+    /// hold the damaged rows without the CRC32s that show it.
     fn merge_tail(&mut self) -> usize {
         let mut at = self.parts.len() - 1;
         let mut merged = self.parts[at].len();
@@ -309,11 +316,15 @@ impl Vectors {
             merged += a;
             at -= 1;
         }
-        let copied = merged - self.parts[at].len();
+        let at = (at + 1..self.parts.len())
+            .rev()
+            .find(|&p| self.parts[p].index.check_exact_blocks().is_err())
+            .unwrap_or(at);
+        let rest = self.parts.split_off(at + 1);
+        let copied = rest.iter().map(|p| p.len()).sum();
         if copied == 0 {
             return 0;
         }
-        let rest = self.parts.split_off(at + 1);
         self.bases.truncate(at + 1);
         let into = Arc::make_mut(&mut self.parts[at]);
         for p in &rest {

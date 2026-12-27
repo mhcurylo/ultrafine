@@ -195,7 +195,9 @@ class VerifiedStore:
     ``threads`` (constructors) is the store's thread budget: ``None`` uses rayon's global
     pool, ``1`` runs every scan on the calling thread and never starts a thread, ``n > 1`` starts
     one pool of ``n`` threads for this store. A process forked after a pool has started has none
-    of its threads: the stores of that pool work on the calling thread there. Do not
+    of its threads: the stores of that pool work on the calling thread there. A forked child can
+    only search a store it inherited: writes, checkpoints, compactions, checks, copies and
+    ``close`` raise ``ReadOnlyStoreError`` there, whatever ``threads`` is. Do not
     fork while another thread is in a call on the store: the child inherits the locks that call
     holds. ``threads`` on a search caps that query's share of the budget (``1``: inline). ``0`` raises
     ``UltrafineValueError``. The default is for one caller at a time: when several Python threads
@@ -218,7 +220,8 @@ class VerifiedStore:
             different, such as a failed WAL write or sync.
         CorruptIndexError: any read of a damaged payload from disk.
         StoreClosedError: any write after ``close()``.
-        ReadOnlyStoreError: any write on a store from ``open_readonly``.
+        ReadOnlyStoreError: any write on a store from ``open_readonly``, or on one inherited by a
+            forked child.
         OSError: any I/O failure.
     """
 

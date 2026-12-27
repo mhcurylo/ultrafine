@@ -168,7 +168,7 @@ pub(crate) fn to_py_err(err: UltrafineError) -> PyErr {
         | E::CollectionError(_) => value_err(msg),
         E::StoreLocked { .. } => raise(store_locked_error, msg),
         E::StoreClosed { .. } => raise(store_closed_error, msg),
-        E::ReadOnlyStore { .. } => raise(read_only_store_error, msg),
+        E::ReadOnlyStore { .. } | E::ForkedStore => raise(read_only_store_error, msg),
         E::CorruptIndex(_) | E::CorruptWal(_) => raise(corrupt_index_error, msg),
         E::UnsupportedFormat { .. } => raise(unsupported_format_error, msg),
         E::StorePoisoned { .. } => raise(store_poisoned_error, msg),

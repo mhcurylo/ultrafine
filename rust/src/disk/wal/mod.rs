@@ -8,9 +8,9 @@ mod sync;
 mod writer;
 
 pub(crate) use frame::check_frame_lens;
+pub use frame::{WAL_HEADER_LEN, WalOp, WalVector};
 #[cfg(feature = "__internals")]
-pub use frame::{WAL_HEADER_LEN, WAL_MAGIC, WAL_VERSION};
-pub use frame::{WalOp, WalVector};
+pub use frame::{WAL_MAGIC, WAL_VERSION};
 pub use lock::DirLock;
 #[cfg(feature = "__internals")]
 pub use replay::{WalDamage, WalReplayResult, replay_wal, replay_wal_with};

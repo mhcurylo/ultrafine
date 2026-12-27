@@ -30,6 +30,30 @@ fn is_same_dir(persist_dir: Option<&Path>, dst: &Path) -> bool {
     )
 }
 
+/// Refuse `dest` if it is the directory `store` or lies inside it, where the store's own cleanup
+/// removes what its manifest does not name. A `dest` that does not exist is judged by its nearest
+/// ancestor that does.
+fn check_outside(store: Option<&Path>, dest: &Path) -> Result<()> {
+    let dest_abs = std::path::absolute(dest)?;
+    let at = dest_abs.ancestors().find_map(|a| fs::canonicalize(a).ok());
+    let store = store.and_then(|s| fs::canonicalize(s).ok());
+    if store.zip(at).is_some_and(|(s, d)| d.starts_with(s)) {
+        return Err(UltrafineError::InvalidParameter(format!(
+            "destination '{}' must be outside the store directory",
+            dest.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Create `dest`, outside `store` ([`check_outside`]).
+fn create_outside(store: Option<&Path>, dest: &Path) -> Result<()> {
+    check_outside(store, dest)?;
+    create_dir_synced(dest)?;
+    // `..` after a missing component leads elsewhere once that component exists.
+    check_outside(store, dest)
+}
+
 /// The lock of `m`, or `None` while another thread holds it.
 fn try_lock(m: &Mutex<()>) -> Option<MutexGuard<'_, ()>> {
     match m.try_lock() {
@@ -58,14 +82,15 @@ impl VerifiedStore {
     /// An in-memory store has nothing to write and returns `Ok(())`.
     ///
     /// # Errors
-    /// `ReadOnlyStore`, `StoreClosed`, `StorePoisoned`; `Io` when a file cannot be written. The
-    /// handle then stays usable and the call can be repeated, unless the failure came while
-    /// switching `manifest.json`, or before the first checkpoint of a [`StoreOptions::create`]
-    /// store: those poison it, because disk and memory may differ. [`Self::stats`] keeps the
-    /// error until a later attempt succeeds. `InvalidParameter`, naming the record, for a payload
+    /// `ReadOnlyStore`, `StoreClosed`, `StorePoisoned`; `ForkedStore` in a forked child;
+    /// `CorruptIndex` when a stored vector or payload to be copied fails its CRC32; `Io` when a
+    /// file cannot be written. After these two the handle stays usable and the call can be
+    /// repeated, unless the failure came while switching `manifest.json`, or before the first
+    /// checkpoint of a [`StoreOptions::create`] store: those poison it, because disk and memory
+    /// may differ. [`Self::stats`] keeps the error until a later attempt succeeds. `InvalidParameter`, naming the record, for a payload
     /// of 4 GiB or more in a [`Durability::Manual`] store: replace or delete it and call again.
     pub fn checkpoint(&self) -> Result<()> {
-        let writer = self.lock_writer();
+        let writer = self.lock_writer()?;
         self.checkpoint_holding_writer(&writer)?;
         let due = self.read_inner().disk_fold_due();
         drop(writer);
@@ -103,9 +128,9 @@ impl VerifiedStore {
     /// returns `Ok(())`.
     ///
     /// # Errors
-    /// `StorePoisoned`; `Io` when the sync fails, which poisons the handle.
+    /// `StorePoisoned`; `ForkedStore`; `Io` when the sync fails, which poisons the handle.
     pub fn flush(&self) -> Result<()> {
-        let _writer = self.lock_writer();
+        let _writer = self.lock_writer()?;
         let guard = self.read_inner();
         if guard.closed {
             return Ok(());
@@ -139,7 +164,7 @@ impl VerifiedStore {
             return Ok(());
         };
         let (snap, dir) = {
-            let writer = self.lock_writer();
+            let writer = self.lock_writer()?;
             let (due, pending) = {
                 let g = self.read_inner();
                 if self.cancel_fold.load(Ordering::Acquire) {
@@ -165,7 +190,7 @@ impl VerifiedStore {
         };
         let written = snap.fold_write(&dir, &self.cancel_fold);
         drop(snap);
-        let _writer = self.lock_writer();
+        let _writer = self.lock_writer()?;
         if self.cancel_fold.load(Ordering::Acquire) {
             // The chunks hold everything the new Main does, so its loss is no failure.
             drop(written);
@@ -207,7 +232,7 @@ impl VerifiedStore {
             return;
         };
         let snap = {
-            let _writer = self.lock_writer();
+            let _writer = self.lock_writer_in_memory();
             let mut guard = self.write_inner();
             if guard.closed {
                 return;
@@ -232,7 +257,7 @@ impl VerifiedStore {
         let next_expiry = expiry.then(|| snap.expiry.build_next_main());
         let next_sparse = sparse.then(|| snap.sparse.build_next_main());
         drop(snap);
-        let _writer = self.lock_writer();
+        let _writer = self.lock_writer_in_memory();
         let mut guard = self.write_inner();
         if let Some(next) = next_ids {
             guard.ids.install_main(next);
@@ -292,11 +317,12 @@ impl VerifiedStore {
     /// in the directory.
     ///
     /// # Errors
-    /// `Io` when the final sync fails.
+    /// `Io` when the final sync fails; `ForkedStore` in a forked child, whose handle stays open.
     pub fn close(&self) -> Result<()> {
+        self.ensure_owner()?;
         self.cancel_fold.store(true, Ordering::Release);
         let _io = self.fold_io.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut guard = self.write_lock();
+        let mut guard = self.write_lock_in_memory();
         if guard.closed {
             return Ok(());
         }
@@ -318,19 +344,20 @@ impl VerifiedStore {
     /// other files there are kept.
     ///
     /// # Errors
-    /// `StorePoisoned`; `StoreLocked` when another writer holds `dir`; `CorruptIndex` /
-    /// `UnsupportedFormat` for a `manifest.json` in `dir` that this build does not read; `Io`. With
-    /// `dir` equal to `persist_dir`, those of [`Self::checkpoint`].
+    /// `StorePoisoned`; `ForkedStore`; `InvalidParameter` when `dir` is inside `persist_dir`;
+    /// `StoreLocked` when another writer holds `dir`; `CorruptIndex` when a stored vector or
+    /// payload fails its CRC32; `CorruptIndex` / `UnsupportedFormat` for a `manifest.json` in `dir`
+    /// that this build does not read; `Io`. With `dir` equal to `persist_dir`, those of [`Self::checkpoint`].
     pub fn save(&self, dir: impl AsRef<Path>) -> Result<()> {
         let dir_path = dir.as_ref();
-        let writer = self.lock_writer();
+        let writer = self.lock_writer()?;
         let snap = self.read_inner();
         snap.wal_sync.check()?;
         if is_same_dir(snap.persist_dir.as_deref(), dir_path) {
             drop(snap);
             self.checkpoint_holding_writer(&writer)
         } else {
-            create_dir_synced(dir_path)?;
+            create_outside(snap.persist_dir.as_deref(), dir_path)?;
             let _temp_lock = DirLock::acquire(dir_path)?;
             snap.write_copy(dir_path)
         }
@@ -343,19 +370,16 @@ impl VerifiedStore {
     /// holds; other files there are kept. [`Self::backup`] refuses a directory that is not empty.
     ///
     /// # Errors
-    /// `StorePoisoned`; `InvalidParameter` when `dst_dir` is the active `persist_dir`;
-    /// `StoreLocked` when another writer holds `dst_dir`; `CorruptIndex` / `UnsupportedFormat` for
-    /// a `manifest.json` in `dst_dir` that this build does not read; `Io`.
+    /// `StorePoisoned`; `ForkedStore`; `InvalidParameter` when `dst_dir` is the active
+    /// `persist_dir` or inside it; `StoreLocked` when another writer holds `dst_dir`;
+    /// `CorruptIndex` when a stored vector or payload fails its CRC32, with a store already in
+    /// `dst_dir` left as it was; `CorruptIndex` / `UnsupportedFormat` for a `manifest.json` in
+    /// `dst_dir` that this build does not read; `Io`.
     pub fn snapshot(&self, dst_dir: impl AsRef<Path>) -> Result<()> {
         let dst_path = dst_dir.as_ref();
+        self.ensure_owner()?;
         let guard = self.read_healthy()?;
-        create_dir_synced(dst_path)?;
-        if is_same_dir(guard.persist_dir.as_deref(), dst_path) {
-            return Err(UltrafineError::InvalidParameter(
-                "snapshot destination must differ from active persist_dir; use checkpoint() instead"
-                    .to_string(),
-            ));
-        }
+        create_outside(guard.persist_dir.as_deref(), dst_path)?;
         let _snap_lock = DirLock::acquire(dst_path)?;
         guard.write_copy(dst_path)
     }
@@ -376,13 +400,13 @@ impl VerifiedStore {
     /// # Errors
     /// `InvalidParameter` for an in-memory / non-WAL-persisted store (use `snapshot`), a
     /// non-empty `dest`, or `dest` inside / equal to the store directory; `StoreLocked` when
-    /// another handle holds `dest`; `Io`.
+    /// another handle holds `dest`; `ForkedStore`; `Io`.
     pub fn backup(&self, dest: impl AsRef<Path>) -> Result<u64> {
         self.backup_to(dest.as_ref())
     }
 
     fn backup_to(&self, dest: &Path) -> Result<u64> {
-        let _writer = self.lock_writer();
+        let _writer = self.lock_writer()?;
         let guard = self.read_inner();
         guard.wal_sync.check()?;
         guard.ensure_open()?;
@@ -398,17 +422,8 @@ impl VerifiedStore {
             }
         };
         // Before the lock, so that a refused directory gets no `.lock`.
-        if dest.exists() {
-            check_empty(dest)?;
-        } else {
-            create_dir_synced(dest)?;
-        }
-        let (src_abs, dest_abs) = (fs::canonicalize(&src)?, fs::canonicalize(dest)?);
-        if dest_abs.starts_with(&src_abs) {
-            return Err(UltrafineError::InvalidParameter(
-                "backup destination must be outside the store directory".to_string(),
-            ));
-        }
+        create_outside(Some(&src), dest)?;
+        check_empty(dest)?;
         let _dest_lock = DirLock::acquire(dest)?;
         check_empty(dest)?;
 
@@ -477,10 +492,10 @@ impl VerifiedStore {
     /// field's key; otherwise slot order is kept.
     ///
     /// # Errors
-    /// As [`Self::checkpoint`]; `CorruptIndex` when a stored payload cannot be read, which leaves
-    /// the handle usable.
+    /// As [`Self::checkpoint`]; `CorruptIndex` when a stored vector or payload fails its CRC32,
+    /// which leaves the handle usable and the files as they are.
     pub fn compact(&self) -> Result<()> {
-        let writer = self.lock_writer();
+        let writer = self.lock_writer()?;
         self.compact_holding_writer(&writer)
     }
 
@@ -502,12 +517,12 @@ impl VerifiedStore {
     ///
     /// # Errors
     /// `InvalidParameter` when `field` has no payload index ([`Self::create_payload_index`]);
-    /// `ReadOnlyStore`, `StoreClosed`, `StorePoisoned`; `Io` when the manifest cannot be written,
-    /// or the errors of [`Self::compact`], after which the key stays set.
+    /// `ReadOnlyStore`, `StoreClosed`, `StorePoisoned`, `ForkedStore`; `Io` when the manifest
+    /// cannot be written, or the errors of [`Self::compact`], after which the key stays set.
     ///
     /// [`ListCursor`]: crate::ListCursor
     pub fn cluster_by(&self, field: Option<&str>) -> Result<()> {
-        let writer = self.lock_writer();
+        let writer = self.lock_writer()?;
         {
             let mut guard = self.write_inner();
             guard.ensure_writable()?;

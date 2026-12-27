@@ -55,6 +55,7 @@ mod component_with_ties;
 mod fuzz_engine;
 mod proptest_invariants;
 mod simd_parity;
+mod storage_review;
 
 /// Cargo does not discover the files in `tests/` (`autotests = false`): an undeclared one would
 /// never run.

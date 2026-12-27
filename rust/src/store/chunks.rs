@@ -19,7 +19,7 @@
 //! superset of the deletions every earlier file records.
 
 use super::inner::{DELTA_CAP, DELTA_MIN, StoreInner};
-use super::persist::{in_segment, read_segment, write_segment};
+use super::persist::{in_segment, map_written, read_segment, write_segment};
 use super::vectors::{VectorPart, Vectors};
 use crate::disk::durable::rename;
 use crate::disk::manifest::delta_dir_name;
@@ -29,7 +29,7 @@ use crate::disk::manifest::{
 };
 use crate::disk::segment::Segment;
 use crate::disk::wal::WalWriter;
-use crate::engine::{UfvCheck, VerifiedIndex};
+use crate::engine::VerifiedIndex;
 use crate::error::{Result, UltrafineError};
 use crate::filter::index::FieldIndexType;
 use crate::payload::{FileSpan, PayloadFile};
@@ -356,10 +356,7 @@ impl StoreInner {
         let file = PayloadFile::open(&gen_dir.join("payloads.bin"))?;
         let slots = self.slot_to_id.len();
         let main_part = match self.vectors.as_ref() {
-            Some(v) if self.use_mmap => Some(v.part_of(
-                VerifiedIndex::load_checked(&gen_dir, true, UfvCheck::Unchecked)?,
-                slots,
-            )?),
+            Some(v) if self.use_mmap => Some(v.part_of(map_written(&gen_dir)?, slots)?),
             _ => None,
         };
         Ok(FoldedMain {

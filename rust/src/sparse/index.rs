@@ -494,9 +494,8 @@ impl SparseIndex {
         Ok(())
     }
 
-    /// Load and validate `sparse.bin`; it must describe exactly `n_slots` rows.
-    pub fn read(path: &Path, n_slots: usize) -> Result<Self> {
-        let bytes = fs::read(path)?;
+    /// Decode and validate the bytes of `sparse.bin`; it must describe exactly `n_slots` rows.
+    pub fn decode(bytes: &[u8], n_slots: usize) -> Result<Self> {
         let bad = |m: &str| UltrafineError::CorruptIndex(format!("sparse.bin: {m}"));
         if bytes.len() < 24 || &bytes[..4] != MAGIC {
             return Err(bad("invalid magic or truncated header"));

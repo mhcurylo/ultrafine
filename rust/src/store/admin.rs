@@ -69,10 +69,10 @@ impl VerifiedStore {
     ///
     /// # Errors
     /// `InvalidParameter` for a map outside those limits; `ReadOnlyStore`, `StoreClosed`,
-    /// `StorePoisoned`; `Io` / `CorruptIndex` when the manifest cannot be read or rewritten (the
+    /// `StorePoisoned`, `ForkedStore`; `Io` / `CorruptIndex` when the manifest cannot be read or rewritten (the
     /// previous map is kept).
     pub fn set_metadata(&self, map: BTreeMap<String, String>) -> Result<()> {
-        let mut guard = self.write_lock();
+        let mut guard = self.write_lock()?;
         guard.ensure_writable()?;
         validate_metadata(&map)?;
         let old = std::mem::replace(&mut guard.metadata, map);
@@ -86,7 +86,7 @@ impl VerifiedStore {
     /// Replace the clock used for TTL reads and [`Self::purge_expired`] (default:
     /// [`SystemClock`](crate::SystemClock)). Inject a [`ManualClock`](crate::ManualClock) in tests.
     pub fn set_clock(&self, clock: Arc<dyn Clock>) {
-        self.write_lock().clock = clock;
+        self.write_lock_in_memory().clock = clock;
     }
 
     /// The store clock's current time (Unix ms).
@@ -124,11 +124,11 @@ impl VerifiedStore {
     /// [`VerifyReport::is_ok`] true.
     ///
     /// # Errors
-    /// `StoreClosed`; `StorePoisoned`; `InvalidParameter` for an in-memory store; `Io` when the
+    /// `StoreClosed`; `StorePoisoned`; `ForkedStore`; `InvalidParameter` for an in-memory store; `Io` when the
     /// directory cannot be reached; `UnsupportedFormat` for a store of a format version this build does not read.
     /// Damage is reported in the [`VerifyReport`], not as an error.
     pub fn verify(&self) -> Result<VerifyReport> {
-        let _writer = self.lock_writer();
+        let _writer = self.lock_writer()?;
         let guard = self.read_healthy()?;
         guard.ensure_open()?;
         let Some(dir) = guard.persist_dir.clone() else {
@@ -166,10 +166,10 @@ impl VerifiedStore {
     /// it, so a scrub that runs between checkpoints covers every chunk once.
     ///
     /// # Errors
-    /// `StoreClosed`; `StorePoisoned`; `InvalidParameter` for an in-memory store; `CorruptIndex`
+    /// `StoreClosed`; `StorePoisoned`; `ForkedStore`; `InvalidParameter` for an in-memory store; `CorruptIndex`
     /// when a `checksums.bin` is missing or damaged (see [`Self::verify`] for a full report).
     pub fn scrub(&self, cursor: Option<ScrubCursor>, max_bytes: u64) -> Result<ScrubProgress> {
-        let _writer = self.lock_writer();
+        let _writer = self.lock_writer()?;
         let guard = self.read_healthy()?;
         guard.ensure_open()?;
         let Some(dir) = guard.persist_dir.clone() else {
@@ -333,7 +333,7 @@ impl VerifiedStore {
     #[cfg(feature = "__internals")]
     #[must_use]
     pub fn freeze_side_deltas_for_test(&self) -> (bool, bool) {
-        let mut guard = self.write_lock();
+        let mut guard = self.write_lock_in_memory();
         let meta = Arc::make_mut(&mut guard.meta_index).freeze();
         let expiry = Arc::make_mut(&mut guard.expiry).freeze();
         (meta, expiry)

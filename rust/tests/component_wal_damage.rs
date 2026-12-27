@@ -4,7 +4,7 @@
 //! Proof needs syncs that are really issued, which test builds turn off by default. The switch is
 //! process-wide, so every test takes `serial()` first.
 
-use crate::common::threads;
+use crate::common::{threads, wal_frame_crc};
 use crate::ids;
 use ids::{IdName, rid};
 
@@ -284,7 +284,7 @@ fn a_frame_that_claims_a_sync_of_itself_is_corrupt() {
     let mut b = fs::read(&wal).unwrap();
     let f = frames(tmp.path())[0].clone();
     b.copy_within(f.start + 5..f.start + 13, f.start + 13);
-    let crc = crc32fast::hash(&b[f.start..f.end - 4]);
+    let crc = wal_frame_crc(&b, &b[f.start..f.end - 4]);
     b[f.end - 4..f.end].copy_from_slice(&crc.to_le_bytes());
     fs::write(&wal, b).unwrap();
     let m = corrupt_wal(open(tmp.path(), FsyncPolicy::EveryOp));

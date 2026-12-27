@@ -321,6 +321,13 @@ fn versions(dir: &Path) -> (u32, Vec<u32>) {
     (m.format_version, files.map(version).collect())
 }
 
+/// The version in the header of the active WAL.
+fn wal_version(dir: &Path) -> u32 {
+    let m = ultrafine_vec::disk::manifest::read_manifest(dir).unwrap();
+    let bytes = std::fs::read(dir.join(m.wal_file)).unwrap();
+    u32::from_le_bytes(bytes[4..8].try_into().unwrap())
+}
+
 /// Every hit of `s` equals that of an in-memory store of the same exact vectors.
 fn assert_searches_right(s: &VerifiedStore) {
     let page = s.list_page(None, usize::MAX, None, true).unwrap();
@@ -378,6 +385,7 @@ fn a_store_of_0_4_1_opens_and_a_checkpoint_makes_it_version_3() {
     drop(s);
     assert_eq!(check(&dir, &want), (2, vec![4, 4, 4]));
     assert_eq!(check(&copy, &want), (2, vec![4, 4, 4]));
+    assert_eq!((wal_version(&dir), wal_version(&copy)), (3, 3));
 
     // A delta chunk on top of files of version 4.
     let s = load(&dir);
@@ -385,6 +393,7 @@ fn a_store_of_0_4_1_opens_and_a_checkpoint_makes_it_version_3() {
     drop(s);
     let (version, files) = check(&dir, &want);
     assert_eq!((version, files[0], files.last()), (3, 4, Some(&5)));
+    assert_eq!(wal_version(&dir), 4);
 
     // A fold reads files of both versions and writes one of the current version.
     let s = load(&dir);

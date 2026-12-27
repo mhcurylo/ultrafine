@@ -174,7 +174,7 @@ impl VerifiedStore {
         let replayed_ops = replay.ops.len();
         let applied_wal_len = read_only.then(|| replay.valid_len());
         if !read_only {
-            repair_wal(&wal_path, manifest.gen_id, &replay)?;
+            repair_wal(&wal_path, &replay)?;
         }
 
         let max_norm_q20 = loaded.norms.iter().copied().max().unwrap_or(0);

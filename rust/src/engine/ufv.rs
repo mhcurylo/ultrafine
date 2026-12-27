@@ -11,7 +11,7 @@
 use super::exact::{ExactStore, open_exact_file};
 use super::rows::QuantRows;
 use super::{VerifiedIndex, ceilsqrt_u64, padded_dim_for};
-use crate::disk::checksum::{CrcWriter, FileChecksums, VerifyingReader};
+use crate::disk::checksum::{ChecksumTable, CrcWriter, VerifyingReader};
 use crate::error::{Result, UltrafineError};
 use crate::simd::TILE_DOCS;
 use crate::simd::quantize::MAX_STEP;
@@ -269,13 +269,14 @@ fn read_le_slice<T: LeInt, R: Read>(r: &mut R, slice: &mut [T]) -> std::io::Resu
     }
 }
 
-/// How a load checks the bytes of `index.ufv`.
+/// How a load checks the bytes of `index.ufv` and `exact_i16.bin`.
 #[derive(Clone, Copy)]
 pub(crate) enum UfvCheck<'a> {
-    /// Against the per-block CRC32s (of the given block size) that `checksums.bin` records for
-    /// the whole file.
-    Blocks(&'a FileChecksums, usize),
-    /// Not at all: this process just wrote the file, or the caller checks its blocks separately.
+    /// Against the per-block CRC32s of `checksums.bin`: `index.ufv`, and `exact_i16.bin` when it
+    /// is read into memory, whole and now; a mapped `exact_i16.bin` when its rows are copied.
+    Blocks(&'a ChecksumTable),
+    /// Not at all: this process just wrote the files, or the caller checks their blocks
+    /// separately.
     Unchecked,
 }
 
@@ -359,7 +360,8 @@ impl VerifiedIndex {
     /// (`exact_i16.bin`) to `dir` atomically via temp-file + `fs::rename`.
     ///
     /// # Errors
-    /// `Io` when a file cannot be written, synced or renamed.
+    /// `Io` when a file cannot be written, synced or renamed; `CorruptIndex` when a block of a
+    /// mapped `exact_i16.bin` fails its recorded CRC32.
     pub fn save(&self, dir: &Path) -> Result<()> {
         fs::create_dir_all(dir)?;
         write_ufv_file(
@@ -381,15 +383,13 @@ impl VerifiedIndex {
                     .open(&exact_tmp)?;
                 let mut ew = BufWriter::with_capacity(4 * 1024 * 1024, ef);
                 match &self.exact {
-                    ExactStore::Mmap { mmap, .. } => {
-                        ew.write_all(&mmap[..])?;
-                    }
+                    ExactStore::Mmap { mmap, .. } => mmap.write_checked(&mut ew)?,
                     ExactStore::MmapPlusDelta {
                         base_mmap,
                         delta_i16,
                         ..
                     } => {
-                        ew.write_all(&base_mmap[..])?;
+                        base_mmap.write_checked(&mut ew)?;
                         write_le_slice(&mut ew, delta_i16)?;
                     }
                     ExactStore::Memory(vec) => {
@@ -406,11 +406,10 @@ impl VerifiedIndex {
     }
 
     /// Load an index saved by [`Self::save`] from `dir`, the bytes of `index.ufv` checked as
-    /// `check` says. Of `exact_i16.bin` only the length is checked; `scrub()` checks its bytes.
-    /// The CRC32 at the end of `index.ufv` is not compared.
+    /// `check` says. The CRC32 at the end of `index.ufv` is not compared.
     ///
     /// # Errors
-    /// `CorruptIndex` when `index.ufv` fails `check`, has a version that this build does not read,
+    /// `CorruptIndex` when a file fails `check`, has a version that this build does not read,
     /// or holds values no index has, and when a file has the wrong length; `Io`.
     pub(crate) fn load_checked(dir: &Path, use_mmap: bool, check: UfvCheck<'_>) -> Result<Self> {
         let ufv_path = dir.join("index.ufv");
@@ -423,17 +422,12 @@ impl VerifiedIndex {
                 "index.ufv truncated header".to_string(),
             ));
         }
-        let blocks = match check {
-            UfvCheck::Blocks(e, block_bytes) => Some((e, block_bytes)),
-            UfvCheck::Unchecked => None,
+        let (blocks, exact_blocks) = match check {
+            UfvCheck::Blocks(t) => (Some(t.file("index.ufv")?), Some(t.file("exact_i16.bin")?)),
+            UfvCheck::Unchecked => (None, None),
         };
-        if let Some((e, _)) = blocks
-            && e.file_len != ufv_len
-        {
-            return Err(UltrafineError::CorruptIndex(format!(
-                "index.ufv is {ufv_len} bytes, checksums.bin recorded {}",
-                e.file_len
-            )));
+        if let Some((e, _)) = blocks {
+            e.check_len(ufv_len)?;
         }
 
         #[cfg(target_os = "linux")]
@@ -530,6 +524,7 @@ impl VerifiedIndex {
                 layout.n_docs,
                 layout.expected_exact_bytes,
                 use_mmap,
+                exact_blocks,
             )?;
 
             return Ok(Self {

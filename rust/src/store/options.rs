@@ -4,13 +4,15 @@ use super::VerifiedStore;
 #[cfg(doc)]
 use crate::disk::config::{DEFAULT_WAL_MAX_BYTES, DEFAULT_WAL_MAX_OPS};
 use crate::disk::config::{FsyncPolicy, StoreConfig};
-use crate::disk::manifest::create_dir_synced;
+use crate::disk::manifest::{
+    check_no_store_files, create_dir_synced, deletion_begun, remove_store_files,
+};
 use crate::disk::wal::DirLock;
 use crate::error::{Result, UltrafineError};
 use crate::threads::ThreadBudget;
 use crate::types::Metric;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, absolute};
 use std::str::FromStr;
 
 /// How a writable directory-backed store persists writes. In-memory and read-only stores
@@ -239,6 +241,12 @@ impl StoreOptions {
         create_dir_synced(dir)?;
         let lock = DirLock::acquire(dir)?;
         let exists = dir.join("manifest.json").try_exists()?;
+        if !exists {
+            if deletion_begun(dir)? {
+                remove_store_files(dir)?;
+            }
+            check_no_store_files(dir)?;
+        }
         Ok((lock, exists))
     }
 
@@ -277,10 +285,11 @@ impl StoreOptions {
     /// # Errors
     /// `Io` with [`std::io::ErrorKind::AlreadyExists`] if `dir` already holds a store
     /// (`manifest.json`); `StoreLocked` if another handle holds `dir`, whether or not a store is
-    /// there yet; `InvalidDim` and
+    /// there yet; `CorruptIndex` if `dir` holds the generations, chunks or logged writes of a store
+    /// but no `manifest.json`, which are left as they are; `InvalidDim` and
     /// `InvalidParameter` as for [`Self::in_memory`]; `Io` if `dir` cannot be created.
     pub fn create(self, dir: impl AsRef<Path>) -> Result<VerifiedStore> {
-        let dir = dir.as_ref();
+        let dir = &absolute(dir.as_ref())?;
         let (lock, exists) = self.lock_dir(dir)?;
         if exists {
             return Err(UltrafineError::Io(std::io::Error::new(
@@ -310,7 +319,7 @@ impl StoreOptions {
     /// `CorruptWal` if a checked file fails validation; `Io` on read failure.
     pub fn load(self, dir: impl AsRef<Path>) -> Result<VerifiedStore> {
         let store = VerifiedStore::open_dir(
-            dir.as_ref(),
+            &absolute(dir.as_ref())?,
             !self.no_mmap,
             self.durability,
             self.config,
@@ -325,9 +334,10 @@ impl StoreOptions {
     /// write its first generation at once.
     ///
     /// # Errors
-    /// Those of [`Self::load`] and [`Self::create`].
+    /// Those of [`Self::load`] and [`Self::create`]; `CorruptIndex` for a store that lost its
+    /// `manifest.json` too.
     pub fn open_or_create(self, dir: impl AsRef<Path>) -> Result<VerifiedStore> {
-        let dir = dir.as_ref();
+        let dir = &absolute(dir.as_ref())?;
         let (lock, exists) = self.lock_dir(dir)?;
         if exists {
             let store = VerifiedStore::open_locked(
@@ -385,7 +395,7 @@ impl StoreOptions {
 
     fn readonly(&self, dir: &Path, at_seq: Option<u64>) -> Result<VerifiedStore> {
         let store = VerifiedStore::open_dir(
-            dir,
+            &absolute(dir)?,
             !self.no_mmap,
             Durability::Manual,
             StoreConfig::default(),
