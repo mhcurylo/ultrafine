@@ -70,7 +70,7 @@ Not kept: sequence numbers and the write-ahead log, so `open_readonly_at` reache
 A directory with an `index.ufv` and an `exact_i16.bin`, written by `VerifiedIndex.save` (Rust `VerifiedIndex::save`), becomes a store with the `cosine` metric:
 
 - The id of a record is its row number in the index, and its payload is `{}`.
-- The `INT16` codes are copied without requantization, so a search returns the same rows in the same order. The score of the index is the `raw_score` of a hit, limited to `[-1, 1]`; `score` is `(1 + raw_score) / 2`.
+- The `INT16` codes are copied without requantization, so a search returns the same rows in the same order. The score of the index is the `raw_score` of a hit, limited to `[-1, 1]`; `score` is `max(0, raw_score)`.
 - The index did not keep the lengths of the vectors. Every record has norm 1, or 0 for a zero vector, so vectors read back from the store are unit vectors.
 
 An index of 0.3.0 or earlier holds vectors as they were given. If a row is not a unit vector, the index did not rank by cosine, and the tool refuses it: build a store from the original vectors.

@@ -45,5 +45,5 @@ You are welcome to comment - the API, the code, the process, the runtime - discu
 `ultrafine-vec`, `rig-ultrafine` and the Python package `ultrafine-vec` share one version.
 
 - Before 1.0, a minor release (`0.4` to `0.5`) may change the public API; a patch release does not. Before each release, `cargo semver-checks` compares both crates against their last crates.io release.
-- From 0.4.0, a public item is removed or changed incompatibly only after one minor release in which it is deprecated (`#[deprecated]` in Rust, `DeprecationWarning` in Python) and its replacement is named in the deprecation note and in the CHANGELOG `Upgrade` section.
+- From 0.4.0, a public item is removed or changed incompatibly only after one minor release in which it is deprecated (`#[deprecated]` in Rust, `DeprecationWarning` in Python) and its replacement is named in the deprecation note and in the CHANGELOG. One exception: `0.5.0` removed `VerifiedIndex` and the types that belong to it without a deprecation release; the CHANGELOG names the replacement.
 - The `__internals` feature, the internal modules it exposes and `#[doc(hidden)]` items are not public API.

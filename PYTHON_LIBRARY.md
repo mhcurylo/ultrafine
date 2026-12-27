@@ -58,7 +58,7 @@ with VerifiedStore.open_or_create(
 
 **Copies.** `save(path)` and `snapshot(path)` replace a store that is already in `path`, whatever it holds. `backup(path)` refuses a directory that is not empty.
 
-**Clustering.** `store.cluster_by("tenant")` sets a cluster key and compacts. Every later compaction (`compact()`, or the one `auto_compact_tombstone_ratio` triggers) orders records by that field's key, so `tenant == X` scans one contiguous run instead of scattered rows. On arXiv 1M x 768 with tenants of about 4,000 and 65,000 rows, one query at a time on all cores of Google Cloud `c4d`, `c4` and `c4a` machines, the p50 of a tenant filter is 1.2x to 2.3x lower than in insertion order. Records written after a compaction stay in write order until the next one. Search results, `state_hash` and filter counts do not change. The field needs a payload index (`ValueError` otherwise); `store.cluster_key` reads the key back and `cluster_by(None)` clears it. A filter on any other field gains nothing, and one that matched contiguous rows before (an insertion-time range) may scan more scattered rows after.
+**Clustering.** `store.cluster_by("tenant")` sets a cluster key and compacts. Every later compaction (`compact()`, or the one `auto_compact_tombstone_ratio` triggers) orders records by that field's key, so `tenant == X` scans one contiguous run instead of scattered rows. On arXiv 1M x 768 with tenants of about 4,000 and 65,000 rows, one query at a time on all cores of Google Cloud `c4d`, `c4`, `c2d` and `c4a` machines and on 4 threads of an Apple M5, the p50 of a tenant filter is 1.6x to 3.9x lower than in insertion order. Records written after a compaction stay in write order until the next one. Search results, `state_hash` and filter counts do not change. The field needs a payload index (`ValueError` otherwise); `store.cluster_key` reads the key back and `cluster_by(None)` clears it. A filter on any other field gains nothing, and one that matched contiguous rows before (an insertion-time range) may scan more scattered rows after.
 
 **From texts.** `store_from_texts(texts, embed, metadatas=None, ids=None, store=None, text_key="text", batch_size=1024)` calls `embed(chunk) -> (len, dim)` per chunk and upserts each text with payload `{**metadata, text_key: text}`; `store` defaults to a new in-memory cosine store.
 
@@ -169,7 +169,7 @@ The adapters take and return any string id. One that is not itself a record id i
    - Computes `tau` (`k`-th largest lower bound) and `sigma` (`(k+1)`-th largest upper bound).
    - Documents with `hi_i < tau` are pruned; boundary documents straddling the cutoff are rescored in exact `i16` arithmetic.
 5. **Formal verification chain (zero axioms):**
-   - Core interval arithmetic, metric reductions, sparse/RRF ordering, and WAL algebra are proved in Lean 4 with zero axioms (`AxiomCheck.lean`, `>= 199` clean symbols) and differential-tested against `ultrafine-guard`.
+   - Core interval arithmetic, metric reductions, sparse/RRF ordering, and WAL algebra are proved in Lean 4 with zero axioms (`AxiomCheck.lean`) and differential-tested against `ultrafine-guard`.
 
 ---
 

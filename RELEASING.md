@@ -40,7 +40,7 @@ PyPI shows the candidate as `X.Y.Zrc1`, GitHub as a pre-release. `pip` and `carg
   ```sh
   UF_VERSION=X.Y.Z-rc.1 bench/cloud/run_fleet.sh
   ```
-- [ ] Compare the speed with `A.B.C` on one VM, with `bench/cloud/run_release_ab.sh`. Two VMs of the same type can differ by more than the code does, so two fleet runs do not show a regression.
+- [ ] Compare the speed with `A.B.C` on one VM, with `bench/cloud/run_release_ab.sh`. Set `OLD=A.B.C` and `OLD_REF` to the commit of `vA.B.C`: the defaults name an older release. Two VMs of the same type can differ by more than the code does, so two fleet runs do not show a regression.
 - [ ] Run `bench/test_invariance.py` with the candidate's wheel, as in [`DETERMINISM.md`](DETERMINISM.md#reproduce).
 
 If the code has to change, fix it and go back to step 1 with `rc.2`. After the last candidate only versions, docs and the changelog change.
@@ -48,6 +48,7 @@ If the code has to change, fix it and go back to step 1 with `rc.2`. After the l
 ## 4. Release
 
 - [ ] Put the numbers in `README.md`, `DETERMINISM.md`, `bench/results.md` and `CHANGELOG.md`. Name the candidate they were measured on. List what got slower.
+- [ ] Minor release: update the supported versions in `SECURITY.md`.
 - [ ] Set the version to `X.Y.Z` in the files of step 1, and the date in the changelog.
 - [ ] Repeat step 2 with the tag `vX.Y.Z`. No benchmark: the numbers are those of the last candidate.
 
