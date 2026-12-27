@@ -548,7 +548,7 @@ fn zip_errors(
 ) {
     assert!(vals.len() == out.len() && r_l2.len() == out.len() && d_hat_l2.len() == out.len());
     #[cfg(target_arch = "x86_64")]
-    if tier.kind() == TierKind::Avx512Vnni
+    if matches!(tier.kind(), TierKind::Avx512 | TierKind::Avx512Vnni)
         && let (Ok(q_l2), Ok(q_res_l2)) = (u32::try_from(q.q_l2), u32::try_from(q.q_res_l2))
     {
         // SAFETY: the tier has AVX-512; the lengths are equal.

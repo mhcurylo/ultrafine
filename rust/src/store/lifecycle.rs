@@ -6,7 +6,9 @@ use super::maintenance::Task;
 use super::options::{Durability, StoreOptions};
 use super::version::WriterLock;
 use crate::disk::durable::sync_dir;
-use crate::disk::manifest::{Staging, create_dir_synced, gen_dir_name, read_manifest};
+use crate::disk::manifest::{
+    Staging, cleanup_orphaned_files, create_dir_synced, gen_dir_name, read_manifest,
+};
 use crate::disk::wal::DirLock;
 use crate::error::{Result, UltrafineError};
 use crate::threads::NoFanOut;
@@ -100,25 +102,55 @@ impl VerifiedStore {
     /// Checkpoint with `writer` held and `inner` not: write the next generation from a snapshot
     /// (searches continue; `writer` keeps every write out), commit it, then publish the switch.
     /// A failure from the commit on poisons the store; an earlier one as in `staging_failed`.
-    pub(super) fn checkpoint_holding_writer(&self, _writer: &WriterLock<'_>) -> Result<()> {
+    pub(super) fn checkpoint_holding_writer(&self, writer: &WriterLock<'_>) -> Result<()> {
         let snap = self.read_inner();
         snap.ensure_writable()?;
         let Some(dir) = snap.persist_dir.clone() else {
             return Ok(());
         };
-        let written = snap
-            .checkpoint_write(&dir)
-            .map_err(|e| self.staging_failed(&snap, Task::Checkpoint, e))?;
+        drop(snap);
+        self.checkpoint_to(writer, &dir, false)
+    }
+
+    /// Checkpoint an unlogged state change already published in memory (`create_payload_index`,
+    /// `drop_payload_index`), without holding `InnerWrite` across disk I/O. Any failure poisons
+    /// the store: memory is then ahead of disk.
+    pub(super) fn checkpoint_unlogged_holding_writer(
+        &self,
+        writer: &WriterLock<'_>,
+        dir: &Path,
+    ) -> Result<()> {
+        self.checkpoint_to(writer, dir, true)
+    }
+
+    fn checkpoint_to(
+        &self,
+        _writer: &WriterLock<'_>,
+        dir: &Path,
+        poison_on_stage: bool,
+    ) -> Result<()> {
+        let snap = self.read_inner();
+        let written = snap.checkpoint_write(dir).map_err(|e| {
+            if poison_on_stage {
+                snap.wal_sync.poison(e)
+            } else {
+                self.staging_failed(&snap, Task::Checkpoint, e)
+            }
+        })?;
         written
             .staging
             .commit()
             .map_err(|e| snap.wal_sync.poison(e))?;
         drop(snap);
-        let mut guard = self.write_inner();
-        guard
-            .checkpoint_install(&dir, written.files)
-            .map_err(|e| guard.wal_sync.poison(e))?;
-        self.checkpoint_succeeded(&guard);
+        let manifest = {
+            let mut guard = self.write_inner();
+            let manifest = guard
+                .checkpoint_install(written.files)
+                .map_err(|e| guard.wal_sync.poison(e))?;
+            self.checkpoint_succeeded(&guard);
+            manifest
+        };
+        let _ = cleanup_orphaned_files(dir, &manifest);
         Ok(())
     }
 
@@ -155,11 +187,8 @@ impl VerifiedStore {
     /// before `close` returns. A failure poisons the store only from the manifest swap on;
     /// after an earlier one the chunks stay as they are.
     pub(super) fn fold_disk(&self) -> Result<()> {
-        // `close()` waits for `fold_io`.
+        // `close()` waits for `fold_io`; disjoint from `fold_deltas`.
         let _no_fan_out = NoFanOut::new();
-        let Some(_fold) = try_lock(&self.fold) else {
-            return Ok(());
-        };
         let Some(_io) = try_lock(&self.fold_io) else {
             return Ok(());
         };
@@ -215,20 +244,25 @@ impl VerifiedStore {
             .commit()
             .map_err(|e| snap.wal_sync.poison(e))?;
         drop(snap);
-        let mut g = self.write_inner();
-        g.fold_install(&dir, staged.main)
-            .map_err(|e| g.wal_sync.poison(e))?;
-        self.maintenance_succeeded(Task::Fold);
+        let manifest = {
+            let mut g = self.write_inner();
+            let manifest = g
+                .fold_install(staged.main)
+                .map_err(|e| g.wal_sync.poison(e))?;
+            self.maintenance_succeeded(Task::Fold);
+            manifest
+        };
+        let _ = cleanup_orphaned_files(&dir, &manifest);
         Ok(())
     }
 
     /// Fold the id, payload-index, expiry and sparse Deltas into their next Mains (see
     /// `LazyIds`, `MetaLayers`, `ExpiryLayers`, `SparseLayers`): freeze them under the writer
     /// mutex, build from that version holding no lock (writes and searches continue), then
-    /// install under the writer mutex. Skipped while another fold runs; dropped if slots were
-    /// renumbered meanwhile.
+    /// install under the writer mutex. Skipped while another delta fold runs; dropped if slots
+    /// were renumbered meanwhile.
     pub(super) fn fold_deltas(&self) {
-        let Some(_fold) = try_lock(&self.fold) else {
+        let Some(_fold) = try_lock(&self.fold_deltas) else {
             return;
         };
         let snap = {
@@ -291,11 +325,17 @@ impl VerifiedStore {
             staging.commit().map_err(|e| snap.wal_sync.poison(e))?;
         }
         drop(snap);
-        let mut guard = self.write_inner();
-        guard
-            .compact_install(built)
-            .map_err(|e| guard.wal_sync.poison(e))?;
-        self.maintenance_succeeded(Task::Compaction);
+        let cleanup = {
+            let mut guard = self.write_inner();
+            let cleanup = guard
+                .compact_install(built)
+                .map_err(|e| guard.wal_sync.poison(e))?;
+            self.maintenance_succeeded(Task::Compaction);
+            cleanup
+        };
+        if let Some((dir, manifest)) = cleanup {
+            let _ = cleanup_orphaned_files(&dir, &manifest);
+        }
         Ok(())
     }
 
@@ -322,18 +362,23 @@ impl VerifiedStore {
         self.ensure_owner()?;
         self.cancel_fold.store(true, Ordering::Release);
         let _io = self.fold_io.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut guard = self.write_lock_in_memory();
-        if guard.closed {
+        let _writer = self.lock_writer_in_memory();
+        let snap = self.read_inner();
+        if snap.closed {
             return Ok(());
         }
-        let synced = match guard.wal_sync.check() {
-            Ok(()) => guard.sync_wal(),
+        let synced = match snap.wal_sync.check() {
+            Ok(()) => snap.sync_wal(),
             Err(_) => Ok(()),
         };
-        guard.wal_sync.reset(None, 0);
-        guard.wal = None;
+        drop(snap);
+        {
+            let mut guard = self.write_inner();
+            guard.wal_sync.reset(None, 0);
+            guard.wal = None;
+            guard.closed = true;
+        }
         *self.dir_lock.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        guard.closed = true;
         synced
     }
 
@@ -549,5 +594,53 @@ impl VerifiedStore {
     #[must_use]
     pub fn cluster_key(&self) -> Option<String> {
         self.read_inner().cluster_key.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::filter::index::FieldIndexType;
+    use crate::store::inner::DELTA_MIN;
+    use crate::{UpsertRecord, payload};
+
+    /// Disk folds (`fold_io`) and in-memory delta folds (`fold_deltas`) use separate gates:
+    /// holding one does not block or skip the other.
+    #[test]
+    fn disk_fold_and_delta_fold_do_not_block_each_other() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let s = VerifiedStore::options()
+            .dim(2)
+            .create(tmp.path().join("s"))
+            .unwrap();
+        s.create_payload_index("k", FieldIndexType::Integer)
+            .unwrap();
+        let batch = |from: usize, n: usize| -> Vec<UpsertRecord<f32>> {
+            (from..from + n)
+                .map(|i| {
+                    UpsertRecord::new(vec![1.0, i as f32])
+                        .with_id(i as u64)
+                        .with_payload(payload!({"k": i as u64}))
+                })
+                .collect()
+        };
+        s.upsert(batch(0, DELTA_MIN + 100)).unwrap();
+        s.checkpoint().unwrap();
+        assert!(s.read_inner().disk.main_slots >= DELTA_MIN);
+
+        // Hold `fold_io` (as if a disk fold were writing Main): `fold_deltas` still folds.
+        let io_guard = s.fold_io.lock().unwrap();
+        s.upsert(batch(DELTA_MIN + 100, DELTA_MIN + 200)).unwrap();
+        assert_eq!(s.read_inner().ids.delta_len(), 0);
+        drop(io_guard);
+
+        // Hold `fold_deltas` (as if a delta fold were running): `checkpoint()` still runs the
+        // due disk fold instead of silently skipping it.
+        let delta_guard = s.fold_deltas.lock().unwrap();
+        s.checkpoint().unwrap();
+        drop(delta_guard);
+        let inner = s.read_inner();
+        assert!(inner.disk.chunks.is_empty());
+        assert_eq!(inner.disk.main_slots, 2 * DELTA_MIN + 300);
     }
 }

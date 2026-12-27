@@ -22,7 +22,6 @@ use crate::quant::NORM_Q20_LIMIT;
 use crate::record_id::RecordId;
 use crate::record_payload::Payload;
 use crate::sparse::{SparseLayers, SparseVector};
-use crate::threads::INLINE;
 use crate::ttl::{Clock, ExpiryLayers, expiry_of};
 use crate::types::{Metric, S_REF};
 use crate::util::bitset::ChunkedBitset;
@@ -129,13 +128,13 @@ pub(super) enum CheckpointFiles {
 /// [`StoreInner::compact_build`] and swapped in by [`StoreInner::compact_install`]. Valid only
 /// while no write lands in between (the caller holds the store's writer mutex throughout).
 pub(super) struct Compacted {
-    live_slots: Vec<usize>,
-    n_slots: usize,
-    index: VerifiedIndex,
+    vectors: Vectors,
+    meta_index: MetaLayers,
     payloads: PayloadStore,
     slot_to_id: Vec<RecordId>,
     slot_to_doc_id: Vec<Option<String>>,
     norms: Vec<u64>,
+    max_norm_q20: u64,
     tombstones: ChunkedBitset,
     expiry: ExpiryLayers,
     sparse: SparseLayers,
@@ -234,16 +233,6 @@ pub(super) fn validate_exact_vector(codes: &[i16], norm_q20: u64) -> Result<()> 
 }
 
 impl StoreInner {
-    /// Install norms (one per slot) over the current vectors.
-    pub(super) fn set_norms(&mut self, q20: Vec<u64>) -> Result<()> {
-        if let Some(v) = self.vectors.as_mut() {
-            v.set_norms(&q20)?;
-        }
-        self.max_norm_q20 = q20.iter().copied().max().unwrap_or(0);
-        self.doc_norms_q20 = ChunkedVec::from_vec(q20);
-        Ok(())
-    }
-
     /// Exact stored vector of a live `slot` (unpadded codes + norm).
     pub(super) fn exact_vector(&self, slot: usize, scratch: &mut Vec<i16>) -> ExactVector {
         let v = self.vectors.as_ref().expect("live slot implies vectors");
@@ -499,7 +488,7 @@ impl StoreInner {
     ) -> Result<Vec<Option<PayloadSpan>>> {
         fs::create_dir_all(gen_dir)?;
         if let Some(v) = &self.vectors {
-            v.save(gen_dir, INLINE)?;
+            v.save(gen_dir)?;
         }
         proceed()?;
         let slots_to_write: Vec<Option<usize>> = (0..self.tombstones.len())
@@ -611,11 +600,11 @@ impl StoreInner {
         Ok(Checkpointed { files, staging })
     }
 
-    /// Switch to the committed checkpoint `files` in `dir`; requires that no write landed since
-    /// it was written.
-    pub(super) fn checkpoint_install(&mut self, dir: &Path, files: CheckpointFiles) -> Result<()> {
+    /// Switch to the committed checkpoint `files`; requires that no write landed since it was
+    /// written. Returns the committed manifest for orphan cleanup after the version is published.
+    pub(super) fn checkpoint_install(&mut self, files: CheckpointFiles) -> Result<Manifest> {
         match files {
-            CheckpointFiles::Delta(chunk) => self.install_chunk(dir, chunk),
+            CheckpointFiles::Delta(chunk) => self.install_chunk(chunk),
             CheckpointFiles::Full {
                 manifest,
                 vectors,
@@ -634,8 +623,7 @@ impl StoreInner {
                     manifest.last_seq,
                 );
                 self.install_wal(wal)?;
-                let _ = cleanup_orphaned_files(dir, &manifest);
-                Ok(())
+                Ok(manifest)
             }
         }
     }
@@ -647,12 +635,15 @@ impl StoreInner {
         let Some(dir) = self.persist_dir.clone() else {
             return Ok(());
         };
-        self.checkpoint_write(&dir)
+        let manifest = self
+            .checkpoint_write(&dir)
             .and_then(|c| {
                 c.staging.commit()?;
-                self.checkpoint_install(&dir, c.files)
+                self.checkpoint_install(c.files)
             })
-            .map_err(|e| self.wal_sync.poison(e))
+            .map_err(|e| self.wal_sync.poison(e))?;
+        let _ = cleanup_orphaned_files(&dir, &manifest);
+        Ok(())
     }
 
     /// Whether this version may hold writes that are neither logged nor checkpointed although
@@ -909,7 +900,7 @@ impl StoreInner {
             let next_gen = next_gen_id(self.gen_id)?;
             let staging = staging.insert(Staging::new(&dir));
             let gen_dir = staging.claim(&gen_dir_name(next_gen))?;
-            let index = vectors.gather_to_dir(&live_slots, &gen_dir, self.use_mmap, INLINE)?;
+            let index = vectors.gather_to_dir(&live_slots, &gen_dir, self.use_mmap)?;
             let opt_slots: Vec<Option<usize>> = live_slots.iter().copied().map(Some).collect();
             let payload_path = gen_dir.join("payloads.bin");
             let spans = self
@@ -939,21 +930,25 @@ impl StoreInner {
             staging.ready(&manifest)?;
             (index, payloads, Some((wal, manifest)))
         } else {
-            let index = vectors.gather_in_memory(&live_slots, INLINE)?;
+            let index = vectors.gather_in_memory(&live_slots)?;
             let mut vals = Vec::with_capacity(self.live_count);
             for &old_slot in &live_slots {
                 vals.push(Some(self.payloads.read_value(old_slot)?));
             }
             (index, PayloadStore::from_memory_values(vals), None)
         };
+        let mut meta_index = (*self.meta_index).clone();
+        meta_index.remap(&live_slots, n_slots);
+        let vectors = Vectors::new(index, &norms)?;
+        let max_norm_q20 = norms.iter().copied().max().unwrap_or(0);
         Ok(Some(Compacted {
-            live_slots,
-            n_slots,
-            index,
+            vectors,
+            meta_index,
             payloads,
             slot_to_id,
             slot_to_doc_id,
             norms,
+            max_norm_q20,
             tombstones,
             expiry,
             sparse,
@@ -962,18 +957,18 @@ impl StoreInner {
         }))
     }
 
-    /// Swap in `c`, whose files are committed, and delete the previous generation. Requires that
-    /// no write landed since [`Self::compact_build`] (same `last_seq`, slots, payload index
-    /// schema).
-    pub(super) fn compact_install(&mut self, c: Compacted) -> Result<()> {
+    /// Swap in `c`, whose files are committed. Requires that no write landed since
+    /// [`Self::compact_build`] (same `last_seq`, slots, payload index schema). Returns the store
+    /// directory and committed manifest for orphan cleanup after the version is published.
+    pub(super) fn compact_install(&mut self, c: Compacted) -> Result<Option<(PathBuf, Manifest)>> {
         let Compacted {
-            live_slots,
-            n_slots,
-            index,
+            vectors,
+            meta_index,
             payloads,
             slot_to_id,
             slot_to_doc_id,
             norms,
+            max_norm_q20,
             tombstones,
             expiry,
             sparse,
@@ -982,17 +977,19 @@ impl StoreInner {
         } = c;
         self.layout_epoch = fresh_layout_epoch();
         // Drops the old index, which maps files of the previous generation.
-        self.vectors = Some(Vectors::new(index, &norms)?);
+        self.vectors = Some(vectors);
         self.payloads = payloads;
-        Arc::make_mut(&mut self.meta_index).remap(&live_slots, n_slots);
+        self.meta_index = Arc::new(meta_index);
         self.slot_to_id = ChunkedVec::from_vec(slot_to_id);
         self.slot_to_doc_id = ChunkedVec::from_vec(slot_to_doc_id);
         // Slots are renumbered: rebuild on the next id use.
         self.ids = LazyIds::new(self.ids.doc_ids_unique());
-        self.set_norms(norms)?;
+        self.max_norm_q20 = max_norm_q20;
+        self.doc_norms_q20 = ChunkedVec::from_vec(norms);
         self.tombstones = tombstones;
         self.expiry = Arc::new(expiry);
         self.sparse = Arc::new(sparse);
+        let mut cleanup = None;
         if let Some((wal, manifest)) = disk {
             self.gen_id = manifest.gen_id;
             self.disk = DiskLayout::full(
@@ -1003,10 +1000,10 @@ impl StoreInner {
             );
             self.install_wal(wal)?;
             if let Some(dir) = &self.persist_dir {
-                let _ = cleanup_orphaned_files(dir, &manifest);
+                cleanup = Some((dir.clone(), manifest));
             }
         }
-        Ok(())
+        Ok(cleanup)
     }
 }
 

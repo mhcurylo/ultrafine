@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use rig_core::vector_store::VectorStoreError;
 use tokio::sync::oneshot;
 use ultrafine_vec::UltrafineError;
-use ultrafine_vec::{SearchOptions, StoreSearchHit, Threads, VerifiedStore};
+use ultrafine_vec::{INLINE, SearchOptions, StoreSearchHit, Threads, VerifiedStore};
 
 /// One query's outcome; `Arc` so a whole-batch failure can reach every caller.
 pub(crate) type Hits = Result<Vec<StoreSearchHit>, Arc<UltrafineError>>;
@@ -60,6 +60,9 @@ pub struct BatchStats {
 pub(crate) struct Coalescer {
     queue: Mutex<Queue>,
     max_batch: usize,
+    /// When set (filtered coalescers), each wave runs `INLINE` if this coalescer is active when
+    /// the wave starts, and on the store's thread budget otherwise.
+    yield_to: Option<Arc<Coalescer>>,
     scans: AtomicU64,
     queries: AtomicU64,
 }
@@ -69,8 +72,16 @@ impl Coalescer {
         Self {
             queue: Mutex::default(),
             max_batch: max_batch.max(1),
+            yield_to: None,
             scans: AtomicU64::new(0),
             queries: AtomicU64::new(0),
+        }
+    }
+
+    pub(crate) fn yielding_to(max_batch: usize, other: Arc<Coalescer>) -> Self {
+        Self {
+            yield_to: Some(other),
+            ..Self::new(max_batch)
         }
     }
 
@@ -150,7 +161,8 @@ impl Coalescer {
                 continue;
             };
             // A panicking search drops its senders (callers see an error); the loop goes on.
-            let answers = catch_unwind(AssertUnwindSafe(|| run_group(&strong, group)));
+            let inline = self.yield_to.as_deref().is_some_and(Self::is_active);
+            let answers = catch_unwind(AssertUnwindSafe(|| run_group(&strong, group, inline)));
             drop(strong);
             for (tx, r) in answers.into_iter().flatten() {
                 let _ = tx.send(r);
@@ -213,8 +225,15 @@ impl Drop for Lead {
 }
 
 /// One wave's answers, in queue order, not yet sent.
-fn run_group(store: &VerifiedStore, group: Vec<Pending>) -> Vec<(oneshot::Sender<Hits>, Hits)> {
-    let opts = group[0].opts.clone();
+fn run_group(
+    store: &VerifiedStore,
+    group: Vec<Pending>,
+    inline: bool,
+) -> Vec<(oneshot::Sender<Hits>, Hits)> {
+    let mut opts = group[0].opts.clone();
+    if inline {
+        opts.threads = INLINE;
+    }
     let (queries, txs): (Vec<Vec<f64>>, Vec<_>) =
         group.into_iter().map(|p| (p.query, p.tx)).unzip();
     let alone = |q: &[f64]| -> Hits { store.search(q, &opts).map(|r| r.hits).map_err(Arc::new) };
@@ -567,6 +586,59 @@ mod tests {
             let got = rx.blocking_recv().unwrap().unwrap();
             assert_eq!(got, s.search(&q, &o).unwrap().hits, "{o:?}");
             assert!(got.iter().all(|h| h.payload.is_some() == o.with_payload));
+        }
+    }
+
+    /// A filtered coalescer decides `INLINE` vs full budget when a wave starts, so toggling the
+    /// unfiltered batcher mid-burst does not split the burst into two scans.
+    #[test]
+    fn a_yielding_wave_keeps_bursts_together_and_decides_inline_at_wave_start() {
+        let s = store();
+        let batcher = Arc::new(Coalescer::new(8));
+        let filtered = Coalescer::yielding_to(64, Arc::clone(&batcher));
+        let qs: Vec<Vec<f64>> = (0..4).map(|i| vec![1.0, f64::from(i), 0.5, 0.0]).collect();
+        let mut rxs = Vec::new();
+        {
+            let mut q = filtered.lock();
+            q.active = true;
+            for (i, query) in qs.iter().enumerate() {
+                batcher.lock().active = i % 2 == 1;
+                let (tx, rx) = oneshot::channel();
+                q.pending.push_back(Pending {
+                    query: query.clone(),
+                    opts: opts(4),
+                    tx,
+                });
+                rxs.push(rx);
+            }
+        }
+        // Wave 1 starts while `batcher` is active (`inline = true`): all 4 stay in one scan.
+        batcher.lock().active = true;
+        filtered.drain(&Arc::downgrade(&s));
+        assert_eq!(
+            filtered.stats(),
+            BatchStats {
+                scans: 1,
+                queries: 4
+            }
+        );
+        for (q, rx) in qs.iter().zip(rxs) {
+            assert_eq!(ids(rx).unwrap(), alone(&s, q, 4));
+        }
+
+        // Wave 2 starts while `batcher` is idle (`inline = false`).
+        batcher.lock().active = false;
+        let rxs = queued(&filtered, vec![(qs[0].clone(), 4), (qs[1].clone(), 4)]);
+        filtered.drain(&Arc::downgrade(&s));
+        assert_eq!(
+            filtered.stats(),
+            BatchStats {
+                scans: 2,
+                queries: 6
+            }
+        );
+        for (q, rx) in qs.iter().take(2).zip(rxs) {
+            assert_eq!(ids(rx).unwrap(), alone(&s, q, 4));
         }
     }
 }

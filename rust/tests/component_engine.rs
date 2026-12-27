@@ -578,17 +578,16 @@ fn batches_are_identical_under_every_split_limit() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use ultrafine_vec::engine::{
         BATCH_SPLIT_MIN_DOCS_OVERRIDE, BATCH_SPLIT_MIN_WORK_OVERRIDE, CLUSTERED_RULE_OVERRIDE,
-        FINISH_PAR_MIN_DOCS_OVERRIDE, SCAN_PAR_MIN_DOCS_OVERRIDE,
+        SCAN_PAR_MIN_DOCS_OVERRIDE,
     };
 
     let (dim, n) = (48, 12_000);
     let idx = VerifiedIndex::from_f32_in_memory(dim, &gen_unit_f32(n, dim, 77)).unwrap();
     let queries = gen_unit_f32(33, dim, 78);
-    let limits: [(&AtomicUsize, [usize; 2]); 5] = [
+    let limits: [(&AtomicUsize, [usize; 2]); 4] = [
         (&SCAN_PAR_MIN_DOCS_OVERRIDE, [0, usize::MAX]),
         (&BATCH_SPLIT_MIN_DOCS_OVERRIDE, [0, usize::MAX]),
         (&BATCH_SPLIT_MIN_WORK_OVERRIDE, [0, usize::MAX]),
-        (&FINISH_PAR_MIN_DOCS_OVERRIDE, [0, usize::MAX]),
         (&CLUSTERED_RULE_OVERRIDE, [0, 1]),
     ];
     for ids in [

@@ -82,7 +82,7 @@ impl VerifiedStore {
         Ok(Self {
             inner: Mutex::new(Arc::new(inner)),
             writer: Mutex::new(()),
-            fold: Mutex::new(()),
+            fold_deltas: Mutex::new(()),
             fold_io: Mutex::new(()),
             cancel_fold: AtomicBool::new(false),
             dir_lock: Mutex::new(dir_lock),
@@ -245,7 +245,7 @@ impl VerifiedStore {
         Ok(Self {
             inner: Mutex::new(Arc::new(inner)),
             writer: Mutex::new(()),
-            fold: Mutex::new(()),
+            fold_deltas: Mutex::new(()),
             fold_io: Mutex::new(()),
             cancel_fold: AtomicBool::new(false),
             dir_lock: Mutex::new(dir_lock),

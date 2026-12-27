@@ -1,11 +1,11 @@
 //! Segmented and single-index search drivers over a map spec and tie order.
 
 use super::certify::{SearchCertificate, StreamingPartition, TieOrder};
+use super::finish::FINISH_PAR_MIN_DOCS;
 use super::metric::{MapBounds, MapSpec};
 use super::query::PreparedQuery;
 use super::scan::{
-    SCAN_PAR_MIN_DOCS, ScanMask, Seg, batch_split_min_docs, batch_split_min_work, clustered_rule,
-    finish_par_min_docs,
+    ScanMask, Seg, batch_split_min_docs, batch_split_min_work, clustered_rule, scan_par_min_docs,
 };
 use super::{SearchResult, VerifiedIndex};
 use crate::simd::SimdTier;
@@ -123,7 +123,7 @@ pub(crate) fn search_segments_batch<S: MapSpec, T: TieOrder>(
     // strips only when `m < BATCH_SPLIT_MIN_DOCS` or the strips use more than half the `n`
     // workers, otherwise falling through to `scan_chunk_size_batch` (`m`-split).
     let scan_len: usize = parts.iter().map(|p| p.mask.scan_len(p.index.n_docs)).sum();
-    if scan_len < SCAN_PAR_MIN_DOCS
+    if scan_len < scan_par_min_docs()
         && m * queries.len() >= batch_split_min_work()
         && let Some(n) = fan_out(threads)
     {
@@ -199,7 +199,7 @@ pub(crate) fn search_segments_batch<S: MapSpec, T: TieOrder>(
     };
     // Finishing a query over a handful of candidates takes microseconds: below
     // `FINISH_PAR_MIN_DOCS` a rayon fan-out costs more than it saves (0.6-0.7x at m = 107, 5T).
-    let workers = (m >= finish_par_min_docs())
+    let workers = (m >= FINISH_PAR_MIN_DOCS)
         .then(|| fan_out(threads))
         .flatten();
     if let Some(n) = workers {
@@ -314,6 +314,19 @@ mod tests {
 
     impl ScoreMap for Recorded<'_> {
         const IDENTITY: bool = false;
+        fn push_tiles(
+            &self,
+            _acc: &mut StreamingTopK,
+            _pos0: usize,
+            _doc0: usize,
+            _dead: Option<&[bool]>,
+            _vals: &[i64],
+            _top: impl Fn(usize) -> i64,
+            _e_max: i64,
+            _errs_of: impl Fn(usize, &mut [u64]),
+        ) {
+            unreachable!("Recorded has TILE_REJECT = false")
+        }
         fn stage(&self, _doc: usize, v: i64, e: u64) -> (i64, u64) {
             (v, e)
         }

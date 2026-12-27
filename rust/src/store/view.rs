@@ -377,11 +377,13 @@ impl Versioned for StoreView {
         }
         drop(version);
         let _indexing = self.indexing.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut next = self.current();
+        let mut next = self.version()?;
+        if next.indexes_all(filters.clone()) {
+            return Ok(next);
+        }
+        let inner = Arc::make_mut(&mut next);
         for expr in filters {
-            if !next.meta_index.missing_indexes(expr).is_empty() {
-                Arc::make_mut(&mut next).build_missing_indexes(expr)?;
-            }
+            inner.build_missing_indexes(expr)?;
         }
         let old = std::mem::replace(
             &mut *self.version.lock().unwrap_or_else(PoisonError::into_inner),
@@ -482,5 +484,62 @@ mod tests {
         let both = filter.and(FilterExpr::lt("b", 3));
         assert_eq!(view.count(Some(&both)).unwrap(), 3);
         assert!(s.list_payload_indexes().is_empty());
+    }
+
+    /// A waiter blocked on `indexing` re-checks health (seeing a parent poison) and skips a
+    /// redundant `version` swap when the index was built before it acquired `indexing`.
+    #[test]
+    fn a_view_waiter_rechecks_poison_and_skips_redundant_replace() {
+        let s = VerifiedStore::options().dim(2).in_memory().unwrap();
+        let rec = |i: u64| {
+            UpsertRecord::new(vec![1.0f32, i as f32])
+                .with_id(i)
+                .with_payload(payload!({"a": i, "b": i}))
+        };
+        s.upsert((0..20).map(rec).collect()).unwrap();
+        let view = s.view().unwrap();
+
+        // 1. Index built while waiter is blocked on `indexing`: waiter reuses the published Arc.
+        let filter_a = FilterExpr::lt("a", 5);
+        let published = std::thread::scope(|scope| {
+            let building = view.indexing.lock().unwrap();
+            let waiter = scope.spawn(|| view.version_for(std::iter::once(&filter_a)));
+            for _ in 0..30 {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert!(!waiter.is_finished());
+            let mut next = view.current();
+            Arc::make_mut(&mut next)
+                .build_missing_indexes(&filter_a)
+                .unwrap();
+            *view.version.lock().unwrap() = Arc::clone(&next);
+            drop(building);
+            let got = waiter.join().unwrap().unwrap();
+            assert!(Arc::ptr_eq(&got, &next));
+            next
+        });
+        assert!(Arc::ptr_eq(&published, &view.current()));
+
+        // 2. Parent store poisons while waiter is blocked on `indexing`: waiter fails with
+        // `StorePoisoned` instead of building and returning a result.
+        let filter_b = FilterExpr::lt("b", 5);
+        std::thread::scope(|scope| {
+            let building = view.indexing.lock().unwrap();
+            let waiter = scope.spawn(|| view.count(Some(&filter_b)));
+            for _ in 0..30 {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert!(!waiter.is_finished());
+            let _ = s
+                .read_inner()
+                .wal_sync
+                .poison(crate::UltrafineError::Internal("poisoned".into()));
+            drop(building);
+            let err = waiter.join().unwrap().unwrap_err();
+            assert!(
+                matches!(err, crate::UltrafineError::StorePoisoned { .. }),
+                "{err:?}"
+            );
+        });
     }
 }

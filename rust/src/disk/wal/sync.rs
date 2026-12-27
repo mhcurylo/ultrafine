@@ -41,6 +41,8 @@ struct SyncState {
     durable: u64,
     file: Option<Arc<File>>,
     syncing: bool,
+    /// True while the leader is in the bounded cohort wait before issuing `sync_data`.
+    waiting_cohort: bool,
     reason: Option<String>,
     /// Threads inside `wait_durable` (leader included).
     inside: usize,
@@ -48,6 +50,25 @@ struct SyncState {
     cohort: usize,
     /// Duration of the last sync (bounds the cohort wait).
     last_sync: Duration,
+}
+
+/// Ensures every exit from `wait_durable` — normal or unwinding — decrements `inside` and,
+/// if this thread still holds leadership, releases `syncing`/`waiting_cohort` and wakes waiters.
+struct WaitGuard<'a> {
+    sync: &'a WalSync,
+    leading: bool,
+}
+
+impl Drop for WaitGuard<'_> {
+    fn drop(&mut self) {
+        let mut st = self.sync.state();
+        st.inside -= 1;
+        if self.leading {
+            st.syncing = false;
+            st.waiting_cohort = false;
+            self.sync.synced.notify_all();
+        }
+    }
 }
 
 impl WalSync {
@@ -102,15 +123,41 @@ impl WalSync {
 
     /// Return once every frame up to `seq` is durable, syncing as the leader if none is.
     pub(crate) fn wait_durable(&self, seq: u64) -> Result<()> {
-        let mut st = self.state();
-        st.inside += 1;
-        self.synced.notify_all();
-        let res = self.wait_durable_inner(st, seq);
-        self.state().inside -= 1;
-        res
+        self.wait_durable_with(
+            seq,
+            Duration::from_micros(200),
+            crate::disk::durable::sync_data,
+        )
     }
 
-    fn wait_durable_inner<'a>(&'a self, mut st: MutexGuard<'a, SyncState>, seq: u64) -> Result<()> {
+    fn wait_durable_with(
+        &self,
+        seq: u64,
+        max_cohort_wait: Duration,
+        sync_fn: impl Fn(&File) -> std::io::Result<bool>,
+    ) -> Result<()> {
+        let mut guard = WaitGuard {
+            sync: self,
+            leading: false,
+        };
+        let mut st = self.state();
+        st.inside += 1;
+        // Wake the leader only when it is in the cohort wait and the cohort is full; notifying
+        // while a sync is already running would wake every parked follower to re-park.
+        if st.waiting_cohort && st.inside >= st.cohort {
+            self.synced.notify_all();
+        }
+        self.wait_durable_inner(st, seq, max_cohort_wait, &mut guard, sync_fn)
+    }
+
+    fn wait_durable_inner<'a>(
+        &'a self,
+        mut st: MutexGuard<'a, SyncState>,
+        seq: u64,
+        max_cohort_wait: Duration,
+        guard: &mut WaitGuard<'a>,
+        sync_fn: impl Fn(&File) -> std::io::Result<bool>,
+    ) -> Result<()> {
         loop {
             if let Some(reason) = &st.reason {
                 return Err(UltrafineError::StorePoisoned {
@@ -127,13 +174,15 @@ impl WalSync {
             // Leader. `durable < seq <= appended`, and a `GroupCommit` or deferred-sync append
             // always has a file.
             st.syncing = true;
+            guard.leading = true;
             // Writers covered by the last sync are on their way back with their next frames
             // (a few µs each): wait (bounded) until that cohort is inside again, so one sync
             // covers all of them instead of alternating half-cohorts. Single writer: no wait.
             if st.cohort > 1 {
-                let cap = (st.last_sync / 4).min(Duration::from_micros(200));
+                st.waiting_cohort = true;
+                let cap = (st.last_sync / 4).min(max_cohort_wait);
                 let deadline = Instant::now() + cap;
-                while st.inside < st.cohort && st.reason.is_none() {
+                while st.inside < st.cohort && st.reason.is_none() && st.durable < seq {
                     let now = Instant::now();
                     if now >= deadline {
                         break;
@@ -144,17 +193,27 @@ impl WalSync {
                         .unwrap_or_else(PoisonError::into_inner)
                         .0;
                 }
+                st.waiting_cohort = false;
+            }
+            // Re-check after the cohort wait: never sync a poisoned store or repeat a sync whose
+            // seq is already durable (`WaitGuard::drop` clears `syncing` and wakes followers).
+            if let Some(reason) = &st.reason {
+                return Err(UltrafineError::StorePoisoned {
+                    reason: reason.clone(),
+                });
+            }
+            if st.durable >= seq {
+                return Ok(());
             }
             let target = self.appended.load(Ordering::Acquire);
             let file = st.file.clone();
             drop(st);
             let started = Instant::now();
-            let res = file
-                .as_deref()
-                .map_or(Ok(false), crate::disk::durable::sync_data);
+            let res = file.as_deref().map_or(Ok(false), &sync_fn);
             let took = started.elapsed();
             st = self.state();
             st.syncing = false;
+            guard.leading = false;
             st.cohort = st.inside;
             st.last_sync = took;
             self.synced.notify_all();
@@ -243,5 +302,127 @@ mod sync_tests {
             s.check(),
             Err(UltrafineError::StorePoisoned { .. })
         ));
+    }
+
+    /// A leader that panics while syncing releases leadership and wakes followers, so no waiter
+    /// deadlocks and a follower takes over and finishes the barrier.
+    #[test]
+    fn leader_panic_releases_sync_slot_and_wakes_follower() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
+        let s = WalSync::default();
+        s.note_appended(2);
+        s.state().file = Some(tempfile::tempfile().unwrap().into());
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        std::thread::scope(|sc| {
+            let leader = sc.spawn(|| {
+                catch_unwind(AssertUnwindSafe(|| {
+                    let _ = s.wait_durable_with(2, Duration::ZERO, |_| {
+                        entered_tx.send(()).unwrap();
+                        while s.state().inside < 2 {
+                            std::thread::yield_now();
+                        }
+                        panic!("leader panicked during sync");
+                    });
+                }))
+            });
+            entered_rx.recv().unwrap();
+            let follower = sc.spawn(|| s.wait_durable(2));
+            assert!(leader.join().unwrap().is_err());
+            follower.join().unwrap().unwrap();
+        });
+        let st = s.state();
+        assert_eq!(st.inside, 0);
+        assert!(!st.syncing);
+        assert!(!st.waiting_cohort);
+        assert!(st.durable >= 2);
+    }
+
+    /// Breaking out of the cohort wait on poison or an already-durable seq skips `sync_data`,
+    /// leaves `synced_seq` untouched, and releases leadership; reaching the cohort size wakes the
+    /// leader without waiting for the timeout.
+    #[test]
+    fn cohort_wait_early_breaks_skip_sync_and_cohort_arrival_wakes() {
+        let calls = AtomicU64::new(0);
+        let count_sync = |_: &File| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Ok(true)
+        };
+
+        // 1. Poisoned during the cohort wait: never calls `sync_fn` or advances `durable`.
+        let poisoned = WalSync::default();
+        poisoned.note_appended(3);
+        {
+            let mut st = poisoned.state();
+            st.file = Some(tempfile::tempfile().unwrap().into());
+            st.cohort = 2;
+            st.last_sync = Duration::from_secs(20);
+        }
+        std::thread::scope(|sc| {
+            let h = sc.spawn(|| poisoned.wait_durable_with(3, Duration::from_secs(5), count_sync));
+            while !poisoned.state().waiting_cohort {
+                std::thread::yield_now();
+            }
+            let _ = poisoned.poison(UltrafineError::InvalidParameter("boom".into()));
+            assert!(matches!(
+                h.join().unwrap(),
+                Err(UltrafineError::StorePoisoned { .. })
+            ));
+        });
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        assert_eq!(poisoned.synced_seq(), 0);
+        {
+            let st = poisoned.state();
+            assert_eq!(st.durable, 0);
+            assert_eq!(st.inside, 0);
+            assert!(!st.syncing);
+            assert!(!st.waiting_cohort);
+        }
+
+        // 2. Marked durable during the cohort wait: returns `Ok(())` without calling `sync_fn`.
+        let already = WalSync::default();
+        already.note_appended(3);
+        {
+            let mut st = already.state();
+            st.file = Some(tempfile::tempfile().unwrap().into());
+            st.cohort = 2;
+            st.last_sync = Duration::from_secs(20);
+        }
+        std::thread::scope(|sc| {
+            let h = sc.spawn(|| already.wait_durable_with(3, Duration::from_secs(5), count_sync));
+            while !already.state().waiting_cohort {
+                std::thread::yield_now();
+            }
+            already.mark_durable(3);
+            h.join().unwrap().unwrap();
+        });
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        assert_eq!(already.synced_seq(), 0);
+        assert_eq!(already.state().inside, 0);
+        assert!(!already.state().syncing);
+
+        // 3. Second writer arriving completes the cohort and wakes the leader early.
+        let woken = WalSync::default();
+        woken.note_appended(3);
+        {
+            let mut st = woken.state();
+            st.file = Some(tempfile::tempfile().unwrap().into());
+            st.cohort = 2;
+            st.last_sync = Duration::from_secs(20);
+        }
+        let t0 = Instant::now();
+        std::thread::scope(|sc| {
+            let h = sc.spawn(|| woken.wait_durable_with(3, Duration::from_secs(5), count_sync));
+            while !woken.state().waiting_cohort {
+                std::thread::yield_now();
+            }
+            woken.wait_durable(3).unwrap();
+            h.join().unwrap().unwrap();
+        });
+        assert!(t0.elapsed() < Duration::from_secs(2));
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert_eq!(woken.synced_seq(), 3);
+        assert_eq!(woken.state().inside, 0);
+        assert_eq!(woken.state().cohort, 2);
     }
 }

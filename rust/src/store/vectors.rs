@@ -333,23 +333,6 @@ impl Vectors {
         copied
     }
 
-    /// Recompute every record from `norms` (one per slot), e.g. after a compaction.
-    pub(super) fn set_norms(&mut self, norms: &[u64]) -> Result<()> {
-        debug_assert_eq!(norms.len(), self.len);
-        for (p, &b) in self.parts.iter_mut().zip(&self.bases) {
-            let p = Arc::make_mut(p);
-            let n = p.len();
-            p.recs = norms[b..b + n]
-                .iter()
-                .enumerate()
-                .map(|(d, &q)| doc_rec(q, p.index.u_sq(d), p.index.dim()))
-                .collect::<Result<_>>()?;
-            BlockBound::refresh(&mut p.bounds, &p.recs, 0);
-            p.bound = BlockBound::over(&p.bounds);
-        }
-        Ok(())
-    }
-
     /// Per-part masks of a global `mask`.
     fn split_masks<'m>(&self, mask: ScanMask<'m>) -> Vec<ScanMask<'m>> {
         let ranges: Vec<Range<usize>> = self
@@ -479,12 +462,8 @@ impl Vectors {
 
     /// One in-memory index of the rows `live` (ascending slots), copied without
     /// re-quantizing.
-    pub(super) fn gather_in_memory(
-        &self,
-        live: &[usize],
-        threads: Threads,
-    ) -> Result<VerifiedIndex> {
-        VerifiedIndex::gather_in_memory(&self.indexes(), &self.bases, live, threads)
+    pub(super) fn gather_in_memory(&self, live: &[usize]) -> Result<VerifiedIndex> {
+        VerifiedIndex::gather_in_memory(&self.indexes(), &self.bases, live)
     }
 
     /// [`Self::gather_in_memory`] written to `dir` and reopened (exact rows mapped when
@@ -494,18 +473,17 @@ impl Vectors {
         live: &[usize],
         dir: &Path,
         use_mmap: bool,
-        threads: Threads,
     ) -> Result<VerifiedIndex> {
-        VerifiedIndex::gather_to_dir(&self.indexes(), &self.bases, live, dir, use_mmap, threads)
+        VerifiedIndex::gather_to_dir(&self.indexes(), &self.bases, live, dir, use_mmap)
     }
 
     /// Write every row to `dir` (`index.ufv` + `exact_i16.bin`), as one index would save them.
-    pub(super) fn save(&self, dir: &Path, threads: Threads) -> Result<()> {
+    pub(super) fn save(&self, dir: &Path) -> Result<()> {
         if self.parts.len() == 1 {
             return self.main().save(dir);
         }
         let all: Vec<usize> = (0..self.len).collect();
-        VerifiedIndex::write_gathered(&self.indexes(), &self.bases, &all, dir, threads).map(drop)
+        VerifiedIndex::write_gathered(&self.indexes(), &self.bases, &all, dir).map(drop)
     }
 }
 
@@ -609,8 +587,8 @@ mod tests {
             tmp.path().join("c"),
         );
         flat.save(&a).unwrap();
-        v.save(&b, None).unwrap();
-        v.gather_in_memory(&all, None).unwrap().save(&c).unwrap();
+        v.save(&b).unwrap();
+        v.gather_in_memory(&all).unwrap().save(&c).unwrap();
         for f in ["index.ufv", "exact_i16.bin"] {
             let want = std::fs::read(a.join(f)).unwrap();
             assert!(std::fs::read(b.join(f)).unwrap() == want, "{f}");
@@ -619,8 +597,8 @@ mod tests {
         let live: Vec<usize> = (0..v.len()).filter(|i| i % 5 != 2).collect();
         let d = tmp.path().join("d");
         let e = tmp.path().join("e");
-        VerifiedIndex::gather_to_dir(&[&flat], &[0], &live, &d, false, None).unwrap();
-        v.gather_to_dir(&live, &e, true, None).unwrap();
+        VerifiedIndex::gather_to_dir(&[&flat], &[0], &live, &d, false).unwrap();
+        v.gather_to_dir(&live, &e, true).unwrap();
         for f in ["index.ufv", "exact_i16.bin"] {
             assert!(std::fs::read(d.join(f)).unwrap() == std::fs::read(e.join(f)).unwrap());
         }
@@ -763,7 +741,6 @@ mod tests {
         Release,
         /// Fold the first `n` percent of the rows into a new main part.
         Rebase(usize),
-        SetNorms,
     }
 
     fn part_ops() -> impl Strategy<Value = Vec<PartOp>> {
@@ -774,7 +751,6 @@ mod tests {
             4 => Just(PartOp::Hold),
             1 => Just(PartOp::Release),
             1 => (0usize..=100).prop_map(PartOp::Rebase),
-            1 => Just(PartOp::SetNorms),
         ];
         prop::collection::vec(op, 1..14)
     }
@@ -832,10 +808,6 @@ mod tests {
                         let cut = v.len() * pct / 100;
                         let main = v.part_of(v.range_index(0..cut, None).unwrap(), cut).unwrap();
                         v.rebase(main, None).unwrap();
-                    }
-                    PartOp::SetNorms => {
-                        all_norms = norms(v.len());
-                        v.set_norms(&all_norms).unwrap();
                     }
                 }
                 for p in held.iter().chain([&v]).flat_map(|v| &v.parts) {

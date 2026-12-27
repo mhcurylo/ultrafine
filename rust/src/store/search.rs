@@ -6,7 +6,7 @@ use super::vectors::{VectorPart, Vectors};
 use crate::engine::{Identity, IntMapSpec, ScanMask, SearchCertificate, TieOrder};
 use crate::error::Result;
 use crate::filter::FilterExpr;
-use crate::filter::index::{EvalPlan, FieldIndexType};
+use crate::filter::index::{EvalPlan, FieldIndexType, MetaLayers};
 use crate::record_id::RecordId;
 use crate::record_payload::Payload;
 use crate::threads::Threads;
@@ -233,21 +233,27 @@ pub(super) struct FetchPlan {
 }
 
 impl StoreInner {
+    /// Copy `self.meta_index` with `field` indexed as `kind` over every live slot.
+    pub(super) fn with_payload_index(
+        &self,
+        field: &str,
+        kind: FieldIndexType,
+    ) -> Result<MetaLayers> {
+        let mut layers = (*self.meta_index).clone();
+        let meta = layers.create_empty_field(field.to_string(), kind);
+        meta.live_slots_vec().into_iter().try_for_each(|slot| {
+            self.payloads
+                .with_value(slot, |p| meta.index_slot_for_field(field, slot, p))
+        })?;
+        meta.settle_field(field);
+        Ok(layers)
+    }
+
     /// Create and fill the payload index `field` of `kind` over every live slot. On an unreadable
     /// payload `field` is left without an index: a partial one would hide records from filters.
     pub(super) fn build_payload_index(&mut self, field: &str, kind: FieldIndexType) -> Result<()> {
-        let layers = Arc::make_mut(&mut self.meta_index);
-        let meta = layers.create_empty_field(field.to_string(), kind);
-        let filled = meta.live_slots_vec().into_iter().try_for_each(|slot| {
-            self.payloads
-                .with_value(slot, |p| meta.index_slot_for_field(field, slot, p))
-        });
-        if filled.is_err() {
-            layers.drop_field(field);
-        } else {
-            meta.settle_field(field);
-        }
-        filled
+        self.meta_index = Arc::new(self.with_payload_index(field, kind)?);
+        Ok(())
     }
 
     /// Whether every key that `filters` use has a payload index.

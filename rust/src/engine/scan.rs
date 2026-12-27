@@ -2,7 +2,6 @@
 
 use super::VerifiedIndex;
 use super::certify::{StreamingPartition, StreamingTopK};
-use super::finish::FINISH_PAR_MIN_DOCS;
 use super::metric::ScoreMap;
 use super::query::PreparedQuery;
 use crate::simd::rows::{
@@ -125,11 +124,6 @@ split_limit!(
     batch_split_min_work,
     BATCH_SPLIT_MIN_WORK_OVERRIDE,
     BATCH_SPLIT_MIN_WORK
-);
-split_limit!(
-    finish_par_min_docs,
-    FINISH_PAR_MIN_DOCS_OVERRIDE,
-    FINISH_PAR_MIN_DOCS
 );
 // 1: a batch over a clustered filter fans out over its queries; 0: it follows the general rule.
 split_limit!(clustered_rule, CLUSTERED_RULE_OVERRIDE, 1);

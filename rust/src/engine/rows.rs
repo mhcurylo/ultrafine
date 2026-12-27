@@ -10,10 +10,10 @@ use crate::types::BLOCK_SIZE;
 use rayon::prelude::{IndexedParallelIterator, ParallelIterator, ParallelSliceMut};
 use std::ops::Range;
 
-/// Minimum row count for parallel ingest and compaction.
+/// Minimum row count for parallel ingest.
 pub(crate) const BULK_PAR_MIN_DOCS: usize = 256;
 
-/// Rows per piece of parallel ingest and compaction.
+/// Rows per piece of parallel ingest.
 pub(super) const CHUNK_DOCS: usize = 16;
 
 /// A cache line of codes: keeps every code group of a row 64-byte aligned, so that no kernel load

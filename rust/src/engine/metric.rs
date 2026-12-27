@@ -95,18 +95,10 @@ pub(crate) trait ScoreMap: Sync {
         doc0: usize,
         dead: Option<&[bool]>,
         vals: &[i64],
-        _top: impl Fn(usize) -> i64,
-        _e_max: i64,
+        top: impl Fn(usize) -> i64,
+        e_max: i64,
         errs_of: impl Fn(usize, &mut [u64]),
-    ) {
-        let live = |&(j, _): &(usize, &i64)| !dead.is_some_and(|d| d[j]);
-        for (j, &v) in vals.iter().enumerate().filter(live) {
-            let mut e = [0u64];
-            errs_of(doc0 + j, &mut e);
-            let (v, e) = self.stage(doc0 + j, v, e[0]);
-            acc.push(pos0 + j, v, e);
-        }
-    }
+    );
     /// [`Self::push_tiles`] for docs `ids`, in any order: `vals[j]` is the centre of doc `ids[j]`
     /// at position `pos_of(j)`, a tile is [`TILE_DOCS`] consecutive ids, and `err_of(doc)` is a
     /// doc's error bound. Only maps with `PUSH_IDS_ONE` or `PUSH_IDS_BATCH` have it.
@@ -540,35 +532,6 @@ impl<const L2: bool> ScoreMap for IntMap<'_, L2> {
         }
     }
     #[inline(always)]
-    fn push_range_masked(
-        &self,
-        acc: &mut StreamingTopK,
-        pos0: usize,
-        doc0: usize,
-        dead: &[bool],
-        buf: &[(i64, u64)],
-    ) {
-        debug_assert_eq!(dead.len(), buf.len());
-        let mut cut = acc.running_cutoff();
-        let mut tau = skip_threshold(cut, self.shift);
-        for (j, (&is_dead, &(v, e))) in dead.iter().zip(buf.iter()).enumerate() {
-            if is_dead {
-                continue;
-            }
-            let c = acc.running_cutoff();
-            if c != cut {
-                cut = c;
-                tau = skip_threshold(c, self.shift);
-            }
-            let rec = self.recs[doc0 + j];
-            if self.skips(rec, v, e, tau) {
-                continue;
-            }
-            let (v, e) = self.stage_rec(rec, v, e);
-            acc.push(pos0 + j, v, e);
-        }
-    }
-    #[inline(always)]
     fn exact(&self, doc: usize, dot: i64) -> i128 {
         self.key(self.recs[doc], dot)
     }
@@ -799,6 +762,19 @@ impl<S: SparseScores> MapSpec for HybridMapSpec<S> {
 
 impl<S: SparseScores> ScoreMap for HybridMap<S> {
     const IDENTITY: bool = false;
+    fn push_tiles(
+        &self,
+        _acc: &mut StreamingTopK,
+        _pos0: usize,
+        _doc0: usize,
+        _dead: Option<&[bool]>,
+        _vals: &[i64],
+        _top: impl Fn(usize) -> i64,
+        _e_max: i64,
+        _errs_of: impl Fn(usize, &mut [u64]),
+    ) {
+        unreachable!("HybridMap has TILE_REJECT = false")
+    }
     #[inline(always)]
     fn stage(&self, doc: usize, v: i64, e: u64) -> (i64, u64) {
         let c = self.w_d * i128::from(v) + self.c * i128::from(self.sparse.score(doc));
@@ -1321,7 +1297,7 @@ mod tests {
                 ];
                 let to = (at + step[rng.below(2) as usize]).min(end);
                 acc.sync_cutoff(&shared);
-                if at.is_multiple_of(TILE_DOCS) && rng.below(4) != 0 {
+                if M::TILE_REJECT && at.is_multiple_of(TILE_DOCS) && rng.below(4) != 0 {
                     let vals: Vec<i64> = scores[at..to].iter().map(|s| s.0).collect();
                     let dead = vec![false; to - at];
                     let e_max = scores.iter().map(|s| s.1).max().unwrap() as i64;

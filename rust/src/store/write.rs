@@ -576,12 +576,15 @@ impl VerifiedStore {
                 "indexed field name must be non-empty".to_string(),
             ));
         }
-        let mut guard = self.write_lock()?;
-        guard.ensure_writable()?;
-        guard.build_payload_index(field, kind)?;
-        if guard.wal_durable() {
-            guard.checkpoint_inner()?;
-            self.checkpoint_succeeded(&guard);
+        let writer = self.lock_writer()?;
+        let snap = self.read_inner();
+        snap.ensure_writable()?;
+        let meta_index = snap.with_payload_index(field, kind)?;
+        let dir = snap.persist_dir.clone().filter(|_| snap.wal_durable());
+        drop(snap);
+        self.write_inner().meta_index = Arc::new(meta_index);
+        if let Some(dir) = dir {
+            self.checkpoint_unlogged_holding_writer(&writer, &dir)?;
         }
         Ok(())
     }
@@ -591,14 +594,20 @@ impl VerifiedStore {
     /// # Errors
     /// As [`Self::create_payload_index`], without the `field` check.
     pub fn drop_payload_index(&self, field: &str) -> Result<bool> {
-        let mut guard = self.write_lock()?;
-        guard.ensure_writable()?;
-        let removed = Arc::make_mut(&mut guard.meta_index).drop_field(field);
-        if removed && guard.wal_durable() {
-            guard.checkpoint_inner()?;
-            self.checkpoint_succeeded(&guard);
+        let writer = self.lock_writer()?;
+        let snap = self.read_inner();
+        snap.ensure_writable()?;
+        let mut meta_index = (*snap.meta_index).clone();
+        if !meta_index.drop_field(field) {
+            return Ok(false);
         }
-        Ok(removed)
+        let dir = snap.persist_dir.clone().filter(|_| snap.wal_durable());
+        drop(snap);
+        self.write_inner().meta_index = Arc::new(meta_index);
+        if let Some(dir) = dir {
+            self.checkpoint_unlogged_holding_writer(&writer, &dir)?;
+        }
+        Ok(true)
     }
 
     /// List configured opt-in metadata indexes (`(field, FieldIndexType)` sorted by field name).

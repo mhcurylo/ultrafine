@@ -56,12 +56,12 @@ pub struct VerifiedStore {
     /// fixes the state while readers continue on snapshots: `compact()` builds the new
     /// generation that way and publishes only the swap. No rayon work runs under it.
     writer: Mutex<()>,
-    /// Held by the one fold in progress (see [`Self::fold_deltas`]). Only ever tried, never
-    /// waited for.
-    fold: Mutex<()>,
+    /// Held by the one in-memory delta fold in progress (see [`Self::fold_deltas`]). Only ever
+    /// tried, never waited for; disjoint from [`Self::fold_io`].
+    fold_deltas: Mutex<()>,
     /// Held while a disk fold uses the directory without `writer`, the only change to it made
-    /// that way. `close()` waits for it before it gives up `dir_lock`. Lock order: `fold_io`,
-    /// then `writer`. No rayon work runs under it.
+    /// that way. Tried by [`Self::fold_disk`], waited for by `close()` before it gives up
+    /// `dir_lock`. Lock order: `fold_io`, then `writer`. No rayon work runs under it.
     fold_io: Mutex<()>,
     /// Set by `close()` before it waits for `fold_io`, and never cleared: a disk fold in progress
     /// stops after the file it is writing, and none starts.

@@ -24,8 +24,7 @@ use super::vectors::{VectorPart, Vectors};
 use crate::disk::durable::rename;
 use crate::disk::manifest::delta_dir_name;
 use crate::disk::manifest::{
-    FORMAT_VERSION, Manifest, Staging, cleanup_orphaned_files, gen_dir_name, next_gen_id,
-    read_manifest,
+    FORMAT_VERSION, Manifest, Staging, gen_dir_name, next_gen_id, read_manifest,
 };
 use crate::disk::segment::Segment;
 use crate::disk::wal::WalWriter;
@@ -272,7 +271,8 @@ impl StoreInner {
     }
 
     /// Switch to the committed chunk `w`; requires that no write landed since it was written.
-    pub(super) fn install_chunk(&mut self, dir: &Path, w: WrittenChunk) -> Result<()> {
+    /// Returns the committed manifest for orphan cleanup after the version is published.
+    pub(super) fn install_chunk(&mut self, w: WrittenChunk) -> Result<Manifest> {
         let WrittenChunk {
             mut chunk,
             keep,
@@ -289,8 +289,7 @@ impl StoreInner {
         self.disk.ckpt_seq = manifest.last_seq;
         self.gen_id = manifest.gen_id;
         self.install_wal(wal)?;
-        let _ = cleanup_orphaned_files(dir, &manifest);
-        Ok(())
+        Ok(manifest)
     }
 }
 
@@ -418,8 +417,9 @@ impl StoreInner {
         }))
     }
 
-    /// Switch Main to the committed `m` and keep the chunks written since it was built.
-    pub(super) fn fold_install(&mut self, dir: &Path, m: CommittedMain) -> Result<()> {
+    /// Switch Main to the committed `m` and keep the chunks written since it was built. Returns
+    /// the committed manifest for orphan cleanup after the version is published.
+    pub(super) fn fold_install(&mut self, m: CommittedMain) -> Result<Manifest> {
         let d = &self.disk;
         let unmapped: Vec<u32> = std::iter::once(d.main_file)
             .chain(d.chunks[..m.folded].iter().map(|c| c.file))
@@ -433,8 +433,7 @@ impl StoreInner {
         self.disk.main_slots = m.slots;
         self.disk.main_file = main_file;
         self.disk.folding = 0;
-        let _ = cleanup_orphaned_files(dir, &m.manifest);
-        Ok(())
+        Ok(m.manifest)
     }
 }
 

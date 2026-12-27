@@ -56,48 +56,33 @@ impl Drop for PoisonOnUnwind {
 }
 
 /// A state change in progress (the caller holds the writer mutex); a panic while it is held
-/// poisons the store. While no reader holds the published version it is changed in place with
-/// the slot locked (readers that arrive wait for the change). Otherwise the change goes to a
-/// copy-on-write clone, published when the guard drops, so readers never wait for it
-/// ([`VerifiedStore::write_inner_cloned`] always does this).
+/// poisons the store. Every change runs on a copy-on-write clone of the published version and
+/// publishes it when the guard drops, so readers never wait for a write and an unwinding write
+/// leaves the published version intact.
 pub(super) struct InnerWrite<'a> {
     _poison: PoisonOnUnwind,
     slot: &'a Mutex<Arc<StoreInner>>,
-    state: WriteState<'a>,
-}
-
-enum WriteState<'a> {
-    InPlace(MutexGuard<'a, Arc<StoreInner>>),
-    Clone(Option<Box<StoreInner>>),
+    next: Option<Box<StoreInner>>,
 }
 
 impl std::ops::Deref for InnerWrite<'_> {
     type Target = StoreInner;
     fn deref(&self) -> &StoreInner {
-        match &self.state {
-            WriteState::InPlace(g) => g,
-            WriteState::Clone(c) => c.as_deref().expect("published only on drop"),
-        }
+        self.next.as_deref().expect("published only on drop")
     }
 }
 
 impl std::ops::DerefMut for InnerWrite<'_> {
     fn deref_mut(&mut self) -> &mut StoreInner {
-        match &mut self.state {
-            WriteState::InPlace(g) => {
-                Arc::get_mut(g).expect("no reader can clone the version while the slot is locked")
-            }
-            WriteState::Clone(c) => c.as_deref_mut().expect("published only on drop"),
-        }
+        self.next.as_deref_mut().expect("published only on drop")
     }
 }
 
 impl Drop for InnerWrite<'_> {
-    /// Publish a cloned version, unless a panic interrupted the change (the store is poisoned
+    /// Publish the cloned version, unless a panic interrupted the change (the store is poisoned
     /// and keeps the last complete version).
     fn drop(&mut self) {
-        if let WriteState::Clone(c) = &mut self.state
-            && let Some(next) = c.take()
+        if let Some(next) = self.next.take()
             && !std::thread::panicking()
         {
             let next = Arc::from(next);
@@ -141,32 +126,13 @@ impl VerifiedStore {
         Arc::clone(&self.inner.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
-    /// Start a state change (the caller holds the writer mutex).
+    /// Start a state change on a copy-on-write clone (the caller holds the writer mutex).
     pub(super) fn write_inner(&self) -> InnerWrite<'_> {
-        let mut slot = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let poison = PoisonOnUnwind(Arc::clone(&slot.wal_sync));
-        let state = if Arc::get_mut(&mut slot).is_some() {
-            WriteState::InPlace(slot)
-        } else {
-            let next = Box::new(StoreInner::clone(&slot));
-            drop(slot);
-            WriteState::Clone(Some(next))
-        };
-        InnerWrite {
-            _poison: poison,
-            slot: &self.inner,
-            state,
-        }
-    }
-
-    /// [`Self::write_inner`], but on a clone also while no reader holds the version, for a change
-    /// that takes long: no reader waits, and what it changes is copied first.
-    fn write_inner_cloned(&self) -> InnerWrite<'_> {
         let next = Box::new(StoreInner::clone(&self.read_inner()));
         InnerWrite {
             _poison: PoisonOnUnwind(Arc::clone(&next.wal_sync)),
             slot: &self.inner,
-            state: WriteState::Clone(Some(next)),
+            next: Some(next),
         }
     }
 
@@ -177,13 +143,19 @@ impl VerifiedStore {
         &self,
         filters: impl Iterator<Item = &'a FilterExpr> + Clone,
     ) -> Result<()> {
-        if self.read_inner().indexes_all(filters.clone()) {
+        let snap = self.read_inner();
+        if snap.indexes_all(filters.clone()) {
             return Ok(());
         }
-        let mut inner = self.write_inner_cloned();
-        for expr in filters {
-            inner.build_missing_indexes(expr)?;
-        }
+        let meta_index = {
+            let mut next = StoreInner::clone(&snap);
+            for expr in filters {
+                next.build_missing_indexes(expr)?;
+            }
+            next.meta_index
+        };
+        drop(snap);
+        self.write_inner().meta_index = meta_index;
         Ok(())
     }
 
@@ -428,6 +400,76 @@ mod tests {
         assert!(Arc::ptr_eq(&held, &s.read_inner()));
         assert_eq!(held.live_count, 20);
         assert!((0..20).all(|slot| !held.tombstones.get(slot)));
+        let e = s.search(
+            &[1.0f32, 0.0],
+            &SearchOptions::default().with_threads(INLINE),
+        );
+        assert!(
+            matches!(e, Err(UltrafineError::StorePoisoned { .. })),
+            "{e:?}"
+        );
+    }
+
+    /// A write that panics with no reader holding the published version still leaves the
+    /// published version intact: unchecked accessors (`len`, `info`, `stats`,
+    /// `list_payload_indexes`, `Debug`) never see half-mutated state or underflow `visible_count`.
+    #[test]
+    fn a_panicking_write_without_a_reader_keeps_published_invariants() {
+        use crate::filter::index::FieldIndexType;
+        use crate::ttl::ManualClock;
+
+        let s = VerifiedStore::options().dim(2).in_memory().unwrap();
+        s.set_clock(Arc::new(ManualClock::new(100)));
+        s.create_payload_index("a", FieldIndexType::Integer)
+            .unwrap();
+        let recs: Vec<_> = (0..10u64)
+            .map(|i| {
+                let exp = if i < 5 { 50 } else { 200 };
+                UpsertRecord::new(vec![1.0f32, i as f32])
+                    .with_id(i)
+                    .with_payload(payload!({"a": i, "expires_at_ms": exp}))
+            })
+            .collect();
+        s.upsert(recs).unwrap();
+        assert_eq!(s.len(), 5);
+
+        // No `read_inner()` held: previously this took `WriteState::InPlace`.
+        let write = || {
+            s.mutate(
+                |_| {
+                    Ok(Planned::Apply {
+                        ops: Vec::new(),
+                        change: (),
+                    })
+                },
+                |inner, ()| -> Result<()> {
+                    // Would underflow `live_count - expired_count` (2 - 5) if leaked in place.
+                    inner.live_count = 2;
+                    Arc::make_mut(&mut inner.meta_index).drop_field("a");
+                    panic!("half-way through an uncontested write");
+                },
+            )
+        };
+        assert!(catch_unwind(AssertUnwindSafe(write)).is_err());
+
+        assert_eq!(s.len(), 5);
+        let info = s.info();
+        assert_eq!(info.count, 5);
+        assert_eq!(info.tombstones, 0);
+        let stats = s.stats();
+        assert_eq!(stats.count, 5);
+        assert_eq!(stats.total_slots, 10);
+        assert_eq!(stats.ttl_records, 10);
+        assert_eq!(stats.expired_unpurged, 5);
+        assert_eq!(
+            stats.indexed_fields,
+            vec![("a".to_string(), FieldIndexType::Integer)]
+        );
+        assert_eq!(
+            s.list_payload_indexes(),
+            vec![("a".to_string(), FieldIndexType::Integer)]
+        );
+        assert!(format!("{s:?}").contains("len: 5"));
         let e = s.search(
             &[1.0f32, 0.0],
             &SearchOptions::default().with_threads(INLINE),

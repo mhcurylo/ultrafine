@@ -13,7 +13,7 @@
 //! coalesced into shared `search_batch` scans of up to [`MAX_BATCH_SIZE`] queries, so memory
 //! traffic per query falls as load rises. The store's thread budget
 //! ([`ultrafine_vec::ThreadBudget`], set with [`StoreOptions::threads`] when the store is
-//! opened) is the one knob: every scan runs on it, except a filtered query that arrives while a
+//! opened) is the one knob: every scan runs on it, except a filtered wave that starts while a
 //! batch holds the pool, which takes one thread beside it. Filtered calls coalesce the same way
 //! among calls with an identical filter, in their own queue of up to [`MAX_FILTERED_BATCH_SIZE`]
 //! queries.
@@ -38,7 +38,6 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use ultrafine_vec::FilterExpr;
-use ultrafine_vec::INLINE;
 use ultrafine_vec::{
     Metric, Payload, RecordId, SearchOptions, StoreOptions, StoreSearchHit, UpsertRecord,
     VerifiedStore,
@@ -219,7 +218,7 @@ impl UltrafineVectorStore {
         let k = req.samples() as usize;
         let prompt_embedding = self.model.embed_text(req.query()).await?;
         let use_raw = self.store.metric() != Metric::L2;
-        let mut opts = SearchOptions::default()
+        let opts = SearchOptions::default()
             .with_k(k)
             .with_filter(req.filter().map(rig_filter_to_expr))
             .with_score_threshold(req.threshold())
@@ -230,12 +229,9 @@ impl UltrafineVectorStore {
         if opts.filter.is_none() {
             return self.batcher.search(&self.store, query, opts).await;
         }
-        // A filtered query never waits behind the unfiltered batch and takes one thread while
-        // a batch holds the pool. Queries with the same filter coalesce among themselves (one
-        // user's or tenant's concurrent calls usually share it).
-        if self.batcher.is_active() {
-            opts.threads = INLINE;
-        }
+        // A filtered wave never waits behind the unfiltered batch and decides `INLINE` vs the
+        // full budget when the wave starts. Queries with the same filter coalesce among
+        // themselves (one user's or tenant's concurrent calls usually share it).
         let key = serde_json::to_string(&opts.filter).map_err(VectorStoreError::JsonError)?;
         let coalescer = self.filter_coalescer(key);
         coalescer.search(&self.store, query, opts).await
@@ -246,10 +242,12 @@ impl UltrafineVectorStore {
         if map.len() > MAX_IDLE_FILTERS && !map.contains_key(&key) {
             map.retain(|_, c| c.is_active());
         }
-        Arc::clone(
-            map.entry(key)
-                .or_insert_with(|| Arc::new(Coalescer::new(MAX_FILTERED_BATCH_SIZE))),
-        )
+        Arc::clone(map.entry(key).or_insert_with(|| {
+            Arc::new(Coalescer::yielding_to(
+                MAX_FILTERED_BATCH_SIZE,
+                Arc::clone(&self.batcher),
+            ))
+        }))
     }
 
     fn hit_score(&self, hit: &StoreSearchHit) -> f64 {
