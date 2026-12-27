@@ -96,18 +96,18 @@ Format and rules: `.claude/skills/decisions/SKILL.md`. Grep before proposing; re
 **Decision:** Killed by measurement.
 **Why:** At most 1.5× fewer survivors (≈1.0× on arxiv and dbpedia) against a gate of ≥10×. Block-32 scales already absorb the outliers, embedding outliers are mild (max/rms 5–10), and a rotation preserves the residual norm.
 **Revive if:** an LLM KV-cache / activation product with real 100× channel outliers.
-**Refs:** `bench/kill_hadamard_centering.py`.
+**Refs:** [`bench/kill_hadamard_centering.py`](https://github.com/mhcurylo/ultrafine/blob/bench-archive/bench/kill_hadamard_centering.py).
 
 ## D-017 KILLED: INT4 tier: low-rank integer projection + certified residual (absorbs PCA prefix pruning, centering and the INT4→INT8→INT16 cascade) (2026-12-12)
 **Decision:** Killed by its engine gate after a working prototype.
 **Why:** The prototype was exact and certified (integer Gershgorin, i64): 16–31% faster warm at 5–10T with 36–40% less RAM. But it was 33–49% slower at 1T, and cold it had 9× INT8's survivors (377 vs 42), so it tied or lost (dbpedia 1.9× slower). Prefix-only pruning died outright (arxiv k=128: 47k survivors). Plain INT4: "93% pruned" still means ~6,750 exact reads per query at 100k.
 **Revive if:** a kill test shows ~5× fewer survivors, or exact rows are RAM-resident.
-**Refs:** branch `v0.4-int4-proto`, `bench/kill_lowrank_projection.py`, `bench/bench_pass_split.py`.
+**Refs:** branch `v0.4-int4-proto`, [`bench/kill_lowrank_projection.py`](https://github.com/mhcurylo/ultrafine/blob/bench-archive/bench/kill_lowrank_projection.py), `bench/bench_pass_split.py`.
 
 ## D-018 KILLED: Tile bounding boxes / zone maps (2026-12-12)
 **Decision:** Killed by measurement.
 **Why:** 0% of tiles skippable even with an oracle τ (k-means-sorted 16-doc tiles on 768–1536d: box bounds ≥ 1.18 > any cosine). Filtered search already visits only candidates.
-**Refs:** `bench/kill_tile_boxes.py`.
+**Refs:** [`bench/kill_tile_boxes.py`](https://github.com/mhcurylo/ultrafine/blob/bench-archive/bench/kill_tile_boxes.py).
 
 ## D-019 IMPLEMENTED: Batched multi-query scan (GEMM-style) on NEON (2026-12-12)
 **Decision:** Score up to 8 queries per pass over each tile; masked batch tiles for dense sorted filters (≥30% of docs).
@@ -117,7 +117,7 @@ Format and rules: `.claude/skills/decisions/SKILL.md`. Grep before proposing; re
 ## D-020 KILLED: Further SIMD candidates (2026-12-12)
 **Decision:** Closed by measurement or bound. x86 batch kernels (0.98–1.03×: the shared epilogue dominates, so no hoist can win). NEON without dotprod (ARMv8.0 cores are obsolete; dotprod is ~16×). A faster NEON `dot_i16_i16` (<0.3% of a query). Masked dense-tile crossover by tiles hit (≈3% in a narrow band, losses elsewhere).
 **Revive if:** a new CPU model in CI shows a win on the microbench baselines.
-**Refs:** `bench/baselines/`, `rust/benches/microbench.rs`.
+**Refs:** [`bench/baselines/`](https://github.com/mhcurylo/ultrafine/tree/bench-archive/bench/baselines), `rust/benches/microbench.rs`.
 
 ## D-021 TABLED: SME2 / AMX-INT8 / SVE2 kernels (2026-12-12)
 **Why:** Nightly-only Rust intrinsics and no CI hardware (SME2, AMX). SVE2 vector length is 128 on Neoverse V2/V3, the same as NEON.
@@ -163,6 +163,7 @@ Format and rules: `.claude/skills/decisions/SKILL.md`. Grep before proposing; re
 
 ## D-029 IMPLEMENTED: CI is minimal and identical across architectures (2026-12-12)
 **Decision:** One matrix job (x86_64, aarch64) with identical steps (`xtask verify --coverage`, microbench). GitHub minutes are limited: push only when a Linux x86/ARM confirmation is needed, otherwise commit without pushing. Heavy benches are manual workflows (`perf-ab.yml`, `linux-io-bench.yml`).
+**Note (2026-12-27):** `linux-io-bench.yml` is deleted. It built `rust/examples/linux_io_bench.rs`, which c7f330a had removed on 2026-12-18, so it could no longer run.
 **Refs:** `.github/workflows/`.
 
 ## D-030 IMPLEMENTED: Benchmark methodology (2026-12-12)
@@ -212,14 +213,14 @@ added runtime). Revive if: Chroma moves off hnswlib.
 Closes D-032. Closes D-033.
 **Decision:** Every benchmark in `bench/results.md` comes from one round run with `--cores 4` and the CPU-budget sampler. Qdrant Edge, pgvector (exact and HNSW, only for corpora of 512 MB or less) and an exact SPLADE baseline (Qdrant server and Edge, with their RRF hybrid) are in the suite, and hnswlib is not. `results.md` was rewritten from that round alone. Three runs exceeded the budget in a few windows during competitor index builds (peak 4.89 cores). They are reported as measured, not rerun.
 **Why:** Earlier tables mixed 10-thread and unpinned runs, which are not comparable. The round also corrected a claim: at k=10 every query rescores 18–38 boundary rows on average, so the INT8 certificate alone almost never decides the top-k. The README said the exact fallback was rare.
-**Refs:** `bench/results.md`, `bench/cache/*.json` (2026-12-12/13), `bench/plot_presentation.py`.
+**Refs:** `bench/results.md`, `bench/cache/*.json` (2026-12-12/13), [`bench/plot_presentation.py`](https://github.com/mhcurylo/ultrafine/blob/bench-archive/bench/plot_presentation.py).
 
 ## D-035 PROPOSED: INT8 prefix/suffix split over a principal-component prefix (2026-12-13)
 Amends D-017.
 **Decision:** Pass 1a scans an INT8 prefix of the top principal components and bounds the tail by Cauchy–Schwarz. Pass 1b finishes the INT8 bound for the survivors from a separate RAM-resident suffix. Each collection turns the split on only when its prefix holds enough energy.
 **Why:** D-017 cited only k=128 (47,189 survivors on arXiv 100k). The same kill test at k=256 leaves 2,587 survivors at 292 B/doc against 864 B/doc for full INT8. DBpedia 100k × 1536 stays dead (95,246 survivors, 75% of the energy in 256 dims).
 **Open:** the rotation either changes the INT16 reference at compaction or needs the residual identity; arXiv 1M; gather cost at 1T. Gate: at least 2× at 1T on arXiv 1M and no loss on any other corpus.
-**Refs:** `bench/kill_lowrank_projection.py` (mode A), branch `v0.4-int4-proto`.
+**Refs:** [`bench/kill_lowrank_projection.py`](https://github.com/mhcurylo/ultrafine/blob/bench-archive/bench/kill_lowrank_projection.py) (mode A), branch `v0.4-int4-proto`.
 
 ## D-036 PROPOSED: Score allowed rows directly in INT16 under tight filters (2026-12-13)
 **Decision:** Below a small allowed-set size, skip the INT8 pass and compute the exact INT16 dot product for each allowed slot. This needs no new proof.
@@ -241,7 +242,7 @@ Closes D-038.
 **Decision:** Killed by its kill test.
 **Why:** even with the exact k-th threshold from an oracle, 0.00% of 16-doc tiles are skippable on SIFT-1M (L2), arXiv 100k, DBpedia 100k and scifact (dot). SIFT norms span 507–510 from p1 to p99, and the embedding corpora are unit-norm.
 **Revive if:** a real dot-product corpus whose doc norms span at least 2× from p1 to p99.
-**Refs:** `bench/kill_norm_sorted.py`.
+**Refs:** [`bench/kill_norm_sorted.py`](https://github.com/mhcurylo/ultrafine/blob/bench-archive/bench/kill_norm_sorted.py).
 
 ## D-040 KILLED: Direct INT16 scoring under tight filters (2026-12-13)
 Closes D-036.
@@ -260,14 +261,14 @@ Closes D-037. Amends D-025.
 **Decision:** A cosine-only search ranks by `w_d·cos + w_s·S` over the whole corpus. `w_d` and `w_s` are caller `u32` weights over the presented scores: `cos = D/S_ref²`, and `S` is the integer sparse score `search_sparse` returns. The exact key is `w_d·D + w_s·S_ref²·S` in i128, with overflow ruled out before the scan from the query's sparse upper bound `Σ q_j·max_w_j`. Term-at-a-time supplies `S` for every slot, and each dense INT8 interval is shifted by `w_s·S_ref²·S(d)`. Documents without a sparse part score `S = 0`. A small Lean lemma covers the shift: adding a known offset keeps the key inside the interval. It inherits `filter`, `allowed_ids`, `allowed_doc_ids`, TTL, tombstones and `with_ties` / `max_results`. Like `search_sparse`, it rejects `score_threshold` and `dedup_by_doc_id`. RRF stays the default that needs no tuning; this is opt-in for callers who have tuned weights for their encoder pair.
 **Why:** `bench/kill_linear_hybrid.py` found that the sparse offset lowers exact reads at every weight (scifact 18.4 → 10.1–15.2, fiqa 20.5 → 10.2–16.3). At `w = 0.9` nDCG@10 beats RRF on both corpora: scifact 0.7300 vs 0.7216, fiqa 0.4175 vs 0.4060. The weights were picked on the test qrels, and the best weight differs by corpus. Engines that fuse prefetched top-L lists (Qdrant, Weaviate, Elasticsearch) miss documents that rank below L on both sides.
 **Open:** the dense intervals in the kill test are a model, so measure exact reads in the engine. Dot and L2 are out of scope: the presented L2 score is not linear in the key.
-**Refs:** `bench/kill_linear_hybrid.py`, D-025, D-041.
+**Refs:** [`bench/kill_linear_hybrid.py`](https://github.com/mhcurylo/ultrafine/blob/bench-archive/bench/kill_linear_hybrid.py), D-025, D-041.
 
 ## D-043 IMPLEMENTED: Exact linear hybrid `search_hybrid` (2026-12-13)
 Closes D-042.
 **Decision:** `VerifiedStore::search_hybrid(query, sparse, w_dense, w_sparse, opts)` on cosine stores. Every record's sparse score is computed term-at-a-time first, then the dense scan carries it as a known per-document offset (`HybridMap` on the `MapSpec` hook). Any `u32` weight pair is valid: `w_d·D < 2^68` and `w_s·S_REF²·S < 2^126`, so the key stays below `2^127` and no overflow check is needed. Lean: `hybrid_map_encloses`, `hybrid_lazy_prune_sound`, `hybrid_shifted_contains` (`Guard/Metric.lean`).
 **Why:** The gate passed in the engine. Exact reads were never above dense-only: scifact 35.1 → 28.1 / 17.2 / 13.3 and fiqa 37.2 → 31.2 / 18.1 / 13.7 at w = 0.9 / 0.7 / 0.5. p50 latency was at most dense plus sparse: scifact 0.073–0.078 ms vs 0.089 ms, fiqa 0.617–0.633 ms vs 0.677 ms. nDCG@10 at w = 0.9 is the kill test's (scifact 0.7300, fiqa 0.4175).
 **Rejected:** an overflow precondition on the weights (unreachable, see above).
-**Refs:** `bench/gate_linear_hybrid.py`, `rust/tests/component_hybrid.rs`, `rust/src/engine/metric.rs`.
+**Refs:** [`bench/gate_linear_hybrid.py`](https://github.com/mhcurylo/ultrafine/blob/bench-archive/bench/gate_linear_hybrid.py), `rust/tests/component_hybrid.rs`, `rust/src/engine/metric.rs`.
 
 ## D-044 IMPLEMENTED: A filter indexes the keys it uses (2026-12-13)
 **Decision:** Before evaluating a filter, the store builds a payload index for every key the filter uses that has none. The index kind comes from the filter value: integer, float, bool (not for ranges), ISO datetime string, or other string as keyword (not for ranges). `contains`, `icontains`, `is_empty`, wildcards, null and empty `in` imply no index. Read-only stores build the index in memory only. Values of another type go to each index's fallback bitmap, so results equal a payload scan.
@@ -289,7 +290,7 @@ Supersedes D-035.
 **Why:** Cutting dimensions in the PCA basis prunes far better than cutting bits (contrast D-017). Simulated bytes read per doc against flat INT8: arXiv 1M 100 vs 864 (24% of docs reach level 2, 4% level 3, 0.9% level 4); arXiv 100k 123 vs 864; DBpedia 100k 288 vs 1,728 (dead under D-035's single k=320 split); scifact 5k 241 vs 432. A single split prunes against prefix-only lower bounds; progressive levels prune against full-INT8 lower bounds of docs already finished.
 **Open:** bytes, not latency (128 B cache lines on 76 B level-2 slices, per-level bound checks; 3–5× wall-clock is an unmeasured estimate); integer-exact bounds under the rotation (rotate the INT16 reference at compaction, or the residual identity); keeping the basis current under upserts.
 **Prior art:** FEXIPRO (Li, Chan, Yiu, Mamoulis, SIGMOD 2017, 10.1145/3035918.3064009); PDX / PDX-BOND (Kuffo, Krippner, Boncz, SIGMOD 2025, arXiv:2503.04422); Panorama (Ramani et al., arXiv:2510.00566).
-**Refs:** `bench/kill_progressive_levels.py`, `bench/kill_lowrank_projection.py` (mode A).
+**Refs:** [`bench/kill_progressive_levels.py`](https://github.com/mhcurylo/ultrafine/blob/bench-archive/bench/kill_progressive_levels.py), [`bench/kill_lowrank_projection.py`](https://github.com/mhcurylo/ultrafine/blob/bench-archive/bench/kill_lowrank_projection.py) (mode A).
 
 ## D-047 IMPLEMENTED: Qdrant Edge, pgvector and a SPLADE sparse baseline in the comparison (2026-12-13)
 Closes D-033.
@@ -469,7 +470,7 @@ Closes D-058.
 **Why:** Servers are assumed to run at ≤95% of capacity, with a load balancer scaling out above that, so 100–110% load is a brief transient. Open-loop p99 at 50/80/90% load (Stage 3b, arXiv 1M): arm64 8 cores, adapter 15.8/24.2/34.4 ms vs 2 slots 24.2/33.0/47.1; x86 4 cores, 38.6/41.7/44.4 vs 69/83/86. Slots are 1.4–3× worse on 1M and up to 3× on 100k. They add only ~10% capacity (arm 1M 355 → 390 QPS, x86 1M 327 → 362), visible only at sustained overload. One batch of 8 also scaled to the whole budget on both VMs (arm 1/2/4/8T 128.9/68.1/38.3/22.5 ms; x86 1/2/4T 76.8/41.5/24.2 ms).
 **Caveat:** c4a-standard-8 and c4d-standard-8 (4 cores) only, because of the 12-vCPU quota; most 3b rows had sender p99 lag up to 3.7 ms, which is small against these gaps.
 **Revive if:** a target has a sustained load near capacity that cannot scale out, or a ≥16-core machine where one batch of 8 stops scaling before the full budget.
-**Refs:** `bench/cloud/run_small.sh`, `crates/rig-ultrafine/examples/bench_rig_concurrent.rs` (`--slots`); results in `bench/cache/cloud/{arm-8,x86-4}/` (gitignored); D-057.
+**Refs:** [`bench/cloud/run_small.sh`](https://github.com/mhcurylo/ultrafine/blob/bench-archive/bench/cloud/run_small.sh), `crates/rig-ultrafine/examples/bench_rig_concurrent.rs` (`--slots`); results in `bench/cache/cloud/{arm-8,x86-4}/` (gitignored); D-057.
 
 ## D-073 TABLED: Load-adaptive slots (`auto`) as a burst absorber (2026-12-14)
 **Decision:** Not adding them to the adapter. `auto` opens a second drain slot only when full waves queue up, and closes it when fewer than 8 queries are waiting.
@@ -480,7 +481,7 @@ Closes D-058.
 ## D-074 IMPLEMENTED: The Rig drain starts each wave at once, without a coalescing wait (2026-12-14)
 Amends D-057.
 **Decision:** After a wave, the adapter's drain takes whatever is queued and scans right away. Dropped: the wait of up to a quarter of the last scan for as many callers as the last wave had.
-**Why:** Open loop with the sender on its own CPU (`bench/cloud/run_diag.sh`, each setting run twice). On x86 (c4d, 4 cores) at arXiv 100k, 80% load, p99 was 6.9–7.0 ms with the wait and 5.0–5.3 ms without it; at 90% it was 7.4 vs 6.8 ms. On arm64 (c4a, 7 cores) 100k and on both machines at 1M, the difference was within noise. The wait never helped p99 at any load we measured. The earlier arm p50 gap (adapter 1.70 vs `auto` 0.785 ms at 50% load) came from the sender sharing the server's CPUs, not from the wait.
+**Why:** Open loop with the sender on its own CPU ([`bench/cloud/run_diag.sh`](https://github.com/mhcurylo/ultrafine/blob/bench-archive/bench/cloud/run_diag.sh), each setting run twice). On x86 (c4d, 4 cores) at arXiv 100k, 80% load, p99 was 6.9–7.0 ms with the wait and 5.0–5.3 ms without it; at 90% it was 7.4 vs 6.8 ms. On arm64 (c4a, 7 cores) 100k and on both machines at 1M, the difference was within noise. The wait never helped p99 at any load we measured. The earlier arm p50 gap (adapter 1.70 vs `auto` 0.785 ms at 50% load) came from the sender sharing the server's CPUs, not from the wait.
 **Rejected:** a shorter wait (not measured; zero was already at least as good everywhere).
 **Revive if:** a load with bursty, synchronised callers shows waves of 1 followed by a short batch, and p99 gets worse without the wait.
 **Refs:** `crates/rig-ultrafine/src/coalesce.rs` (`Coalescer::drain`), `bench_rig_concurrent --hold-frac`; results in `bench/cache/cloud/{x86-4,arm-8}/diag/` (gitignored); D-057, D-072.
@@ -497,21 +498,21 @@ Closes D-075.
 **Why:** Old and new binaries run in turn, 3 rounds, median batch p50 (`bench/cloud/run_ab.sh`). Batch of 8 on arm64 (c4a, 8 threads): 1M 21.97 → 18.88 ms (−14.0%), 100k 3.17 → 2.87 ms (−9.5%). The same at 4 threads: −7.8% and −8.6%. Q = 1 at 4–8 threads was 2–5% faster. On Mac at 4 threads a batch of 8 was 9% faster on both datasets. Intel (c4, Xeon 8581C, 4 threads): 100k −7.9%, 1M +0.5%. On Intel at 1M one batch already scales almost linearly (216 → 55.5 ms from 1 to 4 threads), so there is no shared term to remove there.
 **Caveat:** At 1 thread the shared cutoff is not used, but some 1-thread rows moved anyway: arm Q = 1 +0.7% / +1.3% (ranges touch), and Intel 1M Q = 8 +4.8% (old 200.6–205.1 ms, new 214.4–215.0). The likely cause is code layout or the `max` in `push`, but neither was checked.
 **Revive if:** an Intel 1-thread rerun confirms the +4.8%. Then drop the `max` from `push` (it is needed only in `merge`), so the serial path matches the old code exactly.
-**Refs:** d778744; `rust/src/engine/certify.rs` (`StreamingTopK::sync_cutoff`), `rust/src/engine/mod.rs`; `bench/cloud/run_ab.sh`; results in `bench/cache/cloud/{arm-8,intel-4}/ab/` (gitignored); D-075.
+**Refs:** d778744; `rust/src/engine/certify.rs` (`StreamingTopK::sync_cutoff`), `rust/src/engine/mod.rs`; [`bench/cloud/run_ab.sh`](https://github.com/mhcurylo/ultrafine/blob/bench-archive/bench/cloud/run_ab.sh); results in `bench/cache/cloud/{arm-8,intel-4}/ab/` (gitignored); D-075.
 
 ## D-077 IMPLEMENTED: Sparse filtered batching via L1 scratch-tile packing, dense-run dispatch and balanced chunking (2026-12-15)
 Amends D-019.
 **Decision:** For filtered batches below `DENSE_BATCH_MIN_FRAC` (30%), `scan_partitions_batch` dispatches `run >= 4` dense-tile streaks directly to `score_tiles_batch_tracked_with_tier` (zero copy), and for `Q >= 3` gathers sparse docs (`run < 4`) once into a lazy L1-resident 16-doc `UFV3` scratch tile (`pack_doc_into_scratch_tile`) before running the `MAX_BATCH_Q = 8` batch kernel (`Q = 2` sparse keeps direct `score_candidates_into`). `scan_chunk_size` splits `SCAN_PAR_MIN_DOCS <= m < n * 4096` into `n` balanced chunks (eliminating 10-chunk imbalance at `m = 10k`); `scan_chunk_size_batch` splits medium strided batches (`512 <= m < 8192`, `m * Q >= 4096`) across `n` threads while small clustered filters keep `5cf5d8d`'s zero-merge query fan-out. Zero new Lean proofs; bit-identical results.
 **Why:** Interleaved A/B (`bench/kill_sparse_batch.py`, 5 rounds, 4 M5 P cores, mmap readonly, identical hit IDs and score bits on all 40 cells): `arXiv 1M 1% strided` `1.56x` / `5.41x` at 1T (`Q = 8` / `256`: `0.843 -> 0.542`, `0.649 -> 0.120 ms/q`) and `1.62x` / `4.61x` at 4T (`0.419 -> 0.258`, `0.273 -> 0.062 ms/q`); `1M 10% strided` `1.84x`–`6.34x`; `1M 1% clustered` `1.14x`–`1.29x`; `100k 1% strided` `1.29x`–`2.48x`; unfiltered `none` `0.96x`–`1.03x`.
 **Rejected:** Packing at `Q = 2` (`0.880x` on `1M 1% strided 1T`; copying 12 KB/tile costs more than one extra gather); eager scratch allocation (`0.93x` on `100k 1% clustered`); `m`-split on small clustered filters (`0.785x` on `100k 1% clustered 4T Q = 8` from merge overhead); 256-doc L2 packing (spills 32 KB L1d).
-**Refs:** `rust/src/engine/mod.rs` (`scan_partitions_batch`, `scan_chunk_size`, `scan_chunk_size_batch`), `rust/src/simd/mod.rs` (`pack_doc_into_scratch_tile`), `bench/kill_sparse_batch.py`.
+**Refs:** `rust/src/engine/mod.rs` (`scan_partitions_batch`, `scan_chunk_size`, `scan_chunk_size_batch`), `rust/src/simd/mod.rs` (`pack_doc_into_scratch_tile`), [`bench/kill_sparse_batch.py`](https://github.com/mhcurylo/ultrafine/blob/bench-archive/bench/kill_sparse_batch.py).
 
 ## D-078 IMPLEMENTED: L1 software prefetch in sparse filtered gathers (2026-12-15)
 Amends D-015. Amends D-077.
 **Decision:** Prefetch 2 docs ahead (`prefetch_doc_in_tile`, leading 4 blocks of `tile_codes` plus `tile_zps`/`tile_steps` via `prfm pldl1keep` on aarch64 and `_mm_prefetch` on x86_64) in the singleton-doc branch of `score_filtered_tracked_{neon_dotprod,avx2,avx512vnni}` and in the sparse scratch-tile packer.
 **Why:** Interleaved A/B on top of D-077 (`bench/kill_sparse_batch.py`, 5 rounds, 4 M5 P cores, identical digests): `arXiv 1M 1% strided` improved `1.161x` at 4T `Q = 1` (`1.725 -> 1.486 ms`), `1.096x` at 1T `Q = 1` (`2.661 -> 2.428 ms`), `1.111x` at 1T `Q = 8` (`4.338 -> 3.903 ms`), `1.070x` at 4T `Q = 8` (`0.241 ms/q`), and `1.028x` at 4T `Q = 256` (`0.060 ms/q`); `1% clustered` (`0.994x`–`1.035x`) and `100k 1%` (`1.01x`–`1.12x`) had no regression.
 **Caveat:** `1M 10% strided 4T Q = 8` was `0.943x` vs D-077 (`11.48 -> 12.18 ms`, still `1.73x` over pre-D-077 base), where hardware prefetch already streams near-sequential tiles.
-**Refs:** `rust/src/simd/mod.rs` (`prefetch_doc_in_tile`, `score_filtered_tracked_*`), `rust/src/simd/avx512.rs`, `rust/src/engine/mod.rs`, `bench/kill_sparse_batch.py`.
+**Refs:** `rust/src/simd/mod.rs` (`prefetch_doc_in_tile`, `score_filtered_tracked_*`), `rust/src/simd/avx512.rs`, `rust/src/engine/mod.rs`, [`bench/kill_sparse_batch.py`](https://github.com/mhcurylo/ultrafine/blob/bench-archive/bench/kill_sparse_batch.py).
 
 ## D-079 IMPLEMENTED: Hoist packed query tables out of x86 and i8mm batch kernels (2026-12-15)
 Amends D-019. Amends D-077.
@@ -542,7 +543,7 @@ Closes D-080. Amends D-077. Amends D-078.
 **Decision:** Implemented all three fixes, refining (1) from strict `strips >= n` to `strips * 2 > n` (`> 50%` worker utilization): (1) for `!clustered_filter` in `search_batch_mapped`, fall through to `scan_chunk_size_batch` (`m`-split) unless `m < BATCH_SPLIT_MIN_DOCS` (512) or query strips use more than half the `n` workers (`Q = 16` on 4 cores and `Q = 16, 24, 32` on 8 cores use `m`-split; `Q = 24` on 4 cores keeps 3 zero-merge strips), while `clustered_filter` stays on zero-merge query fan-out; (2) `prefetch_doc_in_tile` takes `cur_tile` and returns early on `tile.abs_diff(cur_tile) <= 2` (handles unsorted `allowed_ids`); (3) added `#[cfg(not(target_vendor = "apple"))] prefetch_read_l1(p.add(64))` inside `prefetch_doc_in_tile` to cover both 64 B halves of each 128 B subtile on x86 and Neoverse V2.
 **Why:** Verified with `cargo xtask verify --coverage` (99.05% Rust line coverage, 100.00% Python branch coverage; Lean zero-axiom 199 symbols), `cargo check --lib --target x86_64-unknown-linux-gnu` + `x86_64-apple-darwin`, and balanced interleaved A/B on 4 P cores (fanless MacBook Air, mmap readonly, identical hit IDs and score bits on every cell): `arxiv768_100k` (6 rounds) `NT 1% Q=16` `0.427 -> 0.405 ms` (`1.055x`), `Q=24` `0.524 -> 0.517 ms` (`1.013x`), `Q=8` `0.233 -> 0.228 ms` (`1.019x`), `Q=1` `1.006x` (`1T` `0.997x`), `1% clustered` `0.995x`–`1.013x`; `arxiv768_1m` (4 rounds) `Q=1` `0.998x`–`1.004x` across all filtered cells (`NT none` `1.001x`, `1T none` `12.453 -> 12.453 ms/q` mean), `10% 1T Q=8` `1.002x`, `10% NT Q=8` `11.342 -> 11.351 ms` (`0.999x`, D-078's `-5.7%` dip already absent on `27ecdb8` base), `1%` `0.988x`–`1.004x`; `divan` `6_scan_kernels::filtered` (`neon_dotprod`, 3 interleaved rounds): `filtered_10pct` `19.79 -> 19.70 µs` (`1.005x`), `filtered_50pct` `35.74 -> 35.18 µs` (`1.016x`).
 **Rejected:** Strict `strips >= n` (`0.917x` on `100k 1% NT Q=24`: 3 zero-merge query strips beat 4-way `m`-split); lowering `finish_search` parallel threshold below `FINISH_PAR_MIN_DOCS` (`0.972x` on `100k 1% NT Q=8`, still `0.927x` at `Q=24`).
-**Refs:** `rust/src/engine/mod.rs` (`search_batch_mapped`, `scan_chunk_size_batch`, `scan_partitions_batch`), `rust/src/simd/mod.rs` (`prefetch_doc_in_tile`, `score_filtered_tracked_*`), `rust/src/simd/avx512.rs`, `rust/tests/component_engine.rs`, `bench/kill_sparse_batch.py`.
+**Refs:** `rust/src/engine/mod.rs` (`search_batch_mapped`, `scan_chunk_size_batch`, `scan_partitions_batch`), `rust/src/simd/mod.rs` (`prefetch_doc_in_tile`, `score_filtered_tracked_*`), `rust/src/simd/avx512.rs`, `rust/tests/component_engine.rs`, [`bench/kill_sparse_batch.py`](https://github.com/mhcurylo/ultrafine/blob/bench-archive/bench/kill_sparse_batch.py).
 
 ## D-084 TABLED: On-disk format migration path (`migrate_dir`) for breaking `0.x` changes (2026-12-16)
 **Decision:** During `0.x`, on-disk formats (`manifest.json`, `UFW1` WAL, `UFV3` index, `UFP1` payloads, `store_state.bin`, `UFS1` sparse) may change between minor releases. Any release that bumps a format version will ship a documented, deterministic migration path—an explicit offline `migrate_dir(src, dst)` API (and CLI subcommand `ultrafine migrate`) that reads the previous format, writes a new directory via `upsert_exact` / rebuilt indexes, and checks `state_hash` parity—never silent in-place upgrades. Until a format version changes, `list_page` + `upsert_exact` is the supported logical export/import path.
@@ -615,7 +616,7 @@ Amends D-019. Amends D-020. Amends D-079.
 ## D-093 IMPLEMENTED: Batched performance bugs (2026-12-16)
 Closes D-088.
 **Decision:** All six fixes from D-088 are implemented with bit-identical hits, score bits, payloads, and certificates, zero on-disk format, public API, or Lean changes.
-**Why:** Verified with `cargo xtask verify --full --local-st` (Lean zero-axiom 199 clean symbols, 99.22% Rust line coverage, 100.00% Python statement and branch coverage, release wheel E2E, and `local_st`) and `run_beir_parity.py --datasets scifact nfcorpus` (`BEIR_PARITY_OK`). Local Apple M5 (`--cores 4`) benchmarks vs pre-D-088 baseline: `bench_batch_filters.py` (`arxiv768_100k`) `T=8` `12.13x` (`207.95 -> 17.14 ms` at `nq=256`, `T=100` `4.07x`, `T=1000` `2.16x`); `bench_sparse_hybrid.py` `scifact` sparse p50 `0.042 -> 0.029 ms` (`-30.2%`) and hybrid 4T `0.167 -> 0.132 ms` (`-21.0%`), `fiqa` sparse p50 `0.324 -> 0.201 ms` (`-37.8%`) and hybrid 4T `0.770 -> 0.592 ms` (`-23.0%`); `bench_standalone_systems.py` `filter_selectivity_cliff` `-7.2%` to `-16.4%`, `cold_start_mmap` load `29.02 -> 26.44 ms` (`100k x 1536d`) and `50.94 -> 48.23 ms` / RSS_1kq `607.0 -> 575.1 MB` (`1M x 128d`), `churn_compact` `compact_ms` `88.7 -> 58.1 ms` (`-34.5%` batched) and `90.1 -> 61.1 ms` (`-32.2%` every_op).
+**Why:** Verified with `cargo xtask verify --full --local-st` (Lean zero-axiom 199 clean symbols, 99.22% Rust line coverage, 100.00% Python statement and branch coverage, release wheel E2E, and `local_st`) and `run_beir_parity.py --datasets scifact nfcorpus` (`BEIR_PARITY_OK`). Local Apple M5 (`--cores 4`) benchmarks vs pre-D-088 baseline: [`bench_batch_filters.py`](https://github.com/mhcurylo/ultrafine/blob/bench-archive/bench/bench_batch_filters.py) (`arxiv768_100k`) `T=8` `12.13x` (`207.95 -> 17.14 ms` at `nq=256`, `T=100` `4.07x`, `T=1000` `2.16x`); `bench_sparse_hybrid.py` `scifact` sparse p50 `0.042 -> 0.029 ms` (`-30.2%`) and hybrid 4T `0.167 -> 0.132 ms` (`-21.0%`), `fiqa` sparse p50 `0.324 -> 0.201 ms` (`-37.8%`) and hybrid 4T `0.770 -> 0.592 ms` (`-23.0%`); `bench_standalone_systems.py` `filter_selectivity_cliff` `-7.2%` to `-16.4%`, `cold_start_mmap` load `29.02 -> 26.44 ms` (`100k x 1536d`) and `50.94 -> 48.23 ms` / RSS_1kq `607.0 -> 575.1 MB` (`1M x 128d`), `churn_compact` `compact_ms` `88.7 -> 58.1 ms` (`-34.5%` batched) and `90.1 -> 61.1 ms` (`-32.2%` every_op).
 **Refs:** `python/src/convert.rs`, `python/src/store.rs`, `python/tests/test_native_component.py`, `rust/src/engine/mod.rs`, `rust/src/engine/ufv.rs`, `rust/src/meta_index.rs`, `rust/src/payload.rs`, `rust/src/sparse.rs`, `rust/src/store/mod.rs`, `rust/src/store/search.rs`, `rust/tests/component_meta_index.rs`, `rust/tests/component_store.rs`, D-088.
 
 ## D-094 IMPLEMENTED: Masked unfiltered scan for sparse tombstones and TTL expiry (2026-12-16)
@@ -744,7 +745,7 @@ Amends D-006.
 **Why:** `fanout_sweep` on c4a-standard-8 (arm) and c4d-standard-8 (x86), arXiv 100k and 1M, 8 rotating allowed sets, 1,000 calls per cell. Single-thread cost per candidate: dense 21 / 15 ns (arm / x86), block 27–36 / 18 ns, random 235–440 / 230–320 ns. Fan-out breaks even at a 1T time of 50–75 µs on arm and 30–45 µs on x86 in every layout. That is m ≈ 1.5–2.5k for dense and block, and below 256 for random. Above break-even, 8T had the best p50 in every arm cell and in all but 3 x86 cells. The 8192 count keeps a 5% random filter (m = 4096–6144 of 100k) inline, though 8T is 3.5–3.9× faster on arm and 2.6–2.7× on x86.
 **Rejected:** A lower count cutoff: no single m fits, since random gains from 512 but dense loses at 1024. Graduated widths (2T/4T): never best on idle arm, and x86 2T p99 is worse than 1T (SMT siblings). A masked dense scan of the generation for single queries: it beats the gather only from 25–33% selectivity (x86 1T: 12–15%), close to the batch path's 30% (`DENSE_BATCH_MIN_FRAC`).
 **Kill test:** Both rules behind an `__internals` switch, on c4a-standard-8 and c4d-standard-8, arXiv 100k and 1M. (1) Idle: rerun `fanout_sweep` with the new rule; ids must be identical, and no cell may be more than 10% slower at p50 than the better of 1T and full width. (2) Load: open-loop single filtered queries from concurrent direct callers (random and block, m 512–16k) at 50/80/95% of capacity, with and without unfiltered Rig traffic (`bench_rig_concurrent --load`, extended with these callers). Kill if request p99 at 80% or 95% load is more than 10% worse than under the count rule on either VM in any mix; then test graduated widths under load before keeping any single-query change.
-**Refs:** commits 5f8e1c3 (`rust/examples/fanout_sweep.rs`, `bench/cloud/run_fanout.sh`, `SCAN_PAR_MIN_DOCS_OVERRIDE`), 7209555 (`FANOUT_ONLY`); `rust/src/engine/scan.rs` (`scan_chunk_size`); results in `bench/cache/cloud/{arm-8-fanout,x86-c4d-fanout}/fanout/` (gitignored); D-049, D-072.
+**Refs:** commits 5f8e1c3 ([`rust/examples/fanout_sweep.rs`](https://github.com/mhcurylo/ultrafine/blob/bench-archive/rust/examples/fanout_sweep.rs), [`bench/cloud/run_fanout.sh`](https://github.com/mhcurylo/ultrafine/blob/bench-archive/bench/cloud/run_fanout.sh), `SCAN_PAR_MIN_DOCS_OVERRIDE`), 7209555 (`FANOUT_ONLY`); `rust/src/engine/scan.rs` (`scan_chunk_size`); results in `bench/cache/cloud/{arm-8-fanout,x86-c4d-fanout}/fanout/` (gitignored); D-049, D-072.
 
 ## D-113 KILLED: Single-query Pass 1 keeps the `m >= 8192` count gate, not an estimate of single-thread time (2026-12-19)
 Closes D-112.
@@ -759,7 +760,7 @@ Closes D-112.
 **Why:** D-113: when the pool is idle, fan-out gains 1.5–3.9× on arm (random m = 512–6144), but splitting up front costs 20–50% of capacity under load. With caller-runs, the width follows idle threads. When the pool is busy, helpers start late, and the query runs on its caller at single-thread efficiency. With the global budget, a direct caller also stops sleeping while the pool works. The count rule has its own tail: at 95% mixed load, unfiltered waves of 8 reached p99 35–402 ms on arm, against 7–9 ms at 80%, with 8 inline callers and the waves' fan-out sharing 8 cores. Prior art: morsel-driven parallelism (Leis et al., SIGMOD 2014; DuckDB, Umbra); Java's `CallerRunsPolicy`.
 **Kill test:** First a local M5 check that the 80% collapse is gone. Then c4a-standard-8, then c4d-standard-8, arXiv 100k and 1M (`bench/cloud/run_fanout.sh`, `LOAD=1`). Idle `fanout_sweep`: within 1.10× of the better of inline and forced whole-pool p50 in every cell. `fanout_load` at 80% and 95% load: filtered and unfiltered p99 at most 1.10× the count rule in every mix. Kill if either fails.
 **Open:** morsel size; the cost of no-op helpers under load (up to `n - 1` per query); helper wake-up latency at idle; whether batches should use the same scheme.
-**Refs:** `rust/examples/fanout_sweep.rs`, `rust/examples/fanout_load.rs`, `bench/cloud/run_fanout.sh`; D-049, D-075, D-113.
+**Refs:** [`rust/examples/fanout_sweep.rs`](https://github.com/mhcurylo/ultrafine/blob/bench-archive/rust/examples/fanout_sweep.rs), `rust/examples/fanout_load.rs`, [`bench/cloud/run_fanout.sh`](https://github.com/mhcurylo/ultrafine/blob/bench-archive/bench/cloud/run_fanout.sh); D-049, D-075, D-113.
 
 ## D-115 KILLED: Single-query Pass 1 keeps the fixed `m >= 8192` gate; no load-aware or caller-runs fan-out (2026-12-19)
 Closes D-114.
@@ -770,7 +771,7 @@ Closes D-114.
 D-114's helpers wake the same pool workers, so a morsel scan would pay the same costs.
 **Rejected:** the occupancy gate and the solo gate (above).
 **Revive if:** a target serves single queries with idle cores most of the time (load below about 30%) and needs lower latency there, or a pool can run a query without waking sleeping workers.
-**Refs:** 4513c35 (both gates), revert 83b0e42; `rust/examples/fanout_load.rs`, `bench/cloud/run_fanout.sh` (`LOAD_GATES`); results in `bench/cache/cloud/arm-8-solo/fanout/load.md` and `bench/cache/mac-4/occ/` (gitignored); D-113.
+**Refs:** 4513c35 (both gates), revert 83b0e42; `rust/examples/fanout_load.rs`, [`bench/cloud/run_fanout.sh`](https://github.com/mhcurylo/ultrafine/blob/bench-archive/bench/cloud/run_fanout.sh) (`LOAD_GATES`); results in `bench/cache/cloud/arm-8-solo/fanout/load.md` and `bench/cache/mac-4/occ/` (gitignored); D-113.
 
 ## D-116 IMPLEMENTED: Opt-in store reorder by one indexed payload field (`cluster_by`) (2026-12-19)
 Closes D-086.
@@ -1028,7 +1029,7 @@ Amends D-122.
 Amends D-144. Amends D-146. Amends D-147.
 **Decision:** Add `c4-standard-8` (Xeon 8581C, 4 threads) to the machines of all three kill tests. The keep and kill thresholds are unchanged and apply to `c4` too.
 **Why:** The three entries name only c4a and c4d, and Intel reads 1M-doc stores differently from AMD (D-149). For D-146, 0.4.0 on c4, arXiv 1M, unfiltered, 4 callers: 59 / 334 ms p50 / p99 at 51 QPS by default, 80 / 81 ms at 50 QPS with `threads=1`. A batch of 8 took 33 ms (about 243 QPS; 0.3.2, another VM).
-**Refs:** `bench/runs/2026-12-23T0316Z-x86-c4-c4545acc4a`, `bench/runs/2026-12-22T0934Z-x86-c4-a9f5609763` (`t4/batch_competitors.json`).
+**Refs:** `bench/runs/2026-12-23T0316Z-x86-c4-c4545acc4a`, [`bench/runs/2026-12-22T0934Z-x86-c4-a9f5609763`](https://github.com/mhcurylo/ultrafine/tree/bench-archive/bench/runs/2026-12-22T0934Z-x86-c4-a9f5609763) (`t4/batch_competitors.json`).
 
 ## D-149 PROPOSED: Software prefetch in the unfiltered single-query scan on x86 (2026-12-23)
 **Decision:** `score_tiles_tracked_avx512vnni` hints the codes, zero points and steps a fixed distance ahead of the tile it scores. Only the filtered paths prefetch today (D-078, D-083). D-082 tabled deeper prefetch for gathers, not for this scan. No format, result or certificate change.
@@ -1173,7 +1174,7 @@ Closes D-141. Amends D-104 (fold cost of a unique-keyword index).
 **Known costs:** `eq` count p99 on unique keys 0.38 -> 0.46 us in memory; D-141's 10% rule was applied to searches. An in-memory write that no reader shares and that triggers a rebuild takes about 17 ms at 1M unique keys (0.4 ms before), once per about 125k changes, under the store lock.
 **Not measured:** x86 and arm64 servers; open-loop p99 with concurrent writers.
 **Revive if:** the rebuild shows in open-loop request p99 (move it to `fold_deltas`, as for D-117).
-**Refs:** `rust/src/filter/index/keyword.rs` (`KeywordKeys`), `rust/examples/keyword_index.rs` (the A/B harness), `near_unique_keywords_match_brute_force` in `rust/src/filter/index/tests.rs`; branch [`keyword-12byte`](https://github.com/mhcurylo/ultrafine/tree/keyword-12byte) at `2eee1f8`: the rejected 12-byte form and its kill test (`rust/examples/keyword_index_kill.rs`, run with `mem 1000000 64 0`, `disk 1000000 64 1000` and `disk 200000 64 8000`); D-044, D-071, D-104, D-117, D-141.
+**Refs:** `rust/src/filter/index/keyword.rs` (`KeywordKeys`), [`rust/examples/keyword_index.rs`](https://github.com/mhcurylo/ultrafine/blob/bench-archive/rust/examples/keyword_index.rs) (the A/B harness), `near_unique_keywords_match_brute_force` in `rust/src/filter/index/tests.rs`; branch [`keyword-12byte`](https://github.com/mhcurylo/ultrafine/tree/keyword-12byte) at `2eee1f8`: the rejected 12-byte form and its kill test (`rust/examples/keyword_index_kill.rs`, run with `mem 1000000 64 0`, `disk 1000000 64 1000` and `disk 200000 64 8000`); D-044, D-071, D-104, D-117, D-141.
 
 ## D-167 ACCEPTED: Tile-level fast-reject for L2 and Dot scans from block-128 norm bounds (2026-12-23)
 Closes D-156.
@@ -1198,7 +1199,7 @@ Closes D-167.
 **Decision:** Merged as D-167 describes.
 **Why:** D-167's condition holds. c4, builds with functions aligned to 64 bytes, 12 alternating rounds, `Q=1` p50, 1T / all cores: Cosine 0.995x / 1.014x on SIFT 1M and 0.998x / 0.998x with scaled norms, so the losses in D-167 were noise or code placement. SIFT 1M L2 1.54x / 1.47x, Dot 1.46x / 1.38x (3 rounds).
 **Known costs:** L2 with norms scaled 0.5 to 1.5 inside every block, same builds: 0.98x / 0.95x; the losses in D-167 stand.
-**Refs:** `push_tiles` in `rust/src/engine/metric.rs`, `rust/examples/metric_ab.rs`; D-156, D-167.
+**Refs:** `push_tiles` in `rust/src/engine/metric.rs`, [`rust/examples/metric_ab.rs`](https://github.com/mhcurylo/ultrafine/blob/bench-archive/rust/examples/metric_ab.rs); D-156, D-167.
 
 ## D-170 KILLED: Row-major doc-contiguous `u8` INT8 layout in place of the `UFV3` tiles (2026-12-24)
 Closes D-157.
@@ -1222,7 +1223,7 @@ Concerns D-020, D-158, D-165 and D-170.
 **Decision:** Recheck the four entries with the `kill-test` skill and `rust/examples/kill_test`, the cheapest first. One closing entry gives each a verdict: stands, overturned, or a new PROPOSED entry. Rules set before the original runs stay as they were.
 - **D-020, no run.** Its reason for closing the x86 batch kernels, "the shared epilogue dominates, so no hoist can win", did not hold: D-154 changed the epilogue and gained 15% to 79% on AVX-512 at `Q=8`. Record that, and check whether D-099 and D-154 also cover AVX2. Its other three items are not in question.
 - **D-165, no run.** Rechecked on c4d with hardware counters: about 1.09x in cache (4,096 × 768), 0.85x to 0.98x from memory with the same 2 KB prefetch. Expected verdict: stands. Why it stalls from memory is not known.
-- **D-170, c4 and c4d.** The cell that decided it, arXiv 1M `Q=8` at 1T, was 0.84x on one c4 host and 1.18x on another. Repeat it on three c4 hosts, with each host's memory bandwidth (`bench/cloud/mem_probe.sh`) and two builds. Its `Q=1` losses, down to 0.97x on c4 and 0.96x on c4d, also break D-157's 2% limit, so repeat those too: the kill stands if either loss does.
+- **D-170, c4 and c4d.** The cell that decided it, arXiv 1M `Q=8` at 1T, was 0.84x on one c4 host and 1.18x on another. Repeat it on three c4 hosts, with each host's memory bandwidth ([`bench/cloud/mem_probe.sh`](https://github.com/mhcurylo/ultrafine/blob/bench-archive/bench/cloud/mem_probe.sh)) and two builds. Its `Q=1` losses, down to 0.97x on c4 and 0.96x on c4d, also break D-157's 2% limit, so repeat those too: the kill stands if either loss does.
 - **D-158, last.** Measured only on one thread of an M5, and no prototype is named. Build one kernel without `vsub`, as its Revive line asks, and run it on c4 and c4a. Stop unless it beats `UFV3` by 20% there.
 **Why:** One of the four is known to be wrong in part, and two were decided by a single host or a single Mac. D-156 is the pattern: it ruled out cosine from a `Q=1` run on a Mac, and batches were not measured.
 **Rejected:** Rechecking every KILLED entry: most rest on geometry, load tests or API reasons that counters do not touch.
@@ -1336,7 +1337,7 @@ Amends D-131 and D-132, which keep old readers out of the engine.
 **Decision:** Sweep on c4d, c4 and c4a, idle and with one caller per core: (1) when a scan is split across threads (`SCAN_PAR_MIN_DOCS` 8192, `BATCH_SPLIT_MIN_DOCS` 512, `FINISH_PAR_MIN_DOCS` 4096, the clustered rule for batches); (2) the batch sizes 8 and 64 of the Rig adapter (D-097, D-100); (3) the 16 docs of a skip and `BOUND_DOCS` 128; (4) `GATHER_AHEAD` 8 and `RUN_DOCS` 32; (5) the separate x86 path for one query of up to 128 dims, which goes unless short vectors need it.
 **Why:** Scoring a scattered doc costs a third to a tenth of what it did, so the balance between work and the cost of a split has moved. At 1M docs with a 1% filter, splitting one query over all cores gains 1.4x on c4d and 1.9x to 2.3x on c4 and c4a, against 2x to 4x on tiles. With one caller per core, not splitting is 1.3x to 1.5x faster.
 **Rejected:** load-aware and time-based limits; they stay closed (D-113, D-115, D-118, D-119, D-122).
-**Refs:** `rust/src/engine/scan.rs`, `rust/src/engine/segments.rs`, `rust/examples/fanout_sweep.rs`, `rust/examples/fanout_load.rs`; D-180.
+**Refs:** `rust/src/engine/scan.rs`, `rust/src/engine/segments.rs`, [`rust/examples/fanout_sweep.rs`](https://github.com/mhcurylo/ultrafine/blob/bench-archive/rust/examples/fanout_sweep.rs), `rust/examples/fanout_load.rs`; D-180.
 
 ## D-184 KILLED: The 4+4 bit split of the INT8 codes (2026-12-26)
 Closes D-179.
@@ -1425,7 +1426,7 @@ Closes item 1 of D-183.
 **What limits it:** Probably the total CPU time: a finer split costs more of it (shares below 8 queries lose the 8-query kernel, whole-query shares read the candidates once per thread). It pays only while cores are idle. Counters were not read.
 **Not measured:** load on c4a (idle only); a second c4 host; 8 threads under load; L2 and Dot; several segments. The timings were taken on `79c2a1b`. Later code scans a contiguous filter like an unfiltered range and gathers scattered docs with fewer instructions, so the contiguous cells are the least certain.
 **Revive if:** a split no longer adds CPU time, or searches know how many cores are free without the costs found in D-115 and D-119.
-**Refs:** `rust/examples/fanout_sweep.rs`, `rust/examples/fanout_load.rs`, `bench/cloud/run_fanout.sh`; local commit `90d8cba` (prototype), not pushed; D-113, D-122, D-183.
+**Refs:** [`rust/examples/fanout_sweep.rs`](https://github.com/mhcurylo/ultrafine/blob/bench-archive/rust/examples/fanout_sweep.rs), `rust/examples/fanout_load.rs`, [`bench/cloud/run_fanout.sh`](https://github.com/mhcurylo/ultrafine/blob/bench-archive/bench/cloud/run_fanout.sh); local commit `90d8cba` (prototype), not pushed; D-113, D-122, D-183.
 
 ## D-194 KILLED: No new values for the skip, bound, gather and Rig batch constants on the row layout (2026-12-27)
 Closes items 2, 3 and 4 of D-183. Item 1 is closed by D-193, item 5 by D-192.

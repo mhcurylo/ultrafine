@@ -1,4 +1,4 @@
-//! D-042: `search_hybrid` equals brute force over the exact key `w_d·D + w_s·S_REF²·S`
+//! `search_hybrid` equals brute force over the exact key `w_d·D + w_s·S_REF²·S`
 //! (D: exact `INT16`-ref dot, S: exact sparse score) with (key desc, id asc), across filters,
 //! TTL, deletes, overwrites, compaction, tie policies and extreme weights.
 

@@ -9,7 +9,8 @@ package ultrafine where
 lean_lib Ultrafine where
   roots := #[`Ultrafine]
 
-/-- The `blurLt` toy model; not part of the engine proofs. -/
+/-- `blurLt`, the order of finite resolution that the project started from. No engine proof
+    imports it. -/
 @[default_target]
 lean_lib Blur where
   roots := #[`Blur]

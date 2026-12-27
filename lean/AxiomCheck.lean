@@ -6,7 +6,7 @@ import Ultrafine.Spec
 
 open Ultrafine Blur
 
-/-! ## Constructive Zero-Axiom Audit Across Stage 1 (M1–M4)
+/-! ## Constructive Zero-Axiom Audit
     Every symbol below must print `does not depend on any axioms`. -/
 
 -- Core & Regime 0 (`Blur/Core.lean`)
@@ -744,7 +744,7 @@ open Ultrafine Blur
 #eval decide (intervalLt ⟨1, 1⟩ ⟨2, 0⟩)         -- false
 #eval decide (intervalIndiff ⟨1, 0⟩ ⟨1, 1⟩)     -- true
 
--- Stage 2.1 `certifyTop1` boundary tests:
+-- `certifyTop1` boundary tests:
 #eval certifyTop1 []                                                -- empty
 #eval certifyTop1 [⟨10, 2⟩]                                         -- certifiedSafe 0 ⟨10, 2⟩
 #eval certifyTop1 [⟨10, 1⟩, ⟨15, 1⟩, ⟨8, 2⟩]                        -- certifiedSafe 1 ⟨15, 1⟩
@@ -754,7 +754,7 @@ open Ultrafine Blur
 #eval certifyTop1 [⟨0, 0⟩, ⟨10, 1⟩, ⟨6, 0⟩, ⟨0, 5⟩]                 -- certifiedSafe 1 ⟨10, 1⟩
 #eval certifyTop1 (uniformizeErr [⟨0, 0⟩, ⟨10, 1⟩, ⟨6, 0⟩, ⟨0, 5⟩]) -- ambiguous 1 ⟨10, 5⟩ [0, 2, 3]
 
--- Stage 3 `certifyTopK` boundary tests (sureWinners, boundary):
+-- `certifyTopK` boundary tests (sureWinners, boundary):
 #eval let r := certifyTopK 2 [⟨100, 2⟩, ⟨90, 2⟩, ⟨50, 2⟩, ⟨40, 2⟩]; (r.sureWinners, r.boundary)
 -- ([0, 1], [])
 #eval let r := certifyTopK 2 [⟨100, 2⟩, ⟨60, 5⟩, ⟨58, 5⟩, ⟨10, 2⟩]; (r.sureWinners, r.boundary)

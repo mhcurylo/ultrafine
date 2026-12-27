@@ -281,8 +281,6 @@ impl StoreInner {
         self.side_fold_due(self.sparse.delta_len())
     }
 
-    /// Single choke point for every mutation: rejects writes once the store is closed.
-    /// Also rejects writes on stores opened with `StoreOptions::open_readonly`.
     /// Slot of `id` if it is live and not expired at the store clock's `now`.
     pub(super) fn visible_slot(&self, id: RecordId) -> Option<usize> {
         let slot = self.slot_of(id)?;
@@ -308,6 +306,9 @@ impl StoreInner {
         Ok(())
     }
 
+    /// Single choke point for every mutation: refuses writes once a WAL write, sync or
+    /// checkpoint failed, once the store is closed, and on stores opened with
+    /// `StoreOptions::open_readonly`.
     pub(super) fn ensure_writable(&self) -> Result<()> {
         self.wal_sync.check()?;
         self.ensure_open()?;

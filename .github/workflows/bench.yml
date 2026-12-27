@@ -125,11 +125,8 @@ jobs:
           cargo build --release -p rig-ultrafine --example bench_rig_vs_inmemory
           bench/.venv/bin/python bench/run_pinned.py --cores 2 -- \
             cargo run --release -p rig-ultrafine --example bench_rig_vs_inmemory
-          bench/.venv/bin/python bench/plot_presentation.py
 
       - uses: actions/upload-artifact@v7
         with:
           name: full-benchmark-results-${{ inputs.scale || '100k' }}
-          path: |
-            bench/cache/v2_*.json
-            bench/docs/charts/*.png
+          path: bench/cache/v2_*.json

@@ -1,4 +1,4 @@
-"""Per-pass timing of today's INT8 engine (roadmap step 9 baseline): where does a query spend
+"""Per-pass timing of the INT8 engine: where does a query spend
 its time? First-pass in-RAM quantized scan vs stage-1.5 refine vs second-pass exact INT16 reads
 from the mmap, at 1 thread (`threads=1`) and `--cores` (default 4) with `threads=None`,
 warm and cold.

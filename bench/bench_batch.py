@@ -1,4 +1,4 @@
-"""Batched-query throughput (roadmap step 7): the engine's `search_batch` in micro-batches of Q
+"""Batched-query throughput: the engine's `search_batch` in micro-batches of Q
 against a loop of single-query `search`, warm, at 1 thread (`threads=1`) and `--cores`
 (default 5) with `threads=None`. Results must be identical (checked on every query).
 

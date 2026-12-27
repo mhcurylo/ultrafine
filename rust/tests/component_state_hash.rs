@@ -1,4 +1,4 @@
-//! `VerifiedStore::state_hash` (roadmap 16a): invariance under physical layout, sensitivity to
+//! `VerifiedStore::state_hash`: invariance under physical layout, sensitivity to
 //! every logical field, and a golden corpus pinned across architectures.
 
 use crate::ids;

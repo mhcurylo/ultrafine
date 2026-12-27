@@ -468,7 +468,7 @@ impl VerifiedStore {
         Ok(guard.last_seq)
     }
 
-    /// Compact tombstones and hybrid `MmapPlusDelta` into a dense contiguous index.
+    /// Rewrite the store without its deleted records, as one contiguous index.
     ///
     /// Searches keep running while the new generation is written and its manifest renamed into
     /// place; they wait only for the swap in memory. Writes wait for the whole compaction.

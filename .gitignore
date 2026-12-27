@@ -9,13 +9,13 @@ cpu.lock
 lean/.lake/
 lean/build/
 
-# Stage 2.2 Benchmark
+# Benchmarks
 bench/.venv/
 bench/cache/
 bench/__pycache__/
 .qdrant-initialized
 
-# Stage 3 Rust + Python Engine
+# Rust and Python builds
 rust/target/
 python/target/
 python/ultrafine_vec/**/__pycache__/

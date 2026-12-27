@@ -1,4 +1,4 @@
-"""Cache real SPLADE sparse vectors for a BEIR dataset (D-033: real sparse / hybrid baseline).
+"""Cache real SPLADE sparse vectors for a BEIR dataset.
 
 Model: `naver/splade-cocondenser-ensembledistil` (sentence-transformers `SparseEncoder`), docs
 truncated at 256 tokens. Output `bench/cache/<dataset>__splade.npz` holds CSR arrays for queries

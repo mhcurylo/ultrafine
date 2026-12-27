@@ -1,11 +1,11 @@
-//! Roadmap 16: cross-architecture golden search fixture. Every CI architecture (x86_64 with
+//! Cross-architecture golden search fixture. Every CI architecture (x86_64 with
 //! its AVX2 / AVX-512 tiers, aarch64 NEON) must produce bit-identical search results: hit ids,
 //! score and raw-score bits, and every certificate field (sure winners, boundary, exact reads,
 //! pruned, boundary-empty flag, tau, sigma). The input is exact dyadic floats from integer PRNG bits
-//! (no libm), so ingest is identical everywhere; the 16a golden `state_hash` pins that part.
+//! (no libm), so ingest is identical everywhere; the golden `state_hash` pins that part.
 //! Changing a golden value means search semantics changed: update deliberately.
 //!
-//! MMR re-ranks its candidate pool in f64 (D-022's one float exception). Rust never contracts
+//! MMR re-ranks its candidate pool in f64 (the one float exception). Rust never contracts
 //! float expressions into FMA and `sqrt` / `/` are correctly rounded, so it should be bit-identical
 //! too; `golden_mmr_transcript` checks that rather than assuming it.
 

@@ -1,4 +1,4 @@
-//! Concurrent Rig `top_n` on one shared store (D-050 / D-057), plus the cloud-run sweeps (D-058).
+//! Concurrent Rig `top_n` on one shared store, plus the cloud-run sweeps.
 //!
 //! Every timing goes through the path `rig-ultrafine` uses in production: a Tokio runtime,
 //! store work in `spawn_blocking`, the adapter's `SearchOptions`, one store with one thread budget.
@@ -17,7 +17,7 @@
 //! a wave (Q = 1: `search`; Q > 1: `search_batch`) on the whole budget. Batch p50 / p99,
 //! ms per query, QPS, and table bytes / batch p50 (the Pass-1 bandwidth the batch achieved).
 //!
-//! **`--slots 1,2,4`**: D-058 emulated without adapter changes: `s` concurrent `spawn_blocking`
+//! **`--slots 1,2,4`**: several drain slots, emulated without adapter changes: `s` concurrent `spawn_blocking`
 //! loops, each running batches of 8 with `SearchOptions.threads = cores / s` on the one store
 //! pool, as drain slots inside the adapter would. Aggregate QPS and batch p50 / p99.
 //!
@@ -30,7 +30,7 @@
 //! and the sender's lag p99 / max (how late it sent; a row whose p99 exceeds 0.25 ms is marked
 //! `sender late: rerun`: the machine stalled, so the tail is not the engine's).
 //! At least 1,000 requests per point (`--seconds` is stretched for low rates). With `--slots`,
-//! the same rates are also served by emulated drain slots (D-058 under live load): one shared
+//! the same rates are also served by emulated drain slots (under live load): one shared
 //! queue, `s` drain loops each taking up to 8 waiting requests as one wave on `cores / s`
 //! threads; the `1 slot` row checks the emulation against the real adapter row.
 //! **`--auto-slots MAX`** adds a load-adaptive server to the open loop: the 1-slot coalescer at
@@ -79,7 +79,7 @@ const PER_CONFIG: usize = 640;
 /// Open loop: a row whose sender p99 lag exceeds this is flagged as a machine stall.
 const SENDER_LATE_MS: f64 = 0.25;
 /// `--hold-frac F`: the emulated drains' coalescing wait, as a fraction of the last scan. The
-/// adapter waits 0 (D-074); a nonzero value emulates a coalescing wait (D-057 measured 1/4).
+/// adapter waits 0; a nonzero value emulates a coalescing wait.
 static HOLD_FRAC: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
 /// `--sender-cpu N` (Linux): pin the open-loop sender to a CPU outside the server's set, so it
 /// never waits behind a scan.
@@ -372,7 +372,7 @@ fn submit_adapter(rig: &UltrafineVectorStore, want_doc: &Arc<Vec<Vec<String>>>) 
     })
 }
 
-/// D-058 emulated under live load, mirroring the adapter's drain (`coalesce.rs`) per slot:
+/// Drain slots emulated under live load, mirroring the adapter's drain (`coalesce.rs`) per slot:
 /// one shared queue, `slots` drain threads; each waits briefly (at most a quarter of its last
 /// scan) for as many requests as its last wave had, takes up to `MAX_WAVE`, and runs them as
 /// one wave with the adapter's options and a `threads` cap. With `slots = 1` and no cap it is
@@ -468,7 +468,7 @@ impl SlotServer {
     }
 }
 
-/// Load-adaptive slots (D-058 under overload only): one shared queue, up to `max` drain threads
+/// Load-adaptive slots (under overload only): one shared queue, up to `max` drain threads
 /// that open slots under backlog and close them when it clears. No timers: the queue depth
 /// decides. A drain may start a wave when
 /// - no other drain is scanning or holding the coalescing wait: it is the *base* drain, exactly

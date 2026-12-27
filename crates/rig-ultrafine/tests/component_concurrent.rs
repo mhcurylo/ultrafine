@@ -1,4 +1,4 @@
-//! D-050: concurrent `top_n` through the coalescer equals sequential `top_n`, bit for bit,
+//! Concurrent `top_n` through the coalescer equals sequential `top_n`, bit for bit,
 //! with filtered queries, mixed `k` and thresholds, cancelled callers, and writers running.
 
 use std::collections::HashMap;

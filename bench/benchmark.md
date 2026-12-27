@@ -7,6 +7,8 @@ every number there cites a run directory under `runs/`.
 
 - Every published run is kept in `bench/runs/<UTC start>-<arch>-<commit>/`, written by
   `python3 bench/runs.py archive <run dir> <arch>`. `bench/cache/` is scratch and is not committed.
+  Runs of releases before 0.4.0 are on the branch
+  [`bench-archive`](https://github.com/mhcurylo/ultrafine/tree/bench-archive/bench/runs).
   `<arch>`: ISA and machine, e.g. `arm64-c4a`, `x86-c4` (Intel), `x86-c4d` (AMD), `arm64-m5` (Mac).
 - Each run directory holds `manifest.json`, `machine.txt` (lscpu, NUMA, kernel, commit),
   `versions.txt` (commit, dirty file count, server versions, every package pinned in the bench venv), `run.log`, and one

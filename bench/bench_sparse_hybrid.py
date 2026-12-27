@@ -1,4 +1,4 @@
-"""Real SPLADE sparse and dense+sparse hybrid search (D-033): ultrafine vs Qdrant Edge
+"""Real SPLADE sparse and dense+sparse hybrid search: ultrafine vs Qdrant Edge
 (in-process) on BEIR corpora encoded by `embed_beir.py` (bge-small, dense) and `embed_splade.py`
 (`naver/splade-cocondenser-ensembledistil`, sparse).
 

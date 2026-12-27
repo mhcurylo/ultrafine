@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Stage 2.2 Real RAG Quantization Benchmark through compiled Lean 4 `ultrafine-guard`.
+"""Top-1 certification of quantized BEIR retrieval by the compiled Lean `ultrafine-guard`, without the
+Rust engine: how often quantization changes the best document, and how often the Fishburn interval
+order and the uniform semiorder can prove that it did not.
 
 Protocol:
   1. Load cached L2-normalized FP32 embeddings (BAAI/bge-small-en-v1.5) for BEIR scifact / nfcorpus.

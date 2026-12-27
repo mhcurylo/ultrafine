@@ -1554,7 +1554,7 @@ fn d090_tile_parallel_compact_matches_inline_and_aligned_fast_path() {
     assert!(!out_dir.exists());
 }
 
-/// D-091: When every live record has a unique dedup key (`doc_id.unwrap_or(id)`),
+/// When every live record has a unique dedup key (`doc_id.unwrap_or(id)`),
 /// `dedup_by_doc_id: true` skips `4*k` overfetch (`cert.k == opts.k`) and matches
 /// `dedup_by_doc_id: false` bit-for-bit; duplicates, mixed `Some`/`None` collisions,
 /// and legacy manifests remain exact across updates, deletes, WAL replay, and compaction.

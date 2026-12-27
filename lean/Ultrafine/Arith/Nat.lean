@@ -1,5 +1,5 @@
 /-
-Zero-axiom `Nat` arithmetic, division, and power helpers for Ultrafine Stage 1.
+Zero-axiom `Nat` arithmetic, division, and power helpers.
 Every lemma here avoids `Init` theorems that pull in `propext` (e.g. `omega`,
 `Nat.div_le_div_right`, `Nat.add_div_right`, `Nat.mul_assoc`, `Nat.sub_add_cancel`).
 -/

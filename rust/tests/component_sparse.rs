@@ -1,4 +1,4 @@
-//! Roadmap 12: sparse vectors in the store. `search_sparse` equals brute force over the
+//! Sparse vectors in the store. `search_sparse` equals brute force over the
 //! visible records across WAL replay, checkpoints, compaction, overwrites, `update`, filters,
 //! TTL and `clear`; the scale is fixed per collection; `state_hash` covers the sparse part.
 

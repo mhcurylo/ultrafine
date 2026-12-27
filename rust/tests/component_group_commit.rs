@@ -1,4 +1,4 @@
-//! Roadmap 14: group-commit WAL, crash-atomic calls, poisoning, lossy-policy syncs.
+//! Group-commit WAL, crash-atomic calls, poisoning, lossy-policy syncs.
 //!
 //! The sync-failure injector (`inject_sync_failure`, test builds only) and the sync counter are
 //! process-wide. nextest runs every test in its own process; plain `cargo test` runs them as

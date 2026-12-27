@@ -1,4 +1,4 @@
-//! D-049 thread control: every `(store budget, query cap)` pair returns bit-identical results.
+//! Thread control: every `(store budget, query cap)` pair returns bit-identical results.
 //!
 //! The store's budget decides which pool a scan runs in and the query's cap decides how many
 //! chunks it is cut into (fine-grained with the whole pool, exactly `k` with a cap `k`), so

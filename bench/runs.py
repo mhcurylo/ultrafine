@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parent.parent
 RUNS = ROOT / "bench" / "runs"
 # import name -> uv.lock package, for imports whose names differ
 ALIASES = {"faiss": "faiss-cpu", "mem0": "mem0ai", "llama_index": "llama-index-core", "psycopg": "psycopg", "qdrant_edge": "qdrant-edge-py"}
-NOT_COMPETITORS = {"numpy", "psutil", "matplotlib", "h5py", "pyarrow", "torch", "transformers", "huggingface-hub",
+NOT_COMPETITORS = {"numpy", "psutil", "h5py", "pyarrow", "torch", "transformers", "huggingface-hub",
                    "ultrafine-vec", "qdrant-client"}  # qdrant-client: reported with the server below
 SERVERS = {"start_qdrant": "qdrant", "postgres": "postgres"}  # marker in source -> server name in versions
 

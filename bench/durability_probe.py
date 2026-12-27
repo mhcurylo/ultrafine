@@ -1,4 +1,4 @@
-"""What does an acknowledged single-row write cost, and does it survive `kill -9`? (D-032 audit)
+"""What does an acknowledged single-row write cost, and does it survive `kill -9`?
 
 For each system: a child process does `--n` single-row writes (printing ACK after each), the
 parent SIGKILLs the writer (for Qdrant: the server) after the last ACK, reopens the data in a

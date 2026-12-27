@@ -641,7 +641,7 @@ theorem purge_sound_at {Id Vec Pl : Type} [DecidableEq Id] (alive : Nat → Pl �
       rw [ha] at this
       cases this
 
-/-- The roadmap form: `lookupAt t (purge t s) = lookupAt t s`. -/
+/-- `lookupAt t (purge t s) = lookupAt t s`. -/
 theorem purge_sound_now {Id Vec Pl : Type} [DecidableEq Id] (alive : Nat → Pl → Bool)
     (t : Nat) (s : WalStore Id Vec Pl) (q : Id) :
     lookupAt alive t (purge alive t s) q = lookupAt alive t s q :=

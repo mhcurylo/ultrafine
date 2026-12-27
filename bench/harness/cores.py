@@ -1,5 +1,5 @@
 """Core budgets: pin a process to `n` performance cores, cap every library thread pool, measure
-the CPU the process tree actually used, and run each budget in its own process (D-030, D-032).
+the CPU the process tree actually used, and run each budget in its own process.
 
 - Linux: `sched_setaffinity` to the first `n` allowed CPUs. Threads and child processes (Qdrant,
   Postgres, Rust binaries) inherit it, so the kernel enforces the budget.

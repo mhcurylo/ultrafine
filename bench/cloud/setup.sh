@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fresh Ubuntu 24.04 VM -> bench venv with ultrafine_vec, the Rig examples, perf, and the
 # arXiv 1M / 100k stores in bench/cache/cloud/. Stops on the first error.
-#   env: FANOUT_ONLY=1 skips the Rig example and rig-bench builds (run_fanout.sh needs neither).
+#   env: FANOUT_ONLY=1 skips the Rig example and rig-bench builds (run_release_ab.sh needs neither).
 #        STANDARD_ONLY=1 skips what only the on-demand steps of run_stage4.sh read: the example
 #        programs and the arXiv stores. run_stage4.sh sets it when ONLY is empty.
 #        DATASETS (default arxiv768_1m): the `fetch_datasets_v2.py --only` names to fetch; the 100k
