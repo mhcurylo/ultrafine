@@ -25,6 +25,16 @@ ultrafine returns the same ids, in the same order, with the same score bits, for
 - **Low RAM, no graph to build:** Block-32 `INT8` codes live in RAM with exact `INT16` codes memory-mapped on disk—roughly 3.5× less index RAM than `FP32` flat scans. A 1M × 768 store with a payload index is built, saved and reopened in 15–28 s on one thread.
 - **Exact hybrid search in one dependency:** Dense vector search, exact sparse search (SPLADE, BM25 weights), and exact integer Reciprocal Rank Fusion (`rrf_fuse`) in a single embedded store.
 
+## That sounds great! Should I use ultrafine in production?
+
+If you are feeling adventurous!
+
+ultrafine-vec is a fresh, single-maintainer database built as an experiment in full AI codegen under tight mechanical constraints (zero-axiom Lean 4 proofs, brute-force oracles, cross-CPU determinism checks, good test coverage with prop tests).
+
+It is a great fit for speeding up your test suite or running a low-memory store for a side project or local Rig setup.
+
+If you do take it to production, give me a shout—I'm happy to fix bugs or build out a feature — just be ready to fork, because the bus factor here is 1.
+
 ## Install
 
 ### Python
