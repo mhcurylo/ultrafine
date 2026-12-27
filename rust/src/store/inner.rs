@@ -3,9 +3,10 @@
 use super::chunks::{self, DiskLayout};
 use super::ids::LazyIds;
 use super::options::Durability;
-use super::persist::{fresh_layout_epoch, write_segment};
+use super::persist::{fresh_layout_epoch, map_written, write_segment};
 use super::types::ExactVector;
 use super::vectors::Vectors;
+use crate::disk::checksum::read_checksums;
 use crate::disk::config::{FsyncPolicy, StoreConfig};
 use crate::disk::manifest::{
     FORMAT_VERSION, Manifest, Staging, cleanup_orphaned_files, gen_dir_name, next_gen_id,
@@ -13,7 +14,7 @@ use crate::disk::manifest::{
 };
 use crate::disk::segment::Segment;
 use crate::disk::wal::{WalOp, WalSync, WalWriter};
-use crate::engine::{DocRec, UfvCheck, VerifiedIndex, padded_dim_for, u_sq_bound};
+use crate::engine::{DocRec, VerifiedIndex, padded_dim_for, u_sq_bound};
 use crate::error::{Result, UltrafineError};
 use crate::filter::index::MetaLayers;
 use crate::payload::{PayloadSpan, PayloadStore};
@@ -595,8 +596,8 @@ impl StoreInner {
             // Map the new files here, so the install is a swap of fields.
             let vectors = match self.vectors.as_ref() {
                 Some(_) if self.use_mmap => {
-                    let main = VerifiedIndex::load_checked(&gen_dir, true, UfvCheck::Unchecked)?;
-                    Some(Vectors::new(main, &self.doc_norms_q20.to_vec())?)
+                    let norms = self.doc_norms_q20.to_vec();
+                    Some(Vectors::new(map_written(&gen_dir)?, &norms)?)
                 }
                 _ => None,
             };
@@ -928,6 +929,7 @@ impl StoreInner {
                 tombstone_words,
             };
             write_segment(&gen_dir, &segment, |path| sparse.write(path))?;
+            index.record_exact_blocks(&read_checksums(&gen_dir)?)?;
             slot_to_id = segment.ids;
             slot_to_doc_id = segment.doc_ids;
             norms = segment.doc_norms_q20;

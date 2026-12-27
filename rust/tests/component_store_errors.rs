@@ -14,7 +14,7 @@ use tempfile::TempDir;
 use ultrafine_vec::disk::manifest::{
     gen_dir_name, read_manifest, wal_file_name, write_manifest_atomic,
 };
-use ultrafine_vec::disk::wal::{WalOp, WalVector, WalWriter, replay_wal};
+use ultrafine_vec::disk::wal::{WAL_HEADER_LEN, WalOp, WalVector, WalWriter, replay_wal};
 use ultrafine_vec::engine::ExactStore;
 use ultrafine_vec::{
     CheckStatus, ExactRecord, FieldIndexType, FilterExpr, FsyncPolicy, HybridSearchOptions,
@@ -714,21 +714,31 @@ fn a_missing_index_of_an_empty_store_is_refused() {
     }
 }
 
-/// A WAL cut inside its header is an empty log only while its bytes are the header's.
+/// The header is synced before a manifest names the file: a damaged or incomplete one is no crash.
 #[test]
-fn a_short_wal_that_is_not_a_header_is_refused() {
+fn a_wal_without_its_whole_header_is_refused_and_left_alone() {
     let tmp = TempDir::new().unwrap();
     drop(open(tmp.path()));
     let wal = tmp.path().join(read_manifest(tmp.path()).unwrap().wal_file);
     let header = fs::read(&wal).unwrap();
-    for n in 1..header.len() {
-        let mut bad = header[..n].to_vec();
-        bad[n - 1] ^= 0x55;
-        fs::write(&wal, &bad).unwrap();
-        let r = VerifiedStore::options().load(tmp.path()).map(drop);
-        assert!(matches!(r, Err(UltrafineError::CorruptWal(_))), "{n} bytes");
-        assert_eq!(fs::read(&wal).unwrap(), bad);
-        fs::write(&wal, &header[..n]).unwrap();
-        assert!(open(tmp.path()).is_empty());
+    assert_eq!(header.len(), WAL_HEADER_LEN);
+    let refused = |bytes: &[u8]| {
+        fs::write(&wal, bytes).unwrap();
+        for r in [
+            VerifiedStore::options().load(tmp.path()),
+            VerifiedStore::options().open_readonly(tmp.path()),
+        ] {
+            assert!(matches!(r, Err(UltrafineError::CorruptWal(_))), "{bytes:?}");
+        }
+        assert!(!VerifiedStore::verify_dir(tmp.path()).unwrap().is_ok());
+        assert_eq!(fs::read(&wal).unwrap(), bytes);
+    };
+    for n in 0..header.len() {
+        refused(&header[..n]);
+        let mut damaged = header.clone();
+        damaged[n] ^= 0x55;
+        refused(&damaged);
     }
+    fs::write(&wal, &header).unwrap();
+    assert!(open(tmp.path()).is_empty());
 }

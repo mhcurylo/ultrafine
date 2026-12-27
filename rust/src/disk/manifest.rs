@@ -8,7 +8,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::disk::checksum::CHECKSUMS_FILE;
 use crate::disk::durable::{rename, sync_dir};
+use crate::disk::segment;
+use crate::disk::wal::WAL_HEADER_LEN;
 use crate::error::{Result, UltrafineError};
 use crate::types::Metric;
 
@@ -116,6 +119,74 @@ pub fn create_dir_synced(dir: &Path) -> Result<()> {
 fn dir_sync_refused(e: &io::Error) -> bool {
     use io::ErrorKind::{InvalidInput, PermissionDenied, Unsupported};
     matches!(e.kind(), PermissionDenied | Unsupported | InvalidInput)
+}
+
+/// What `manifest.json` is renamed to when the deletion of its store begins.
+const DELETED_MANIFEST: &str = ".manifest.json.deleted";
+
+/// Whether [`remove_store_files`] began in `dir` and did not finish.
+pub fn deletion_begun(dir: &Path) -> io::Result<bool> {
+    dir.join(DELETED_MANIFEST).try_exists()
+}
+
+/// Remove everything in the store directory `dir` but its `.lock`, which the caller holds.
+///
+/// `manifest.json` goes first, by a synced rename: after a crash at any later step `dir` holds no
+/// store, and [`deletion_begun`] tells what is left from a store that lost its manifest.
+pub fn remove_store_files(dir: &Path) -> Result<()> {
+    let marker = dir.join(DELETED_MANIFEST);
+    if dir.join("manifest.json").try_exists()? {
+        rename(&dir.join("manifest.json"), &marker)?;
+        sync_dir(dir)?;
+    }
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name == ".lock" || name == DELETED_MANIFEST {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            fs::remove_dir_all(entry.path())?;
+        } else {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    sync_dir(dir)?;
+    Ok(remove_path(&marker)?)
+}
+
+/// Refuse `dir`, which has no `manifest.json`, when it holds the files of a store that lost it:
+/// the first checkpoint of a new store would remove them.
+///
+/// A crash during that first checkpoint also leaves files without a manifest: `gen_000001` before
+/// its `checksums.bin` was written, or without rows. Those hold no record and are not refused.
+///
+/// # Errors
+/// `CorruptIndex` naming the first such file; `Io` when `dir` cannot be read.
+pub fn check_no_store_files(dir: &Path) -> Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let (name, path) = (entry.file_name(), entry.path());
+        let name = name.to_string_lossy();
+        let holds_store = if name == gen_dir_name(1) {
+            let written = path.join(CHECKSUMS_FILE).exists() || dir.join(wal_file_name(1)).exists();
+            written && !segment::read(&path).is_ok_and(|s| s.ids.is_empty())
+        } else if name.starts_with("gen_") || name.starts_with("delta_") {
+            path.is_dir()
+        } else {
+            name.starts_with("wal_")
+                && name.ends_with(".bin")
+                && entry.metadata()?.len() > WAL_HEADER_LEN as u64
+        };
+        if holds_store {
+            return Err(UltrafineError::CorruptIndex(format!(
+                "'{}' has no manifest.json but holds {name} of a store: restore manifest.json, or \
+                 move the files away to create a new store there",
+                dir.display()
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Read and validate `manifest.json` from `dir`.

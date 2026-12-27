@@ -92,6 +92,14 @@ pub enum UltrafineError {
         name: String,
     },
 
+    /// A write, checkpoint, check, copy or close through a handle that a forked child inherited.
+    /// Only the process that opened a store may do these; the child can search it.
+    #[error(
+        "this store was opened by the process this one was forked from: only that process can \
+         write, checkpoint, copy, check or close it"
+    )]
+    ForkedStore,
+
     /// An earlier failure may have left memory and disk different (a WAL write or sync, a write
     /// interrupted while it was applied, the switch to a new checkpoint), so the handle refuses
     /// reads and writes until the store is reopened.
@@ -105,8 +113,9 @@ pub enum UltrafineError {
 
     /// The WAL lost writes that had been synced: a damaged frame is followed by an intact one
     /// written after its sync. The message names the last seq that can still be read, with
-    /// `StoreOptions::open_readonly_at`. Also a missing WAL file, a header that does not match,
-    /// and a frame that passes its CRC32 but cannot be decoded.
+    /// `StoreOptions::open_readonly_at`. Also a missing WAL file, a header that is incomplete,
+    /// damaged or another generation's, a missing frame, and a frame that passes its CRC32 but
+    /// cannot be decoded.
     #[error("corrupt WAL: {0}")]
     CorruptWal(String),
 

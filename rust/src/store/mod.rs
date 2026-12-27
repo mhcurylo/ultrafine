@@ -73,7 +73,7 @@ pub struct VerifiedStore {
     maintenance: Mutex<Maintenance>,
     /// Where scans run; queries cap their share with `SearchOptions::threads`.
     threads: ThreadBudget,
-    /// Process that opened the handle: a forked child never syncs an inherited WAL on drop.
+    /// Process that opened the handle: a forked child never uses the files of an inherited one.
     owner_pid: u32,
 }
 

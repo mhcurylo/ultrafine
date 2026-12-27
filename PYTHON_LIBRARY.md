@@ -69,7 +69,9 @@ store = store_from_texts(texts, embed, metadatas=metas)
 hits, cert = store.search(embed(["query"])[0], k=5)
 ```
 
-**Threads.** `threads=` on every constructor sets the store's budget: `None` (default) uses rayon's global pool, `1` runs every scan on the calling thread and spawns no threads (`fork`-safe), `n > 1` starts one pool of `n` threads once. `threads=` on `search` / `search_batch` / `search_hybrid` / `search_mmr` caps a single call's share (`1`: inline). Results are bit-identical across all thread settings, and the GIL is released during every search.
+**Threads.** `threads=` on every constructor sets the store's budget: `None` (default) uses rayon's global pool, `1` runs every scan on the calling thread and spawns no threads, `n > 1` starts one pool of `n` threads once. `threads=` on `search` / `search_batch` / `search_hybrid` / `search_mmr` caps a single call's share (`1`: inline). Results are bit-identical across all thread settings, and the GIL is released during every search.
+
+**`fork`.** A forked child can search a store it inherited, but it cannot write to, checkpoint, compact, check, copy or close it, even with `threads=1`: those calls raise `ReadOnlyStoreError`, and only the process that opened the store can make them. This also holds for in-memory stores. A child that needs to write opens a store of its own; a directory takes one writer at a time. With `threads=1` no thread is lost in the fork; a store with a pool scans on the calling thread in the child. Do not fork while another thread is in a call on the store.
 
 The default is for one caller at a time. When several Python threads search one store at once, pass `threads=1` to each `search`: by default a scan of 8,192 or more candidates fans out over the pool that all callers share, and a query can wait for the scans of others. `threads=1` on the constructor does the same for every search, but `search_batch` then runs on one thread too. When the queries are available together, use `search_batch` with the default threads.
 
@@ -189,7 +191,7 @@ Every native library error inherits from `UltrafineError` and a matching Python 
 | `UltrafineValueError` | `UltrafineError`, `ValueError` | Invalid dimension, non-finite vector, out-of-range norm/option, malformed record id or filter, stale cursor, payload depth/TTL violation, unsupported JSON value |
 | `StoreClosedError` | `UltrafineError`, `ValueError` | Write, `verify`, `scrub`, or `backup` on a closed store, or any read on a closed `StoreView` |
 | `StoreLockedError` | `UltrafineError`, `BlockingIOError` | Directory `.lock` held by another incompatible handle |
-| `ReadOnlyStoreError` | `UltrafineError`, `PermissionError` | Mutation attempted on a store from `open_readonly` |
+| `ReadOnlyStoreError` | `UltrafineError`, `PermissionError` | Mutation attempted on a store from `open_readonly`, or a write, checkpoint, check, copy or `close` in a forked child that inherited the store |
 | `StorePoisonedError` | `UltrafineError`, `OSError` | Read or write after a failed WAL write/sync or manifest commit |
 | `CorruptIndexError` | `UltrafineError`, `OSError` | Corrupt or missing generation, payload, checksum, or WAL data |
 | `UnsupportedFormatError` | `UltrafineError`, `OSError` | On-disk store format version not readable by this build (directory untouched) |

@@ -95,7 +95,8 @@ impl VerifiedStore {
     /// replaced record's payload cannot be read. Nothing is written on error.
     ///
     /// Every write also fails with `ReadOnlyStore`, `StoreClosed` or `StorePoisoned` on a
-    /// handle that cannot write, and with `Io` when the WAL append or sync fails, which poisons
+    /// handle that cannot write, with `ForkedStore` in a forked child that inherited the handle of
+    /// a store directory, and with `Io` when the WAL append or sync fails, which poisons
     /// the handle. A compaction or checkpoint that a write makes due and that fails without
     /// harming the store does not fail the write: see [`StoreStats::maintenance_error`].
     ///
@@ -295,6 +296,7 @@ impl VerifiedStore {
     /// writes are logged; `None` for an empty batch. A set dimension never changes, but another
     /// write may set it before this one holds the writer mutex: check it again there.
     fn batch_dim(&self, first: Option<usize>) -> Result<Option<(usize, bool)>> {
+        self.ensure_owner()?;
         let snap = self.read_inner();
         snap.ensure_writable()?;
         Ok(first.map(|first| (snap.dim.unwrap_or(first), snap.logs_to_wal())))
@@ -574,7 +576,7 @@ impl VerifiedStore {
                 "indexed field name must be non-empty".to_string(),
             ));
         }
-        let mut guard = self.write_lock();
+        let mut guard = self.write_lock()?;
         guard.ensure_writable()?;
         guard.build_payload_index(field, kind)?;
         if guard.wal_durable() {
@@ -589,7 +591,7 @@ impl VerifiedStore {
     /// # Errors
     /// As [`Self::create_payload_index`], without the `field` check.
     pub fn drop_payload_index(&self, field: &str) -> Result<bool> {
-        let mut guard = self.write_lock();
+        let mut guard = self.write_lock()?;
         guard.ensure_writable()?;
         let removed = Arc::make_mut(&mut guard.meta_index).drop_field(field);
         if removed && guard.wal_durable() {
@@ -651,7 +653,7 @@ impl VerifiedStore {
     /// payload that cannot be read; the write errors listed on [`Self::upsert`].
     pub fn delete_by_filter(&self, filter: &FilterExpr) -> Result<usize> {
         filter.check_operands()?;
-        let writer = self.lock_writer();
+        let writer = self.lock_writer()?;
         let missing = !self
             .read_inner()
             .meta_index

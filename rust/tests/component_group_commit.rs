@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use tempfile::TempDir;
 use ultrafine_vec::disk::manifest::{read_manifest, wal_file_name};
+use ultrafine_vec::disk::wal::WAL_HEADER_LEN;
 use ultrafine_vec::{
     FsyncPolicy, Metric, SearchOptions, StoreOptions, UltrafineError, UpsertRecord, VerifiedStore,
     inject_apply_panic, inject_sync_delay_ms, inject_sync_failure, payload,
@@ -250,13 +251,13 @@ fn fresh_store_creates_wal_before_the_manifest_names_it() {
     let wal = tmp.path().join(&m.wal_file);
     assert_eq!(
         fs::metadata(&wal).unwrap().len(),
-        16,
+        WAL_HEADER_LEN as u64,
         "header only, before any write"
     );
     s.upsert(vec![rec("x", 0)]).unwrap();
     assert_eq!(read_manifest(tmp.path()).unwrap().gen_id, 1);
     assert!(
-        fs::metadata(&wal).unwrap().len() > 16,
+        fs::metadata(&wal).unwrap().len() > WAL_HEADER_LEN as u64,
         "the first write appends to it"
     );
 }

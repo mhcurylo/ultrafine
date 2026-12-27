@@ -152,7 +152,34 @@ impl VerifiedStore {
         }
     }
 
-    pub(super) fn lock_writer(&self) -> WriterLock<'_> {
+    /// Refuse a call that changes the store or uses its files in a forked child. It shares the
+    /// parent's lock and WAL file, but not its sequence numbers, generation and slots: what either
+    /// writes would destroy the other's.
+    ///
+    /// Takes no lock: the child may have inherited any of them locked.
+    ///
+    /// # Errors
+    /// `ForkedStore`.
+    pub(super) fn ensure_owner(&self) -> Result<()> {
+        if std::process::id() == self.owner_pid {
+            Ok(())
+        } else {
+            Err(UltrafineError::ForkedStore)
+        }
+    }
+
+    /// The writer mutex, for a call that changes the store or uses its files.
+    ///
+    /// # Errors
+    /// As [`Self::ensure_owner`].
+    pub(super) fn lock_writer(&self) -> Result<WriterLock<'_>> {
+        self.ensure_owner()?;
+        Ok(self.lock_writer_in_memory())
+    }
+
+    /// The writer mutex, for a change that no caller sees (an index built for a search, a fold in
+    /// memory), which a forked child makes too.
+    pub(super) fn lock_writer_in_memory(&self) -> WriterLock<'_> {
         WriterLock {
             _guard: self.writer.lock().unwrap_or_else(PoisonError::into_inner),
             _no_fan_out: NoFanOut::new(),
@@ -184,7 +211,7 @@ impl VerifiedStore {
         }
         drop(guard);
         {
-            let mut inner = self.write_lock();
+            let mut inner = self.write_lock_in_memory();
             for expr in filters {
                 inner.build_missing_indexes(expr)?;
             }
@@ -222,7 +249,7 @@ impl VerifiedStore {
         plan: impl FnOnce(&StoreInner) -> Result<Planned<P, T>>,
         apply: impl FnOnce(&mut StoreInner, P) -> Result<T>,
     ) -> Result<T> {
-        self.mutate_holding_writer(self.lock_writer(), plan, apply)
+        self.mutate_holding_writer(self.lock_writer()?, plan, apply)
     }
 
     pub(super) fn mutate_holding_writer<P, T>(
@@ -310,8 +337,17 @@ impl VerifiedStore {
     }
 
     /// Exclusive access for a state change: the writer mutex, then the write lock.
-    pub(super) fn write_lock(&self) -> WriteGuard<'_> {
-        let writer = self.lock_writer();
+    ///
+    /// # Errors
+    /// As [`Self::lock_writer`].
+    pub(super) fn write_lock(&self) -> Result<WriteGuard<'_>> {
+        self.ensure_owner()?;
+        Ok(self.write_lock_in_memory())
+    }
+
+    /// [`Self::write_lock`] on the terms of [`Self::lock_writer_in_memory`].
+    pub(super) fn write_lock_in_memory(&self) -> WriteGuard<'_> {
+        let writer = self.lock_writer_in_memory();
         WriteGuard {
             inner: self.write_inner(),
             _writer: writer,

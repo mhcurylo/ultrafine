@@ -1,8 +1,16 @@
 //! `UFW1` frame encoding and decoding.
 //!
+//! Header (version 4): `"UFW1" | u32 version | u64 gen_id | u64 salt | u32 crc32`; the CRC covers
+//! every byte before it. Version 3 ends after `gen_id` and has no salt. Its frames are read, and
+//! appended to a file that has them; a new file is always version 4.
+//!
 //! Frame: `u32 body_len | u8 op_tag | u64 seq | u64 durable_seq | op payload | u32 crc32`,
-//! little-endian; `body_len` counts from `op_tag` to the end of the payload, the CRC covers every
-//! byte before it. Within one file `seq` grows by one per frame.
+//! little-endian; `body_len` counts from `op_tag` to the end of the payload, the CRC covers the
+//! salt and then every byte of the frame before it. Within one file `seq` grows by one per frame.
+//!
+//! The salt is random, so bytes that a caller chose (a `doc_id`, a payload) do not pass for a
+//! frame. Each CRC depends on the salt and its own frame only: a frame after a damaged one can
+//! still be checked.
 //!
 //! `durable_seq` is the highest seq a completed sync covered when the frame was written. A power
 //! loss can persist any subset of the bytes written since the last sync, so an intact frame after
@@ -14,8 +22,10 @@ use crate::record_id::RecordId;
 use crate::sparse::SparseVector;
 
 pub const WAL_MAGIC: &[u8; 4] = b"UFW1";
-pub const WAL_VERSION: u32 = 3;
-pub const WAL_HEADER_LEN: usize = 16;
+pub const WAL_VERSION: u32 = 4;
+pub const WAL_HEADER_LEN: usize = 28;
+const UNSALTED_VERSION: u32 = 3;
+const UNSALTED_HEADER_LEN: usize = 16;
 /// `op_tag`, `seq` and `durable_seq`.
 const BODY_HEAD_LEN: usize = 1 + 8 + 8;
 /// Length of the shortest frame (`Clear`).
@@ -68,25 +78,72 @@ pub enum WalOp {
     Clear,
 }
 
-pub(super) fn wal_header(gen_id: u64) -> [u8; WAL_HEADER_LEN] {
-    let mut hdr = [0u8; WAL_HEADER_LEN];
-    hdr[0..4].copy_from_slice(WAL_MAGIC);
-    hdr[4..8].copy_from_slice(&WAL_VERSION.to_le_bytes());
-    hdr[8..16].copy_from_slice(&gen_id.to_le_bytes());
-    hdr
+/// A valid header: what reading and appending the frames after it takes.
+#[derive(Debug, Clone)]
+pub(super) struct WalHeader {
+    pub(super) gen_id: u64,
+    /// Bytes before the first frame.
+    pub(super) len: usize,
+    /// The CRC32 state every frame starts from: the salt, or nothing in a version 3 file.
+    salted: crc32fast::Hasher,
 }
 
-/// Whether `bytes` starts with the header of generation `gen_id`; `false` when the file ends
-/// inside a header that matches so far.
-pub(super) fn wal_header_matches(bytes: &[u8], gen_id: u64) -> Result<bool> {
-    let header = wal_header(gen_id);
-    let n = bytes.len().min(WAL_HEADER_LEN);
-    if bytes[..n] != header[..n] {
-        return Err(UltrafineError::CorruptWal(
-            "WAL header magic/version/gen_id mismatch".to_string(),
-        ));
+impl WalHeader {
+    /// A header of the current version with a random salt, and its bytes.
+    pub(super) fn fresh(gen_id: u64) -> (Self, [u8; WAL_HEADER_LEN]) {
+        let (a, b) = uuid::Uuid::new_v4().as_u64_pair();
+        let salt = (a ^ b).to_le_bytes();
+        let mut bytes = [0u8; WAL_HEADER_LEN];
+        bytes[..4].copy_from_slice(WAL_MAGIC);
+        bytes[4..8].copy_from_slice(&WAL_VERSION.to_le_bytes());
+        bytes[8..16].copy_from_slice(&gen_id.to_le_bytes());
+        bytes[16..24].copy_from_slice(&salt);
+        let crc = crc32fast::hash(&bytes[..24]);
+        bytes[24..].copy_from_slice(&crc.to_le_bytes());
+        (Self::new(gen_id, WAL_HEADER_LEN, &salt), bytes)
     }
-    Ok(n == WAL_HEADER_LEN)
+
+    fn new(gen_id: u64, len: usize, salt: &[u8]) -> Self {
+        let mut salted = crc32fast::Hasher::new();
+        salted.update(salt);
+        Self {
+            gen_id,
+            len,
+            salted,
+        }
+    }
+
+    /// The header at the start of `file`, the bytes of a whole WAL or at least its first
+    /// [`WAL_HEADER_LEN`].
+    ///
+    /// # Errors
+    /// `CorruptWal` when it is incomplete or damaged, or has another magic or version. A header is
+    /// synced before a manifest names its file, so no crash leaves an incomplete one.
+    pub(super) fn parse(file: &[u8]) -> Result<Self> {
+        let bad = |why: &str| UltrafineError::CorruptWal(format!("WAL header: {why}"));
+        let truncated = || bad("the file ends inside it");
+        let fixed: &[u8; UNSALTED_HEADER_LEN] = file.first_chunk().ok_or_else(truncated)?;
+        let version = u32::from_le_bytes(fixed[4..8].try_into().unwrap());
+        let gen_id = u64::from_le_bytes(fixed[8..].try_into().unwrap());
+        if &fixed[..4] != WAL_MAGIC || ![UNSALTED_VERSION, WAL_VERSION].contains(&version) {
+            return Err(bad("magic/version mismatch"));
+        }
+        if version == UNSALTED_VERSION {
+            return Ok(Self::new(gen_id, UNSALTED_HEADER_LEN, &[]));
+        }
+        let whole: &[u8; WAL_HEADER_LEN] = file.first_chunk().ok_or_else(truncated)?;
+        if crc32fast::hash(&whole[..24]).to_le_bytes() != whole[24..] {
+            return Err(bad("CRC32 mismatch"));
+        }
+        Ok(Self::new(gen_id, WAL_HEADER_LEN, &whole[16..24]))
+    }
+
+    /// The CRC32 of a frame whose bytes before the CRC are `covered`.
+    fn frame_crc(&self, covered: &[u8]) -> u32 {
+        let mut h = self.salted.clone();
+        h.update(covered);
+        h.finalize()
+    }
 }
 
 fn push_len_bytes(buf: &mut Vec<u8>, bytes: &[u8]) {
@@ -134,9 +191,10 @@ pub(crate) fn check_frame_lens(ops: &[WalOp]) -> Result<()> {
     })
 }
 
-/// Pre: `op` passes [`check_frame_lens`].
+/// Append the frame of `op` for the file of `header`. Pre: `op` passes [`check_frame_lens`].
 pub(super) fn encode_frame_into(
     dst: &mut Vec<u8>,
+    header: &WalHeader,
     seq: u64,
     durable_seq: u64,
     op: &WalOp,
@@ -205,7 +263,7 @@ pub(super) fn encode_frame_into(
 
     let body_len = (dst.len() - body_start) as u32;
     dst[start..start + 4].copy_from_slice(&body_len.to_le_bytes());
-    let crc = crc32fast::hash(&dst[start..]);
+    let crc = header.frame_crc(&dst[start..]);
     dst.extend_from_slice(&crc.to_le_bytes());
     debug_assert_eq!(dst.len() - start, expected_len);
 }
@@ -242,10 +300,10 @@ impl FrameHead {
         4 + self.body_len + 4
     }
 
-    /// Whether the CRC of the frame starting at `bytes[0]` matches.
-    pub(super) fn crc_ok(&self, bytes: &[u8]) -> bool {
+    /// Whether the CRC of the frame starting at `bytes[0]` in the file of `header` matches.
+    pub(super) fn crc_ok(&self, header: &WalHeader, bytes: &[u8]) -> bool {
         let (covered, crc) = bytes[..self.frame_len()].split_at(4 + self.body_len);
-        crc32fast::hash(covered).to_le_bytes() == crc
+        header.frame_crc(covered).to_le_bytes() == crc
     }
 
     /// The op payload of the frame starting at `bytes[0]`.

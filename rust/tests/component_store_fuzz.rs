@@ -500,14 +500,14 @@ fn apply(b: &mut Vec<u8>, d: &Damage) {
 
 /// Recompute the CRC of each `len | body | crc` frame from `at` on, up to a length that does
 /// not fit.
-fn reseal_frames(b: &mut [u8], mut at: usize) {
+fn reseal_frames(b: &mut [u8], mut at: usize, salt: &[u8]) {
     while let Some(head) = b.get(at..at + 4) {
         let len = u32::from_le_bytes(head.try_into().unwrap()) as usize;
         let end = at + 4 + len;
         if end + 4 > b.len() {
             return;
         }
-        let crc = crc32fast::hash(&b[at..end]);
+        let crc = crc32fast::hash(&[salt, &b[at..end]].concat());
         b[end..end + 4].copy_from_slice(&crc.to_le_bytes());
         at = end + 4;
     }
@@ -516,9 +516,15 @@ fn reseal_frames(b: &mut [u8], mut at: usize) {
 /// Make the checksums of a damaged file match again, so that a read gets past them.
 fn reseal(name: &str, b: &mut [u8]) {
     if name.starts_with("wal_") {
-        reseal_frames(b, WAL_HEADER_LEN);
+        if b.len() < WAL_HEADER_LEN {
+            return;
+        }
+        let crc = crc32fast::hash(&b[..WAL_HEADER_LEN - 4]);
+        b[WAL_HEADER_LEN - 4..WAL_HEADER_LEN].copy_from_slice(&crc.to_le_bytes());
+        let salt = b[16..24].to_vec();
+        reseal_frames(b, WAL_HEADER_LEN, &salt);
     } else if name == "payloads.bin" {
-        reseal_frames(b, PAYLOAD_HEADER_LEN as usize);
+        reseal_frames(b, PAYLOAD_HEADER_LEN as usize, &[]);
     } else if ["segment.bin", "checksums.bin", "index.ufv"].contains(&name) && b.len() > 4 {
         let n = b.len() - 4;
         let crc = crc32fast::hash(&b[..n]);

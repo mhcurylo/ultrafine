@@ -3,6 +3,7 @@
 use super::VerifiedStore;
 use super::options::StoreOptions;
 use super::types::CollectionInfo;
+use crate::disk::manifest::remove_store_files;
 use crate::disk::wal::DirLock;
 use crate::error::{Result, UltrafineError};
 use crate::types::Metric;
@@ -39,17 +40,7 @@ fn remove_store_dir(dir: &Path) -> Result<()> {
         // Unlinks `dir` and leaves its target alone.
         return Ok(fs::remove_dir_all(dir)?);
     }
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        if entry.file_name() == ".lock" {
-            continue;
-        }
-        if entry.file_type()?.is_dir() {
-            fs::remove_dir_all(entry.path())?;
-        } else {
-            fs::remove_file(entry.path())?;
-        }
-    }
+    remove_store_files(dir)?;
     fs::remove_file(dir.join(".lock"))?;
     match fs::remove_dir(dir) {
         Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => Ok(()),
@@ -91,6 +82,7 @@ impl StoreManager {
     /// name.
     pub fn open(base_dir: Option<PathBuf>, options: StoreOptions) -> Result<Self> {
         let options = options.without_collection_fields();
+        let base_dir = base_dir.map(std::path::absolute).transpose()?;
         let mut collections = HashMap::new();
         if let Some(ref dir) = base_dir
             && dir.exists()
@@ -174,6 +166,9 @@ impl StoreManager {
     /// close;
     /// `Io` when the directory cannot be removed. The collection leaves the manager in every
     /// case but the first.
+    ///
+    /// After a crash or an `Io` error the directory holds no store: [`Self::open`] skips it, and
+    /// [`Self::create_collection`] of the same name removes what is left.
     pub fn delete_collection(&self, name: &str) -> Result<()> {
         let mut guard = self.write();
         let Some(store) = guard.remove(name) else {

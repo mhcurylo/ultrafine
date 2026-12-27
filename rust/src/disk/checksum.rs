@@ -77,6 +77,40 @@ pub struct FileChecksums {
     pub block_crcs: Vec<u32>,
 }
 
+impl FileChecksums {
+    /// # Errors
+    /// `CorruptIndex` when `len` is not the recorded file length.
+    pub(crate) fn check_len(&self, len: u64) -> Result<()> {
+        if len != self.file_len {
+            return Err(UltrafineError::CorruptIndex(format!(
+                "{} is {len} bytes, {CHECKSUMS_FILE} recorded {}",
+                self.name, self.file_len
+            )));
+        }
+        Ok(())
+    }
+
+    /// Compare block `block` of the file's bytes `file`, which have the recorded length.
+    ///
+    /// # Errors
+    /// `CorruptIndex` naming the block when its CRC32 differs.
+    pub(crate) fn check_block(&self, file: &[u8], block_bytes: usize, block: usize) -> Result<()> {
+        let start = block * block_bytes;
+        let bytes = &file[start..file.len().min(start + block_bytes)];
+        if crc32fast::hash(bytes) != self.block_crcs[block] {
+            return Err(self.bad_block(block));
+        }
+        Ok(())
+    }
+
+    fn bad_block(&self, block: usize) -> UltrafineError {
+        UltrafineError::CorruptIndex(format!(
+            "{} block {block} fails its CRC32 in {CHECKSUMS_FILE}",
+            self.name
+        ))
+    }
+}
+
 /// Parsed `checksums.bin`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChecksumTable {
@@ -86,11 +120,28 @@ pub struct ChecksumTable {
 
 impl ChecksumTable {
     /// The entry of file `name` and the block size.
-    pub(crate) fn file(&self, name: &str) -> Option<(&FileChecksums, usize)> {
+    ///
+    /// # Errors
+    /// `CorruptIndex` when the table has no such file.
+    pub(crate) fn file(&self, name: &str) -> Result<(&FileChecksums, usize)> {
         self.files
             .iter()
             .find(|f| f.name == name)
             .map(|f| (f, self.block_bytes))
+            .ok_or_else(|| corrupt(format!("{name} is not covered")))
+    }
+
+    /// The bytes of file `name` of `gen_dir`, every block compared.
+    ///
+    /// # Errors
+    /// `CorruptIndex` when the table has no such file or the bytes are not those it records; `Io`.
+    pub(crate) fn read_file(&self, gen_dir: &Path, name: &str) -> Result<Vec<u8>> {
+        let (expected, block_bytes) = self.file(name)?;
+        let bytes = fs::read(gen_dir.join(name))?;
+        expected.check_len(bytes.len() as u64)?;
+        (0..expected.block_crcs.len())
+            .try_for_each(|b| expected.check_block(&bytes, block_bytes, b))?;
+        Ok(bytes)
     }
 }
 
@@ -319,10 +370,7 @@ impl<'a, R: Read> VerifyingReader<'a, R> {
             self.end_block(expected);
         }
         if let Some(block) = self.first_bad {
-            return Err(UltrafineError::CorruptIndex(format!(
-                "{} block {block} fails its CRC32 in {CHECKSUMS_FILE}",
-                expected.name
-            )));
+            return Err(expected.bad_block(block));
         }
         debug_assert_eq!(self.block, expected.block_crcs.len(), "{}", expected.name);
         Ok(())
@@ -362,12 +410,7 @@ pub fn check_blocks(
 ) -> Result<BlockCheck> {
     let mut file = File::open(path)?;
     let len = file.metadata()?.len();
-    if len != expected.file_len {
-        return Err(UltrafineError::CorruptIndex(format!(
-            "{} is {len} bytes, checksums.bin recorded {}",
-            expected.name, expected.file_len
-        )));
-    }
+    expected.check_len(len)?;
     let end = first.saturating_add(count).min(expected.block_crcs.len());
     let mut out = BlockCheck::default();
     if first >= end {

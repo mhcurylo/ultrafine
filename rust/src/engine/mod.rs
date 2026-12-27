@@ -1,5 +1,6 @@
 //! The dense engine inside a store: quantized rows, exact rows and the top-k search over them.
 
+use crate::disk::checksum::ChecksumTable;
 use crate::error::{Result, UltrafineError};
 use std::sync::OnceLock;
 
@@ -33,6 +34,7 @@ pub use certify::certify_topk_scores;
 #[cfg(feature = "__internals")]
 pub use certify::partition_with_thresholds;
 pub use exact::ExactStore;
+pub(crate) use exact::RowCopier;
 #[cfg(feature = "__internals")]
 pub use metric::lean_bridge;
 pub use metric::u_sq_bound;
@@ -176,6 +178,28 @@ impl VerifiedIndex {
     /// Exact `||u_d||_2^2` of doc `doc_idx`'s reference `i16` row (persisted, no exact read).
     pub(crate) fn u_sq(&self, doc_idx: usize) -> u64 {
         self.rows.u_sq[doc_idx]
+    }
+
+    /// Record the CRC32s of the mapped exact rows, for the copies made from them later. Pre: this
+    /// process wrote the segment that `table` covers and this index maps.
+    ///
+    /// # Errors
+    /// `CorruptIndex` when `table` does not describe the mapped file.
+    pub(crate) fn record_exact_blocks(&self, table: &ChecksumTable) -> Result<()> {
+        self.exact.record_blocks(table)
+    }
+
+    /// Compare every block of the mapped exact rows with its recorded CRC32.
+    ///
+    /// # Errors
+    /// `CorruptIndex` naming the first block that differs.
+    pub(crate) fn check_exact_blocks(&self) -> Result<()> {
+        self.exact.check_blocks()
+    }
+
+    /// Reads exact rows to write them elsewhere.
+    pub(crate) fn row_copier(&self) -> RowCopier<'_> {
+        RowCopier::new(&self.exact, self.padded_dim)
     }
 
     pub(crate) fn exact_doc_slice<'a>(

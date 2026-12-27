@@ -54,7 +54,9 @@ Rows have 768 dimensions unless the table says otherwise, and the tenants' rows 
   | 960 | 1,096 | 1,168 |
 
 - **`cluster_by` matters less,** because searches in stores without it are so much faster. It still helps: one query over a tenant of 4,000 or 65,000 rows is 1.6x to 3.9x faster with it, before 6x to 14x.
-- **File formats:** stores are written as format version 3, with `index.ufv` version 5. `UnsupportedFormat.supported` is the newest version that can be read.
+- **File formats:** stores are written as format version 3, with `index.ufv` version 5 and write-ahead log version 4. `UnsupportedFormat.supported` is the newest version that can be read. The log of a `0.4.x` store is read and continued as it is until the first checkpoint.
+- **A forked child can only search a store it inherited.** Writes, checkpoints, compactions, checks, copies and `close` fail there with `ForkedStore` (`ReadOnlyStoreError` in Python), also with `threads=1` and for in-memory stores. Before, a child and its parent could overwrite each other's writes. Open the store in the child instead, after the parent closed it.
+- **`snapshot` and `save` refuse a destination inside the store directory,** as `backup` does.
 
 ### Added
 - **Python:** a `SearchCertificate` can be pickled and copied, and so can a whole search result. Certificates with equal fields are equal; before, only the same object was.
@@ -62,6 +64,14 @@ Rows have 768 dimensions unless the table says otherwise, and the tenants' rows 
 - **Rust:** `VerifiedStore`, `StoreView` and `StoreManager` implement `Debug`; added `VerifiedStore::is_mmap_backed()` and `FilterExpr::wildcard()`.
 - **`ultrafine-migrate`** also converts a directory written by `VerifiedIndex.save`, of any release up to `0.4.1`, to a store. See **Removed**.
 - **Guide:** `PYTHON_LIBRARY.md` covers filters and auto-indexing, TTL (`expires_at_ms`), durability, recovery and admin calls, the exception hierarchy, `asyncio`, and notes for users of FAISS and Qdrant.
+
+### Fixed
+- **Relative paths:** a store opened by a relative path stays in its directory when the process changes its working directory. Before, the next checkpoint went to, and could replace, a store in the new one.
+- **Damaged vectors are not copied:** `checkpoint`, `compact`, `snapshot` and `save` fail with `CorruptIndex` when a stored vector they copy does not match its checksum. Before, the copy got a valid checksum and `verify` no longer found the damage. Until such a store is restored from a backup it accepts writes, but not every checkpoint succeeds.
+- **Damage found at open:** `sparse.bin` is checked at every open, and `exact_i16.bin` when it is read into memory (`mmap=False`).
+- **Lost `manifest.json`:** opening or creating a store in a directory with the files of a store but no `manifest.json` fails with `CorruptIndex`. Before, `open_or_create` deleted those files.
+- **`delete_collection`** that is interrupted no longer keeps the manager from opening the other collections. Creating the collection again removes what is left.
+- **Write-ahead log:** a log that was cut inside its header, or that misses a write in the middle, is refused with `CorruptWal`. Before, the store opened without the lost writes. An interrupted write is no longer taken for damage because of the bytes in its `doc_id`.
 
 ### Removed
 - **`VerifiedIndex` is no longer public,** in Python and in Rust. It is still the engine inside every `VerifiedStore`. A cosine store with row numbers as ids gives the same hits in the same order:

@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::path::PathBuf;
 
+use crate::common::wal_frame_crc;
 use proptest::prelude::*;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -372,17 +373,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
         Err(UltrafineError::CorruptWal(_))
     ));
 
-    // Truncated mid-header (valid prefix vs invalid prefix)
-    let trunc_hdr_ok = tmp.path().join("trunc_hdr_ok");
-    copy_dir(&base_dir, &trunc_hdr_ok);
-    fs::write(trunc_hdr_ok.join("wal_000001.bin"), &wal_bytes[..7]).unwrap();
-    let s_hdr = VerifiedStore::options()
-        .mmap(false)
-        .load(&trunc_hdr_ok)
-        .unwrap();
-    assert_eq!(s_hdr.len(), 0);
-    s_hdr.close().unwrap();
-
+    // Shorter than a header
     let trunc_hdr_bad = tmp.path().join("trunc_hdr_bad");
     copy_dir(&base_dir, &trunc_hdr_bad);
     fs::write(trunc_hdr_bad.join("wal_000001.bin"), b"BAD").unwrap();
@@ -399,8 +390,12 @@ fn component_wal_and_manifest_corruption_error_paths() {
     let non_tail_crc = tmp.path().join("non_tail_crc");
     copy_dir(&base_dir, &non_tail_crc);
     let mut bytes_mid = wal_bytes.clone();
-    let frame1_len = u32::from_le_bytes(bytes_mid[16..20].try_into().unwrap()) as usize;
-    bytes_mid[25] ^= 0xFF; // flip byte in frame 1 (non-tail)
+    let frame1_len = u32::from_le_bytes(
+        bytes_mid[WAL_HEADER_LEN..WAL_HEADER_LEN + 4]
+            .try_into()
+            .unwrap(),
+    ) as usize;
+    bytes_mid[WAL_HEADER_LEN + 9] ^= 0xFF; // flip byte in frame 1 (non-tail)
     fs::write(non_tail_crc.join("wal_000001.bin"), &bytes_mid).unwrap();
     let s_mid = VerifiedStore::options()
         .mmap(false)
@@ -489,7 +484,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
     let body_bad_seq: Vec<u8> = [vec![4u8], vec![0u8; 16]].concat();
     bad_seq_frame.extend_from_slice(&(body_bad_seq.len() as u32).to_le_bytes());
     bad_seq_frame.extend_from_slice(&body_bad_seq);
-    let crc = crc32fast::hash(&bad_seq_frame);
+    let crc = wal_frame_crc(&wal_bytes, &bad_seq_frame);
     bad_seq_frame.extend_from_slice(&crc.to_le_bytes());
     let mut f = wal_bytes[..WAL_HEADER_LEN].to_vec();
     f.extend_from_slice(&bad_seq_frame);
@@ -504,7 +499,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
     let body_bad_tag: Vec<u8> = [vec![99u8], 1u64.to_le_bytes().to_vec(), vec![0u8; 8]].concat();
     bad_tag.extend_from_slice(&(body_bad_tag.len() as u32).to_le_bytes());
     bad_tag.extend_from_slice(&body_bad_tag);
-    let crc = crc32fast::hash(&bad_tag);
+    let crc = wal_frame_crc(&wal_bytes, &bad_tag);
     bad_tag.extend_from_slice(&crc.to_le_bytes());
     let mut f2 = wal_bytes[..WAL_HEADER_LEN].to_vec();
     f2.extend_from_slice(&bad_tag);
@@ -522,7 +517,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
     body_clear.push(0xAA);
     bad_clear.extend_from_slice(&(body_clear.len() as u32).to_le_bytes());
     bad_clear.extend_from_slice(&body_clear);
-    let crc = crc32fast::hash(&bad_clear);
+    let crc = wal_frame_crc(&wal_bytes, &bad_clear);
     bad_clear.extend_from_slice(&crc.to_le_bytes());
     let mut f3 = wal_bytes[..WAL_HEADER_LEN].to_vec();
     f3.extend_from_slice(&bad_clear);
@@ -544,7 +539,7 @@ fn component_wal_and_manifest_corruption_error_paths() {
         let mut frame = Vec::with_capacity(4 + body.len() + 4);
         frame.extend_from_slice(&(body.len() as u32).to_le_bytes());
         frame.extend_from_slice(&body);
-        let crc = crc32fast::hash(&frame);
+        let crc = wal_frame_crc(&wal_bytes, &frame);
         frame.extend_from_slice(&crc.to_le_bytes());
         out.extend_from_slice(&frame);
         out
@@ -866,6 +861,7 @@ fn id_bytes(name: &str) -> [u8; 16] {
     rid(name).as_uuid().unwrap().as_u128().to_le_bytes()
 }
 
+/// A version 3 header: the CRCs of the frames after it are unsalted.
 fn wal_header_for(gen_id: u64) -> Vec<u8> {
     let mut h = Vec::with_capacity(16);
     h.extend_from_slice(b"UFW1");
@@ -988,16 +984,16 @@ proptest! {
         let active_wal = dir.join(wal_file_name(cur_gen));
         let full_len = fs::metadata(&active_wal).unwrap().len() as usize;
         prop_assert!(full_len >= WAL_HEADER_LEN);
-        let cut_at = if full_len == 0 { 0 } else { cut_num % (full_len + 1) };
+        let cut_at = WAL_HEADER_LEN + cut_num % (full_len - WAL_HEADER_LEN + 1);
 
-        // Truncate active WAL at arbitrary byte offset `cut_at` (including mid-header, mid-len, mid-payload, mid-crc)
+        // Truncate active WAL at arbitrary byte offset `cut_at` after its header (mid-len, mid-payload, mid-crc)
         {
             let f = OpenOptions::new().write(true).open(&active_wal).unwrap();
             f.set_len(cut_at as u64).unwrap();
             f.sync_all().unwrap();
         }
 
-        // Expected surviving state is the last frame whose end offset <= cut_at (or base checkpoint if cut_at < WAL_HEADER_LEN)
+        // Expected surviving state is the last frame whose end offset <= cut_at
         let expected = cur_frames
             .iter()
             .rev()

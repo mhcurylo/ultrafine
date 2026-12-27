@@ -12,21 +12,18 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::sync::OnceLock;
 
-/// The part holding global slot `slot` and its slot within that part (`bases` as in
+/// The number of the part holding global slot `slot` and its slot within that part (`bases` as in
 /// [`VerifiedIndex::gather_in_memory`]).
 #[inline]
-fn locate<'a>(
-    parts: &[&'a VerifiedIndex],
-    bases: &[usize],
-    slot: usize,
-) -> (&'a VerifiedIndex, usize) {
+fn locate(bases: &[usize], slot: usize) -> (usize, usize) {
     let p = bases.partition_point(|&b| b <= slot) - 1;
-    (parts[p], slot - bases[p])
+    (p, slot - bases[p])
 }
 
 impl VerifiedIndex {
     /// Append every row of `src`, an index of the same dimension, without re-quantizing: the
-    /// result equals [`Self::push_i16_batch`] of its exact rows. Runs on the calling thread.
+    /// result equals [`Self::push_i16_batch`] of its exact rows. Runs on the calling thread. Pre:
+    /// the caller compared the mapped rows of `src` ([`Self::check_exact_blocks`]).
     pub(crate) fn append_index(&mut self, src: &Self) {
         debug_assert_eq!(self.logical_dim, src.logical_dim);
         let start = self.n_docs;
@@ -60,7 +57,8 @@ impl VerifiedIndex {
             let slots = &live_slots[first..first + out.len()];
             let mut i = 0;
             while i < slots.len() {
-                let (src, from) = locate(parts, bases, slots[i]);
+                let (p, from) = locate(bases, slots[i]);
+                let src = parts[p];
                 let most = (slots.len() - i).min(src.n_docs - from);
                 let next = slots[i..i + most]
                     .windows(2)
@@ -85,9 +83,10 @@ impl VerifiedIndex {
         let rows = Self::gather_quantized(parts, bases, live_slots, threads);
         let mut exact_buf = Vec::with_capacity(live_slots.len() * first.padded_dim);
         let mut scratch = vec![0i16; first.padded_dim];
+        let mut exact: Vec<_> = parts.iter().map(|p| p.row_copier()).collect();
         for &slot in live_slots {
-            let (src, s) = locate(parts, bases, slot);
-            exact_buf.extend_from_slice(src.exact_doc_slice(s, &mut scratch));
+            let (p, s) = locate(bases, slot);
+            exact_buf.extend_from_slice(exact[p].row(s, &mut scratch)?);
         }
         Ok(Self {
             logical_dim: first.logical_dim,
@@ -129,9 +128,10 @@ impl VerifiedIndex {
                 .open(&exact_tmp)?;
             let mut ew = BufWriter::with_capacity(4 * 1024 * 1024, ef);
             let mut scratch = vec![0i16; first.padded_dim];
+            let mut exact: Vec<_> = parts.iter().map(|p| p.row_copier()).collect();
             for &slot in live_slots {
-                let (src, s) = locate(parts, bases, slot);
-                ufv::write_le_slice(&mut ew, src.exact_doc_slice(s, &mut scratch))?;
+                let (p, s) = locate(bases, slot);
+                ufv::write_le_slice(&mut ew, exact[p].row(s, &mut scratch)?)?;
             }
             ew.flush()?;
             crate::disk::durable::sync_all(&ew.into_inner().expect("flushed BufWriter"))?;
@@ -158,6 +158,7 @@ impl VerifiedIndex {
             n_live,
             expected_exact_bytes,
             use_mmap,
+            None,
         )?;
         Ok(Self {
             logical_dim: first.logical_dim,

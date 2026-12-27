@@ -52,7 +52,7 @@ A dot product is never larger than the product of the two lengths. So
 | `q` and `q - q^` | Once per query | `engine/query.rs:97` |
 | `d - d^` and `d^` | Once per row, at ingest | `engine/rows.rs:215` |
 
-Each length is a square root rounded up to an integer (`engine/mod.rs:79`), so `e` can be too large but not too small (`engine/query.rs:84`). The true `D` is in `[v - e, v + e]`.
+Each length is a square root rounded up to an integer (`engine/mod.rs:81`), so `e` can be too large but not too small (`engine/query.rs:84`). The true `D` is in `[v - e, v + e]`.
 
 The other metrics move that interval, they do not guess again. For Dot and L2 the key grows with `D`, so the ends map to ends. If the result is too wide for `i64` it is divided by a power of two, rounded down, and the radius gets 2 more units to cover the rounding (`engine/metric.rs:278`). Ranking uses the undivided key.
 

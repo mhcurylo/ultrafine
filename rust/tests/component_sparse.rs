@@ -441,6 +441,7 @@ fn sparse_nnz_mismatch_between_state_and_file_is_rejected() {
         .path()
         .join(ultrafine_vec::disk::manifest::gen_dir_name(m_b.gen_id));
     std::fs::copy(gen_b.join("sparse.bin"), gen_a.join("sparse.bin")).unwrap();
+    ultrafine_vec::disk::checksum::write_checksums(&gen_a).unwrap();
 
     assert!(matches!(
         open(tmp_a.path(), VerifiedStore::options()),
