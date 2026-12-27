@@ -1,8 +1,9 @@
 //! The quantized rows of an index: doc-contiguous INT8 codes with their block parameters, and the
 //! integer norms that bound each row's error.
 
-use super::build::quantize_block;
 use super::ceilsqrt_u64;
+use crate::simd::SimdTier;
+use crate::simd::quantize::quantize_block;
 use crate::simd::rows::{GROUP_BLOCKS, GROUP_CODES, GROUP_METAS, RowCodes, code_offset, zp_offset};
 use crate::threads::{Threads, fan_out};
 use crate::types::BLOCK_SIZE;
@@ -204,10 +205,11 @@ impl<'a> RowsMut<'a> {
 
     /// Quantize the padded exact row `doc` into row `i`, which is zero.
     pub(super) fn quantize(&mut self, i: usize, doc: &[i16]) {
+        let tier = SimdTier::detect();
         let (mut res_sq, mut d_hat_sq, mut u_sq) = (0u64, 0u64, 0u64);
         let (codes, metas) = self.row_mut(i);
         for (b, block) in doc.as_chunks::<BLOCK_SIZE>().0.iter().enumerate() {
-            let q = quantize_block(block);
+            let q = quantize_block(tier, block);
             for (h, half) in q
                 .codes
                 .as_chunks::<{ BLOCK_SIZE / 2 }>()

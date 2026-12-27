@@ -8,13 +8,13 @@
 //! Version 4 is read and not written. It has the tile width in place of the codes per group, and
 //! codes, zero points and steps in three columns of tiles; see [`read_tiles`].
 
-use super::build::MAX_STEP;
 use super::exact::{ExactStore, open_exact_file};
 use super::rows::QuantRows;
 use super::{VerifiedIndex, ceilsqrt_u64, padded_dim_for};
 use crate::disk::checksum::{CrcWriter, FileChecksums, VerifyingReader};
 use crate::error::{Result, UltrafineError};
 use crate::simd::TILE_DOCS;
+use crate::simd::quantize::MAX_STEP;
 use crate::simd::rows::{GROUP_BLOCKS, GROUP_CODES, GROUP_METAS, code_offset, zp_offset};
 use crate::types::{BLOCK_SIZE, S_REF};
 use std::fs::{self, File, OpenOptions};

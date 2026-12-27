@@ -2,8 +2,8 @@
 //! domain (finite checks, `i16` code quantization, unit-vector preparation, Q20.20 norms).
 
 use crate::error::{Result, UltrafineError};
-#[cfg(target_arch = "x86_64")]
-use crate::simd::{SimdTier, TierKind};
+use crate::simd::SimdTier;
+use crate::simd::quantize::{unit_codes, unit_codes_f32, unit_codes_f64};
 use crate::types::S_REF;
 
 /// Validate that all `f32` coordinates are finite.
@@ -195,7 +195,8 @@ pub(crate) fn prepare_unit_f32_into(v: &[f32], dst: &mut [i16]) -> Result<u64> {
             sq += x * x;
         }
     }
-    finish_unit_into(v, dst, sq, !any_special, unit_codes_f32_plain, widen_f32)
+    let plain = |v: &[f32], dst: &mut [i16], norm| unit_codes_f32(SimdTier::detect(), v, dst, norm);
+    finish_unit_into(v, dst, sq, !any_special, plain, widen_f32)
 }
 
 /// Quantize a unit `f64` vector directly into a pre-allocated padded `i16` slice (`dst.len() >= v.len()`).
@@ -207,7 +208,8 @@ pub(crate) fn prepare_unit_f64_into(v: &[f64], dst: &mut [i16]) -> Result<u64> {
         let x = flush_tiny_f64(x);
         sq += x * x;
     }
-    finish_unit_into(v, dst, sq, false, unit_codes_f64_plain, flush_tiny_f64)
+    let plain = |v: &[f64], dst: &mut [i16], norm| unit_codes_f64(SimdTier::detect(), v, dst, norm);
+    finish_unit_into(v, dst, sq, false, plain, flush_tiny_f64)
 }
 
 fn finish_unit_into<T: Copy>(
@@ -233,258 +235,10 @@ fn finish_unit_into<T: Copy>(
     if all_normal || norm >= PLAIN_MIN_NORM {
         plain(v, codes, norm);
     } else {
-        unit_codes_into(v, codes, norm, to_f64);
+        unit_codes(v, codes, norm, to_f64);
     }
     padding.fill(0);
     Ok(norm_q20)
-}
-
-/// `1.5 * 2^52`: adding it to `y` with `|y| <= 32767` rounds ties-to-even and places the integer
-/// in the low 16 mantissa bits in two's complement.
-const ROUND_SHIFT: f64 = 6_755_399_441_055_744.0;
-
-#[inline]
-fn unit_codes_f32_plain(v: &[f32], dst: &mut [i16], norm: f64) {
-    #[cfg(target_arch = "aarch64")]
-    {
-        // SAFETY: NEON is baseline on aarch64.
-        unsafe { unit_codes_f32_neon(v, dst, norm) };
-    }
-    #[cfg(target_arch = "x86_64")]
-    match SimdTier::detect().kind() {
-        // SAFETY (both arms): the tier has the feature.
-        TierKind::Avx512Vnni | TierKind::Avx512 => unsafe { unit_codes_f32_avx512(v, dst, norm) },
-        TierKind::Avx2 => unsafe { unit_codes_f32_avx2(v, dst, norm) },
-        TierKind::Scalar => unit_codes_into(v, dst, norm, f64::from),
-    }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-    unit_codes_into(v, dst, norm, f64::from);
-}
-
-#[inline]
-fn unit_codes_f64_plain(v: &[f64], dst: &mut [i16], norm: f64) {
-    #[cfg(target_arch = "aarch64")]
-    {
-        // SAFETY: NEON is baseline on aarch64.
-        unsafe { unit_codes_f64_neon(v, dst, norm) };
-    }
-    #[cfg(target_arch = "x86_64")]
-    match SimdTier::detect().kind() {
-        // SAFETY (both arms): the tier has the feature.
-        TierKind::Avx512Vnni | TierKind::Avx512 => unsafe { unit_codes_f64_avx512(v, dst, norm) },
-        TierKind::Avx2 => unsafe { unit_codes_f64_avx2(v, dst, norm) },
-        TierKind::Scalar => unit_codes_into(v, dst, norm, |x| x),
-    }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-    unit_codes_into(v, dst, norm, |x| x);
-}
-
-#[cfg(target_arch = "aarch64")]
-#[target_feature(enable = "neon")]
-#[inline]
-fn unit_codes_f32_neon(v: &[f32], dst: &mut [i16], norm: f64) {
-    use core::arch::aarch64::{
-        vaddq_f64, vcombine_u32, vcvt_f64_f32, vcvt_high_f64_f32, vdivq_f64, vdupq_n_f64,
-        vget_low_f32, vld1q_f32, vmaxq_f64, vminq_f64, vmovn_u32, vmovn_u64, vmulq_f64,
-        vreinterpret_s16_u16, vreinterpretq_u64_f64, vst1_s16,
-    };
-    let (v_chunks, v_rest) = v.as_chunks::<4>();
-    let (d_chunks, d_rest) = dst.as_chunks_mut::<4>();
-    let vnorm = vdupq_n_f64(norm);
-    let vneg1 = vdupq_n_f64(-1.0);
-    let vpos1 = vdupq_n_f64(1.0);
-    let vsref = vdupq_n_f64(S_REF as f64);
-    let vshift = vdupq_n_f64(ROUND_SHIFT);
-    for (vc, dc) in v_chunks.iter().zip(d_chunks) {
-        // SAFETY: `vc` has 4 `f32`s and `dc` has 4 `i16`s.
-        unsafe {
-            let f = vld1q_f32(vc.as_ptr());
-            let d0 = vcvt_f64_f32(vget_low_f32(f));
-            let d1 = vcvt_high_f64_f32(f);
-            let u0 = vminq_f64(vmaxq_f64(vdivq_f64(d0, vnorm), vneg1), vpos1);
-            let u1 = vminq_f64(vmaxq_f64(vdivq_f64(d1, vnorm), vneg1), vpos1);
-            let r0 = vreinterpretq_u64_f64(vaddq_f64(vmulq_f64(u0, vsref), vshift));
-            let r1 = vreinterpretq_u64_f64(vaddq_f64(vmulq_f64(u1, vsref), vshift));
-            let packed = vmovn_u32(vcombine_u32(vmovn_u64(r0), vmovn_u64(r1)));
-            vst1_s16(dc.as_mut_ptr(), vreinterpret_s16_u16(packed));
-        }
-    }
-    unit_codes_into(v_rest, d_rest, norm, f64::from);
-}
-
-#[cfg(target_arch = "aarch64")]
-#[target_feature(enable = "neon")]
-#[inline]
-fn unit_codes_f64_neon(v: &[f64], dst: &mut [i16], norm: f64) {
-    use core::arch::aarch64::{
-        vaddq_f64, vcombine_u32, vdivq_f64, vdupq_n_f64, vld1q_f64, vmaxq_f64, vminq_f64,
-        vmovn_u32, vmovn_u64, vmulq_f64, vreinterpret_s16_u16, vreinterpretq_u64_f64, vst1_s16,
-    };
-    let (v_chunks, v_rest) = v.as_chunks::<4>();
-    let (d_chunks, d_rest) = dst.as_chunks_mut::<4>();
-    let vnorm = vdupq_n_f64(norm);
-    let vneg1 = vdupq_n_f64(-1.0);
-    let vpos1 = vdupq_n_f64(1.0);
-    let vsref = vdupq_n_f64(S_REF as f64);
-    let vshift = vdupq_n_f64(ROUND_SHIFT);
-    for (vc, dc) in v_chunks.iter().zip(d_chunks) {
-        // SAFETY: `vc` has 4 `f64`s and `dc` has 4 `i16`s.
-        unsafe {
-            let d0 = vld1q_f64(vc.as_ptr());
-            let d1 = vld1q_f64(vc.as_ptr().add(2));
-            let u0 = vminq_f64(vmaxq_f64(vdivq_f64(d0, vnorm), vneg1), vpos1);
-            let u1 = vminq_f64(vmaxq_f64(vdivq_f64(d1, vnorm), vneg1), vpos1);
-            let r0 = vreinterpretq_u64_f64(vaddq_f64(vmulq_f64(u0, vsref), vshift));
-            let r1 = vreinterpretq_u64_f64(vaddq_f64(vmulq_f64(u1, vsref), vshift));
-            let packed = vmovn_u32(vcombine_u32(vmovn_u64(r0), vmovn_u64(r1)));
-            vst1_s16(dc.as_mut_ptr(), vreinterpret_s16_u16(packed));
-        }
-    }
-    unit_codes_into(v_rest, d_rest, norm, |x| x);
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
-fn unit_codes_f32_avx512(v: &[f32], dst: &mut [i16], norm: f64) {
-    use core::arch::x86_64::{
-        _mm_storeu_si128, _mm256_loadu_ps, _mm512_add_pd, _mm512_castpd_si512,
-        _mm512_cvtepi64_epi16, _mm512_cvtps_pd, _mm512_div_pd, _mm512_max_pd, _mm512_min_pd,
-        _mm512_mul_pd, _mm512_set1_pd,
-    };
-    let (v_chunks, v_rest) = v.as_chunks::<8>();
-    let (d_chunks, d_rest) = dst.as_chunks_mut::<8>();
-    let vnorm = _mm512_set1_pd(norm);
-    let vneg1 = _mm512_set1_pd(-1.0);
-    let vpos1 = _mm512_set1_pd(1.0);
-    let vsref = _mm512_set1_pd(S_REF as f64);
-    let vshift = _mm512_set1_pd(ROUND_SHIFT);
-    for (vc, dc) in v_chunks.iter().zip(d_chunks) {
-        // SAFETY: `vc` has 8 `f32`s and `dc` has 8 `i16`s.
-        unsafe {
-            let d = _mm512_cvtps_pd(_mm256_loadu_ps(vc.as_ptr()));
-            let u = _mm512_min_pd(_mm512_max_pd(_mm512_div_pd(d, vnorm), vneg1), vpos1);
-            let r = _mm512_add_pd(_mm512_mul_pd(u, vsref), vshift);
-            _mm_storeu_si128(
-                dc.as_mut_ptr().cast(),
-                _mm512_cvtepi64_epi16(_mm512_castpd_si512(r)),
-            );
-        }
-    }
-    unit_codes_into(v_rest, d_rest, norm, f64::from);
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx512f,avx512bw,avx512vl")]
-fn unit_codes_f64_avx512(v: &[f64], dst: &mut [i16], norm: f64) {
-    use core::arch::x86_64::{
-        _mm_storeu_si128, _mm512_add_pd, _mm512_castpd_si512, _mm512_cvtepi64_epi16, _mm512_div_pd,
-        _mm512_loadu_pd, _mm512_max_pd, _mm512_min_pd, _mm512_mul_pd, _mm512_set1_pd,
-    };
-    let (v_chunks, v_rest) = v.as_chunks::<8>();
-    let (d_chunks, d_rest) = dst.as_chunks_mut::<8>();
-    let vnorm = _mm512_set1_pd(norm);
-    let vneg1 = _mm512_set1_pd(-1.0);
-    let vpos1 = _mm512_set1_pd(1.0);
-    let vsref = _mm512_set1_pd(S_REF as f64);
-    let vshift = _mm512_set1_pd(ROUND_SHIFT);
-    for (vc, dc) in v_chunks.iter().zip(d_chunks) {
-        // SAFETY: `vc` has 8 `f64`s and `dc` has 8 `i16`s.
-        unsafe {
-            let d = _mm512_loadu_pd(vc.as_ptr());
-            let u = _mm512_min_pd(_mm512_max_pd(_mm512_div_pd(d, vnorm), vneg1), vpos1);
-            let r = _mm512_add_pd(_mm512_mul_pd(u, vsref), vshift);
-            _mm_storeu_si128(
-                dc.as_mut_ptr().cast(),
-                _mm512_cvtepi64_epi16(_mm512_castpd_si512(r)),
-            );
-        }
-    }
-    unit_codes_into(v_rest, d_rest, norm, |x| x);
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-fn unit_codes_f32_avx2(v: &[f32], dst: &mut [i16], norm: f64) {
-    use core::arch::x86_64::{
-        _mm_loadu_ps, _mm_storel_epi64, _mm_unpacklo_epi32, _mm256_add_pd, _mm256_castpd_si256,
-        _mm256_castsi256_si128, _mm256_cvtps_pd, _mm256_div_pd, _mm256_extracti128_si256,
-        _mm256_max_pd, _mm256_min_pd, _mm256_mul_pd, _mm256_set1_pd, _mm256_setr_epi8,
-        _mm256_shuffle_epi8,
-    };
-    let (v_chunks, v_rest) = v.as_chunks::<4>();
-    let (d_chunks, d_rest) = dst.as_chunks_mut::<4>();
-    let vnorm = _mm256_set1_pd(norm);
-    let vneg1 = _mm256_set1_pd(-1.0);
-    let vpos1 = _mm256_set1_pd(1.0);
-    let vsref = _mm256_set1_pd(S_REF as f64);
-    let vshift = _mm256_set1_pd(ROUND_SHIFT);
-    let shuf = _mm256_setr_epi8(
-        0, 1, 8, 9, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 0, 1, 8, 9, -1, -1, -1, -1, -1,
-        -1, -1, -1, -1, -1, -1, -1,
-    );
-    for (vc, dc) in v_chunks.iter().zip(d_chunks) {
-        // SAFETY: `vc` has 4 `f32`s and `dc` has 4 `i16`s.
-        unsafe {
-            let d = _mm256_cvtps_pd(_mm_loadu_ps(vc.as_ptr()));
-            let u = _mm256_min_pd(_mm256_max_pd(_mm256_div_pd(d, vnorm), vneg1), vpos1);
-            let r = _mm256_add_pd(_mm256_mul_pd(u, vsref), vshift);
-            let s = _mm256_shuffle_epi8(_mm256_castpd_si256(r), shuf);
-            let packed =
-                _mm_unpacklo_epi32(_mm256_castsi256_si128(s), _mm256_extracti128_si256::<1>(s));
-            _mm_storel_epi64(dc.as_mut_ptr().cast(), packed);
-        }
-    }
-    unit_codes_into(v_rest, d_rest, norm, f64::from);
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-fn unit_codes_f64_avx2(v: &[f64], dst: &mut [i16], norm: f64) {
-    use core::arch::x86_64::{
-        _mm_storel_epi64, _mm_unpacklo_epi32, _mm256_add_pd, _mm256_castpd_si256,
-        _mm256_castsi256_si128, _mm256_div_pd, _mm256_extracti128_si256, _mm256_loadu_pd,
-        _mm256_max_pd, _mm256_min_pd, _mm256_mul_pd, _mm256_set1_pd, _mm256_setr_epi8,
-        _mm256_shuffle_epi8,
-    };
-    let (v_chunks, v_rest) = v.as_chunks::<4>();
-    let (d_chunks, d_rest) = dst.as_chunks_mut::<4>();
-    let vnorm = _mm256_set1_pd(norm);
-    let vneg1 = _mm256_set1_pd(-1.0);
-    let vpos1 = _mm256_set1_pd(1.0);
-    let vsref = _mm256_set1_pd(S_REF as f64);
-    let vshift = _mm256_set1_pd(ROUND_SHIFT);
-    let shuf = _mm256_setr_epi8(
-        0, 1, 8, 9, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 0, 1, 8, 9, -1, -1, -1, -1, -1,
-        -1, -1, -1, -1, -1, -1, -1,
-    );
-    for (vc, dc) in v_chunks.iter().zip(d_chunks) {
-        // SAFETY: `vc` has 4 `f64`s and `dc` has 4 `i16`s.
-        unsafe {
-            let d = _mm256_loadu_pd(vc.as_ptr());
-            let u = _mm256_min_pd(_mm256_max_pd(_mm256_div_pd(d, vnorm), vneg1), vpos1);
-            let r = _mm256_add_pd(_mm256_mul_pd(u, vsref), vshift);
-            let s = _mm256_shuffle_epi8(_mm256_castpd_si256(r), shuf);
-            let packed =
-                _mm_unpacklo_epi32(_mm256_castsi256_si128(s), _mm256_extracti128_si256::<1>(s));
-            _mm_storel_epi64(dc.as_mut_ptr().cast(), packed);
-        }
-    }
-    unit_codes_into(v_rest, d_rest, norm, |x| x);
-}
-
-#[inline(always)]
-fn unit_codes_into<T: Copy>(v: &[T], dst: &mut [i16], norm: f64, to_f64: impl Fn(T) -> f64) {
-    for (slot, &x) in dst.iter_mut().zip(v) {
-        let unit = (to_f64(x) / norm).clamp(-1.0, 1.0);
-        *slot = round_code(unit * S_REF as f64);
-    }
-}
-
-/// `round_ties_even(y)` for `|y| <= 32767`, without the library call that `f64::round_ties_even`
-/// is on x86-64 below SSE4.1.
-#[inline]
-fn round_code(y: f64) -> i16 {
-    (y + ROUND_SHIFT).to_bits() as i16
 }
 
 #[cfg(test)]
@@ -548,22 +302,6 @@ mod tests {
         );
         let (codes, norm) = prepare_unit_f32_padded(&vec![tiny; dim], dim).unwrap();
         assert!(norm == 0 || codes.iter().all(|&c| c != 0));
-    }
-
-    #[test]
-    fn round_code_is_round_ties_even() {
-        for half in -65_534..=65_534i32 {
-            let y = f64::from(half) / 2.0;
-            for y in [y.next_down(), y, y.next_up()] {
-                if y.abs() <= S_REF as f64 {
-                    assert_eq!(
-                        i64::from(round_code(y)),
-                        y.round_ties_even() as i64,
-                        "{y:e}"
-                    );
-                }
-            }
-        }
     }
 
     /// The documented rule, value by value: on both sides of the norm where the loop changes, and
