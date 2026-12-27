@@ -58,9 +58,10 @@ Rows have 768 dimensions unless the table says otherwise, and the tenants' rows 
 
 ### Added
 - **Python:** a `SearchCertificate` can be pickled and copied, and so can a whole search result. Certificates with equal fields are equal; before, only the same object was.
-- **Rust:** `VerifiedStore`, `StoreView` and `StoreManager` implement `Debug`.
+- **Python:** `VerifiedStore.in_memory` accepts `sparse_scale` and `auto_compact_tombstone_ratio`; `StoreView` exposes `sparse_scale`; `SparseIntInput` types the integer sparse weights of `upsert_exact`; the LangChain, LlamaIndex and Mem0 adapters accept `threads=` and support `close()` and `with` blocks.
+- **Rust:** `VerifiedStore`, `StoreView` and `StoreManager` implement `Debug`; added `VerifiedStore::is_mmap_backed()` and `FilterExpr::wildcard()`.
 - **`ultrafine-migrate`** also converts a directory written by `VerifiedIndex.save`, of any release up to `0.4.1`, to a store. See **Removed**.
-- **Guide:** `PYTHON_LIBRARY.md` has notes for users of FAISS and Qdrant, and for `asyncio`.
+- **Guide:** `PYTHON_LIBRARY.md` covers filters and auto-indexing, TTL (`expires_at_ms`), durability, recovery and admin calls, the exception hierarchy, `asyncio`, and notes for users of FAISS and Qdrant.
 
 ### Removed
 - **`VerifiedIndex` is no longer public,** in Python and in Rust. It is still the engine inside every `VerifiedStore`. A cosine store with row numbers as ids gives the same hits in the same order:
@@ -79,7 +80,7 @@ Rows have 768 dimensions unless the table says otherwise, and the tenants' rows 
   - The result is a cosine store. The ids are the row numbers, the payloads are empty, and searches return the same rows in the same order.
   - The index did not keep the lengths of the vectors, so every record gets norm 1 (a zero vector 0).
   - An index with rows that are not unit vectors is refused, because its scores were not cosines. `0.3.0` and earlier stored vectors as they were given. Build a store from the original vectors instead.
-- **What belonged to it:** in Python `SearchTimings` and `UltrafineIndexError`; in Rust `VerifiedIndexBuilder`, `PassTimings` and `SearchResult`. The Rust error variants `BufferLengthMismatch`, `MaskLengthMismatch`, `OutOfBoundsId` and `DuplicateAllowedId` are gone too: no store call returned them.
+- **What belonged to it:** in Python `SearchTimings` and `UltrafineIndexError`; in Rust `VerifiedIndexBuilder`, `PassTimings`, `SearchResult`, `TILE_DOCS`, `quantize_f32_to_i16_padded` and `quantize_f64_to_i16_padded` (`quantize_f32_to_i16` stays public). The Rust error variants `BufferLengthMismatch`, `MaskLengthMismatch`, `OutOfBoundsId` and `DuplicateAllowedId` are gone too: no store call returned them.
 
 ### Fixed
 - **Documentation of `save()` and `snapshot()`:** they replace a store that is already in the target directory, and the documentation did not say so. `backup()` refuses a directory that is not empty.
@@ -88,6 +89,7 @@ Rows have 768 dimensions unless the table says otherwise, and the tenants' rows 
 - `store_from_texts` raises `UltrafineValueError` for its own checks. It is a `ValueError`, as before.
 - The Python classes `VerifiedStore` and `SearchCertificate` name `ultrafine_vec` as their module, not `builtins`.
 - `BLOCK_SIZE` and `S_REF` are typed `Final`, so mypy refuses to assign to them.
+- **Python typing and runtime docstrings:** `VerifiedStore(...)` stubs reject directory-only options without `path`; `upsert_exact` requires integer sparse weights in its stub; `UltrafineLlamaIndexVectorStore` validates `metric` and `durability` as `Metric` and `Durability`; `help(VerifiedStore)` includes the constructor docstring and exception classes carry their full stub docstrings.
 - A damaged sparse `index.ufv` that claims more rows than fit in memory now gives an error when it is loaded. Before, it could end the process.
 
 ### How to upgrade
