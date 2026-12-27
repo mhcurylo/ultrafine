@@ -1477,3 +1477,11 @@ Closes D-186.
 **Not measured:** c4 and c4a; systems without transparent huge pages; L2 and Dot; batches above 8 queries.
 **Revive if:** the arrays are no longer in huge pages, or a kernel scores a whole pack at once from memory without losing the one-query scan.
 **Refs:** local commits `432cf01` (metadata last) and `5231641` (metadata first), not pushed; baseline `3924449`; D-180, D-181, D-186, D-196.
+
+## D-200 TABLED: No `AVX-VNNI` tier and no AVX2 row kernel rewrite for 0.5.0 (2026-12-27)
+Closes D-189.
+**Decision:** The AVX2 row kernels stay as they are. CPUs with `avxvnni` and no AVX-512 keep running them.
+**Why tabled:** It only helps x86 CPUs without AVX-512, mostly consumer and older ones. An AVX2 batch rewrite on tiles ran at 0.81x (D-099), and `i32` in the AVX2 batch kernel gained 0% (D-154).
+**Not measured:** everything: nothing was built. The spills and missing metadata hints that D-189 names were not checked again after D-196, and the AVX2 row kernels have no server timings.
+**Revive if:** speed on x86 CPUs without AVX-512 becomes a goal. First find what limits the kernels on such a machine, for example `c2d` (Zen 3). The `AVX-VNNI` tier also needs a machine that has it.
+**Refs:** `rust/src/simd/rows/avx2.rs`; D-020, D-099, D-154, D-189, D-196.
