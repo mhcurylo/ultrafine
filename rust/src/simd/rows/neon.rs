@@ -737,6 +737,8 @@ unsafe fn batch_p<const P: usize>(
                 let (pc, pm) = rows.at(next);
                 ahead[d] = pc;
                 hint_metas(pm, nm);
+                // The values may start inside a line.
+                hint_l2(pm.wrapping_add(nm - 1).cast());
             }
             // SAFETY: the pointers are those of docs, and `j + 4 <= MAX_DOCS`, a multiple of 4.
             let step_max = unsafe { four::<P>(ng, c, m, ahead, t.as_ptr(), j, vals) };

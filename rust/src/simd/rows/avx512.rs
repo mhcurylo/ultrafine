@@ -60,6 +60,13 @@ fn hint_metas(p: *const i16, n: usize) {
     }
 }
 
+/// Hint every line of the `n` metadata values of one doc at `p`, which may start inside a line.
+#[inline(always)]
+fn hint_doc_metas(p: *const i16, n: usize) {
+    hint_metas(p, n);
+    hint(p.wrapping_add(n - 1).cast());
+}
+
 /// Line `l` of the codes of the docs at `p`, group by group.
 #[inline(always)]
 fn line_of(p: [*const u8; DOCS], l: usize) -> *const u8 {
@@ -270,7 +277,7 @@ pub(super) unsafe fn gather_values<const W32: bool>(
     let q = q.groups().as_ptr();
     let ahead = |j: usize| {
         let (pc, pm) = rows.at(hinted(ids, j + GATHER_AHEAD));
-        hint_metas(pm, ng * GROUP_METAS);
+        hint_doc_metas(pm, ng * GROUP_METAS);
         pc
     };
     let (fours, rest) = out.as_chunks_mut::<DOCS>();
@@ -580,7 +587,7 @@ unsafe fn batch_q<const Q: usize>(
                     let at = [0, 1, 2, 3].map(|d| of(j + d));
                     let pc = [0, 1, 2, 3].map(|d| {
                         let (pc, pm) = next(j + AHEAD + d);
-                        hint_metas(pm, nm);
+                        hint_doc_metas(pm, nm);
                         pc
                     });
                     let ahead = |l| line_of(pc, l);

@@ -1446,3 +1446,24 @@ Amends D-182.
 **Rejected:** moving owned sets into the multi-way union, up to 9% slower from 24 numbers on c4a; one limit of 4096 rows, 1.8x slower for 16 text values at 1M rows; sorting from 8 values on, up to 1.5x slower.
 **Not measured:** AMD; stores over 10M rows. The limit per 65,536 rows was timed in one launch per machine at 4M and 10M rows.
 **Refs:** `union` in `rust/src/filter/index/eval.rs`; D-182.
+
+## D-196 IMPLEMENTED: Metadata starts on a cache line, and gathers hint its last line (2026-12-27)
+Amends D-180.
+**Decision:** The metadata array of the rows in RAM starts on a 64-byte line. Gathers also hint the line that holds a doc's last metadata value, except for one query on arm. `index.ufv` is unchanged.
+**Why:** The array started 16 bytes into a line at some sizes. At 384 dims half the docs reach into a line that was never hinted. 1% filter, cosine, 384, 768 and 1536 dims, `Q=1` and `Q=8`, average of two builds: 1.04x on c4, 1.07x on c4d, 1.01x on c4a (1.13x to 1.24x at 384 dims, `Q=8`, 1 thread on c4d and c4a).
+**Trade-off:** The rule set before the run allowed no cell below 0.97x in both builds. One is: c4a, 1536 dims, `Q=8`, 8 threads, 1% filter, 0.969x and 0.967x. The aligned array alone causes it; the reason is not known. The user accepted it.
+**Rejected:** alignment without the hint, 1.00x to 1.05x and 0.92x and 0.97x in one unfiltered cell on c4d; the hint for one query on arm, 3% to 6% slower at 384 dims on 1 thread.
+**Not measured:** L2 and Dot; the x86 numbers are from a build that differs only in arm code.
+**Refs:** `MetaLine` in `rust/src/engine/rows.rs`, `hint_doc_metas` in `rust/src/simd/rows/avx512.rs`; D-180, D-186.
+
+## D-197 KILLED: No pre-transposed docs, group chunks or doc panels in the AVX-512 batch kernel (2026-12-27)
+Closes D-187.
+**Decision:** The batch kernel stays as it is.
+**Why:** The rule wanted 1.10x at 1536 dims, `Q=8`, no filter on c4, and 1.03x on average on c4 and c4d. Averages of two builds, c4 / c4d, 40 cells:
+- 4 docs transposed once per group: 0.95x / 0.84x; the 1536-dim cell 0.76x / 0.39x.
+- The same with 4 groups at a time: 0.97x / 0.88x; the 1536-dim cell 0.98x / 0.71x.
+- The same with panels of 512 docs, only `Q=256`: 0.99x (6 cells) / 0.85x (10 cells).
+**What limits it:** Probably the L1 cache: the query tables grow from 25 to 61 KB for 8 queries at 1536 dims. The unpacks were not the limit: at 768 dims, where the tables fit, lists of 1000 docs gain nothing. Counters were not read.
+**Not measured:** L2 and Dot; a second c4 host; panels at 1M x 768 on c4 (out of memory); the shorter hint distance of D-187.
+**Revive if:** a transposed kernel needs no larger query tables.
+**Refs:** local commits `36bede7`, `4a5e3dc`, `c2bb11f` (not pushed); D-180, D-187.

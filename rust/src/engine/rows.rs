@@ -23,12 +23,23 @@ struct Line([u8; 64]);
 
 const _: () = assert!(GROUP_CODES.is_multiple_of(size_of::<Line>()));
 
+/// A cache line of metadata: starts the array on a line, so that a row covers as few as it can.
+#[derive(Clone, Copy)]
+#[repr(C, align(64))]
+struct MetaLine([i16; 32]);
+
+/// Metadata lines that hold `groups` groups.
+const fn meta_lines(groups: usize) -> usize {
+    (groups * GROUP_METAS).div_ceil(size_of::<MetaLine>() / size_of::<i16>())
+}
+
 /// See [`crate::simd::rows`] for the order of codes and metadata within a row.
 #[derive(Clone)]
 pub(crate) struct QuantRows {
     n_blocks: usize,
     codes: Vec<Line>,
-    metas: Vec<i16>,
+    /// The last line may end in unused zeros.
+    metas: Vec<MetaLine>,
     /// `ceilsqrt(||d_ref - d_hat||^2)` per doc.
     pub(super) r_l2: Vec<u32>,
     /// `ceilsqrt(||d_hat||^2)` per doc.
@@ -49,7 +60,7 @@ impl QuantRows {
         Some(Self {
             n_blocks,
             codes: huge_vec(code_bytes / size_of::<Line>(), Line([0; 64]))?,
-            metas: huge_vec(groups * GROUP_METAS, 0i16)?,
+            metas: huge_vec(meta_lines(groups), MetaLine([0; 32]))?,
             r_l2: vec![0; n],
             d_hat_l2: vec![0; n],
             u_sq: vec![0; n],
@@ -68,13 +79,27 @@ impl QuantRows {
         unsafe { std::slice::from_raw_parts(self.codes.as_ptr().cast(), n) }
     }
 
+    /// Metadata values of all rows.
+    #[inline]
+    fn n_metas(&self) -> usize {
+        self.len() * self.n_blocks.div_ceil(GROUP_BLOCKS) * GROUP_METAS
+    }
+
+    #[inline]
+    fn metas(&self) -> &[i16] {
+        let n = self.n_metas();
+        assert!(n <= size_of_val(self.metas.as_slice()) / size_of::<i16>());
+        // SAFETY: `MetaLine` is 32 `i16`s without padding, all initialized; `n` of them exist.
+        unsafe { std::slice::from_raw_parts(self.metas.as_ptr().cast(), n) }
+    }
+
     /// The rows as the kernels read them.
     #[inline]
     pub(super) fn view(&self) -> RowCodes<'_> {
         RowCodes::new(
             self.n_blocks,
             self.codes(),
-            &self.metas,
+            self.metas(),
             &self.r_l2,
             &self.d_hat_l2,
         )
@@ -95,7 +120,7 @@ impl QuantRows {
         let old = self.codes.as_ptr();
         self.codes
             .resize(groups * (GROUP_CODES / size_of::<Line>()), Line([0; 64]));
-        self.metas.resize(groups * GROUP_METAS, 0);
+        self.metas.resize(meta_lines(groups), MetaLine([0; 32]));
         // Advised again only when growth moved the buffer: one call per doubling.
         if self.codes.as_ptr() != old {
             advise_hugepages(&self.codes);
@@ -111,11 +136,15 @@ impl QuantRows {
         let n = size_of_val(self.codes.as_slice());
         // SAFETY: as in `codes`; every byte pattern is a `Line`.
         let codes = unsafe { std::slice::from_raw_parts_mut(self.codes.as_mut_ptr().cast(), n) };
+        let n = self.n_metas();
+        assert!(n <= size_of_val(self.metas.as_slice()) / size_of::<i16>());
+        // SAFETY: as in `metas`; every bit pattern is a `MetaLine`.
+        let metas = unsafe { std::slice::from_raw_parts_mut(self.metas.as_mut_ptr().cast(), n) };
         let g = from * self.n_blocks.div_ceil(GROUP_BLOCKS);
         RowsMut {
             n_blocks: self.n_blocks,
             codes: &mut codes[g * GROUP_CODES..],
-            metas: &mut self.metas[g * GROUP_METAS..],
+            metas: &mut metas[g * GROUP_METAS..],
             r_l2: &mut self.r_l2[from..],
             d_hat_l2: &mut self.d_hat_l2[from..],
             u_sq: &mut self.u_sq[from..],
@@ -124,7 +153,7 @@ impl QuantRows {
 
     /// Codes and metadata of all rows.
     pub(super) fn cells(&self) -> (&[u8], &[i16]) {
-        (self.codes(), &self.metas)
+        (self.codes(), self.metas())
     }
 }
 
@@ -207,7 +236,7 @@ impl<'a> RowsMut<'a> {
         let scaled = |r: &Range<usize>, by: usize| r.start * by..r.end * by;
         let (nc, nm) = (ng * GROUP_CODES, ng * GROUP_METAS);
         self.codes[scaled(&to, nc)].copy_from_slice(&src.codes()[scaled(&from, nc)]);
-        self.metas[scaled(&to, nm)].copy_from_slice(&src.metas[scaled(&from, nm)]);
+        self.metas[scaled(&to, nm)].copy_from_slice(&src.metas()[scaled(&from, nm)]);
         self.r_l2[to.clone()].copy_from_slice(&src.r_l2[from.clone()]);
         self.d_hat_l2[to.clone()].copy_from_slice(&src.d_hat_l2[from.clone()]);
         self.u_sq[to].copy_from_slice(&src.u_sq[from]);
