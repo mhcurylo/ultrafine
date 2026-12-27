@@ -15,7 +15,8 @@ pub use dot::{
     dot_i16_i16_scalar, dot_i16_i16_with_tier, dot_i16_le_bytes_scalar, dot_i16_le_bytes_with_tier,
 };
 
-/// Docs grouped for tile-level scan rejection (Cosine, Dot, and L2) and parallel chunk alignment.
+/// Consecutive docs that a scan drops together when none of them can reach the top `k`. Parallel
+/// chunks start at a multiple of it. Rows are stored one after another, not by tile.
 pub const TILE_DOCS: usize = 16;
 
 /// Which kernel family a [`SimdTier`] selects (plain data: naming a kind grants nothing).

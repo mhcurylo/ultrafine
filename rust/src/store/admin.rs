@@ -298,7 +298,7 @@ impl VerifiedStore {
         };
         StoreStats {
             name: guard.name.clone(),
-            count: guard.live_count - expired_unpurged,
+            count: guard.live_count.saturating_sub(expired_unpurged),
             total_slots,
             tombstones,
             tombstone_ratio,

@@ -56,7 +56,7 @@ pub(crate) use ufv::UfvCheck;
 /// Maximum supported vector dimension (`1 << 24`).
 ///
 /// Keeps `padded_dim <= u32::MAX` (for `index.ufv`), `u_sq_bound(dim) <= u32::MAX` (for
-/// `DocRec::u_sq` and `MapBounds::maps_fit`), and per-row / per-tile byte sizes below
+/// `DocRec::u_sq` and `MapBounds::maps_fit`), and the bytes of a row below
 /// `isize::MAX` on 32- and 64-bit platforms.
 pub const MAX_DIM: usize = 1 << 24;
 

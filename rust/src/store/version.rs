@@ -56,33 +56,48 @@ impl Drop for PoisonOnUnwind {
 }
 
 /// A state change in progress (the caller holds the writer mutex); a panic while it is held
-/// poisons the store. Every change runs on a copy-on-write clone of the published version and
-/// publishes it when the guard drops, so readers never wait for a write and an unwinding write
-/// leaves the published version intact.
+/// poisons the store. While no reader holds the published version it is changed in place with
+/// the slot locked: readers that arrive wait for the change, so do slow work before. Otherwise
+/// the change goes to a copy-on-write clone, published when the guard drops, so readers never
+/// wait for it. A clone shares every column, so a write to one goes to the Delta layers.
 pub(super) struct InnerWrite<'a> {
     _poison: PoisonOnUnwind,
     slot: &'a Mutex<Arc<StoreInner>>,
-    next: Option<Box<StoreInner>>,
+    state: WriteState<'a>,
+}
+
+enum WriteState<'a> {
+    InPlace(MutexGuard<'a, Arc<StoreInner>>),
+    Clone(Option<Box<StoreInner>>),
 }
 
 impl std::ops::Deref for InnerWrite<'_> {
     type Target = StoreInner;
     fn deref(&self) -> &StoreInner {
-        self.next.as_deref().expect("published only on drop")
+        match &self.state {
+            WriteState::InPlace(g) => g,
+            WriteState::Clone(c) => c.as_deref().expect("published only on drop"),
+        }
     }
 }
 
 impl std::ops::DerefMut for InnerWrite<'_> {
     fn deref_mut(&mut self) -> &mut StoreInner {
-        self.next.as_deref_mut().expect("published only on drop")
+        match &mut self.state {
+            WriteState::InPlace(g) => {
+                Arc::get_mut(g).expect("no reader can clone the version while the slot is locked")
+            }
+            WriteState::Clone(c) => c.as_deref_mut().expect("published only on drop"),
+        }
     }
 }
 
 impl Drop for InnerWrite<'_> {
-    /// Publish the cloned version, unless a panic interrupted the change (the store is poisoned
+    /// Publish a cloned version, unless a panic interrupted the change (the store is poisoned
     /// and keeps the last complete version).
     fn drop(&mut self) {
-        if let Some(next) = self.next.take()
+        if let WriteState::Clone(c) = &mut self.state
+            && let Some(next) = c.take()
             && !std::thread::panicking()
         {
             let next = Arc::from(next);
@@ -126,13 +141,21 @@ impl VerifiedStore {
         Arc::clone(&self.inner.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
-    /// Start a state change on a copy-on-write clone (the caller holds the writer mutex).
+    /// Start a state change (the caller holds the writer mutex).
     pub(super) fn write_inner(&self) -> InnerWrite<'_> {
-        let next = Box::new(StoreInner::clone(&self.read_inner()));
+        let mut slot = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let poison = PoisonOnUnwind(Arc::clone(&slot.wal_sync));
+        let state = if Arc::get_mut(&mut slot).is_some() {
+            WriteState::InPlace(slot)
+        } else {
+            let next = Box::new(StoreInner::clone(&slot));
+            drop(slot);
+            WriteState::Clone(Some(next))
+        };
         InnerWrite {
-            _poison: PoisonOnUnwind(Arc::clone(&next.wal_sync)),
+            _poison: poison,
             slot: &self.inner,
-            next: Some(next),
+            state,
         }
     }
 
@@ -410,30 +433,21 @@ mod tests {
         );
     }
 
-    /// A write that panics with no reader holding the published version still leaves the
-    /// published version intact: unchecked accessors (`len`, `info`, `stats`,
-    /// `list_payload_indexes`, `Debug`) never see half-mutated state or underflow `visible_count`.
+    /// A write that panics while it changes the published version in place leaves it half changed:
+    /// reads that return a `Result` are refused, and the getters that do not still return.
     #[test]
-    fn a_panicking_write_without_a_reader_keeps_published_invariants() {
-        use crate::filter::index::FieldIndexType;
+    fn a_panicking_write_in_place_leaves_the_getters_callable() {
         use crate::ttl::ManualClock;
 
         let s = VerifiedStore::options().dim(2).in_memory().unwrap();
         s.set_clock(Arc::new(ManualClock::new(100)));
-        s.create_payload_index("a", FieldIndexType::Integer)
-            .unwrap();
-        let recs: Vec<_> = (0..10u64)
-            .map(|i| {
-                let exp = if i < 5 { 50 } else { 200 };
-                UpsertRecord::new(vec![1.0f32, i as f32])
-                    .with_id(i)
-                    .with_payload(payload!({"a": i, "expires_at_ms": exp}))
-            })
-            .collect();
-        s.upsert(recs).unwrap();
+        let recs = (0..10u64).map(|i| {
+            UpsertRecord::new(vec![1.0f32, i as f32])
+                .with_id(i)
+                .with_payload(payload!({"expires_at_ms": if i < 5 { 50 } else { 200 }}))
+        });
+        s.upsert(recs.collect()).unwrap();
         assert_eq!(s.len(), 5);
-
-        // No `read_inner()` held: previously this took `WriteState::InPlace`.
         let write = || {
             s.mutate(
                 |_| {
@@ -443,33 +457,15 @@ mod tests {
                     })
                 },
                 |inner, ()| -> Result<()> {
-                    // Would underflow `live_count - expired_count` (2 - 5) if leaked in place.
+                    // Fewer live slots than the 5 expired ones.
                     inner.live_count = 2;
-                    Arc::make_mut(&mut inner.meta_index).drop_field("a");
-                    panic!("half-way through an uncontested write");
+                    panic!("half-way through a write");
                 },
             )
         };
         assert!(catch_unwind(AssertUnwindSafe(write)).is_err());
-
-        assert_eq!(s.len(), 5);
-        let info = s.info();
-        assert_eq!(info.count, 5);
-        assert_eq!(info.tombstones, 0);
-        let stats = s.stats();
-        assert_eq!(stats.count, 5);
-        assert_eq!(stats.total_slots, 10);
-        assert_eq!(stats.ttl_records, 10);
-        assert_eq!(stats.expired_unpurged, 5);
-        assert_eq!(
-            stats.indexed_fields,
-            vec![("a".to_string(), FieldIndexType::Integer)]
-        );
-        assert_eq!(
-            s.list_payload_indexes(),
-            vec![("a".to_string(), FieldIndexType::Integer)]
-        );
-        assert!(format!("{s:?}").contains("len: 5"));
+        assert_eq!((s.len(), s.info().count, s.stats().count), (0, 0, 0));
+        assert!(format!("{s:?}").contains("len: 0"));
         let e = s.search(
             &[1.0f32, 0.0],
             &SearchOptions::default().with_threads(INLINE),
@@ -480,17 +476,45 @@ mod tests {
         );
     }
 
-    /// The first filter on a key builds its index on a clone, also while no reader holds the
-    /// version: a build in place would keep the version, and lock every reader out of it.
+    /// While no reader holds the version, writes go to Main and to the open Delta part in place, so
+    /// filters and id lookups have no Delta layer to visit. Only a write that a reader's version
+    /// shares goes to the layers.
+    #[test]
+    fn writes_that_no_reader_shares_leave_no_delta_layers() {
+        let s = store();
+        let write = |i: u64| {
+            let r = UpsertRecord::new(vec![1.0f32, i as f32]).with_id(i);
+            s.upsert(vec![r.with_payload(payload!({"a": i}))]).unwrap();
+        };
+        s.create_payload_index("a", crate::FieldIndexType::Integer)
+            .unwrap();
+        let layers = || {
+            let v = s.read_inner();
+            (v.ids.delta_len(), v.meta_index.delta_len())
+        };
+        (20..60).for_each(write);
+        s.delete(&[3u64.into(), 25u64.into()]).unwrap();
+        assert_eq!(layers(), (0, 0));
+        let held = s.read_inner();
+        write(60);
+        assert_eq!(layers(), (1, 1));
+        assert_eq!(held.live_count, 58);
+        drop(held);
+        assert_eq!(s.count(Some(&FilterExpr::lt("a", 100))).unwrap(), 59);
+    }
+
+    /// The first filter on a key builds its index beside the published one, also while no reader
+    /// holds the version: a build in place would keep the index's allocation, and lock every
+    /// reader out of the version.
     #[test]
     fn a_missing_index_is_built_beside_the_published_version() {
         let s = store();
-        let version = || Arc::as_ptr(&s.read_inner());
+        let version = || Arc::as_ptr(&s.read_inner().meta_index);
         let (first, below) = (version(), |key| FilterExpr::lt(key, 5));
         assert_eq!(s.count(Some(&below("a"))).unwrap(), 5);
         let second = version();
         assert_ne!(first, second);
-        // Nothing to build: no new version, whoever takes the writer mutex.
+        // Nothing to build: the same index, whoever takes the writer mutex.
         assert_eq!(s.count(Some(&below("a"))).unwrap(), 5);
         s.index_missing([&below("a")].into_iter()).unwrap();
         assert_eq!(version(), second);

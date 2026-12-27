@@ -32,7 +32,7 @@ store/
 | Block CRCs of the files above | none | `checksums.bin`, magic `UFC1`, 64 KiB blocks `disk/checksum.rs:59`, `disk/checksum.rs:61` | Read per segment `store/persist.rs:64` | |
 | Name, metric, scale, metadata, generation, chunks, last seq | `StoreInner` | `manifest.json` `disk/manifest.rs:39` | Read first | |
 
-Version 5 of `index.ufv` stores each document's codes together, in groups of four 32-dimension blocks (`simd/rows/mod.rs:1`). Tiles of 16 documents are the unit of scanning (`simd/mod.rs:19`) and the layout of format 4, which is still read but not written (`engine/ufv.rs:31`).
+Version 5 of `index.ufv` stores each document's codes together, in groups of four 32-dimension blocks (`simd/rows/mod.rs:1`). A scan drops documents in tiles of 16 (`simd/mod.rs:19`), which are not stored as such. Format 4 interleaved the codes of each tile; it is still read, into rows, but not written (`engine/ufv.rs:31`).
 
 Mapped files are never changed in place: a new version is a new file, put in place by a rename (`engine/exact.rs:183`).
 

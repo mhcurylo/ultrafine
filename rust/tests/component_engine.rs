@@ -434,7 +434,7 @@ fn mmap_many_survivor_query_hints_in_windows_and_stays_exact() {
 /// Split into independent tests by batch size so nextest runs them in parallel (the single test
 /// was the CI long pole under coverage); together they cover exactly the original cases.
 const PARITY_DIM: usize = 200; // padded to 224: not a multiple of the 768-d fast path
-const PARITY_N: usize = 12_000; // above the 8192-doc parallel threshold, ragged final tile
+const PARITY_N: usize = 12_000; // above the 8192-doc parallel threshold; the last window is partial
 
 fn parity_index() -> VerifiedIndex {
     VerifiedIndex::from_f32_in_memory(PARITY_DIM, &gen_unit_f32(PARITY_N, PARITY_DIM, 41)).unwrap()
@@ -443,7 +443,7 @@ fn parity_index() -> VerifiedIndex {
 fn check_batch_parity(idx: &VerifiedIndex, queries: &[f32], d: usize, k: usize) {
     let n = PARITY_N;
     // Filters: dense below the 8192 parallel threshold, dense above it (parallel chunks), sparse
-    // (sub-stripe / lone-doc gathers), and clustered runs (whole tiles next to partial ones).
+    // (lone rows), and clustered runs (whole 16-doc groups next to partial ones).
     let filters: Vec<Vec<usize>> = vec![
         (0..n).filter(|i| i % 3 != 1).collect(),
         (0..n).filter(|i| i % 7 != 3).collect(),
@@ -451,7 +451,7 @@ fn check_batch_parity(idx: &VerifiedIndex, queries: &[f32], d: usize, k: usize) 
         (0..n)
             .filter(|i| (i / 40) % 3 == 0 || i % 11 == 0)
             .collect(),
-        // Dense (>= 0.3, masked batch tiles) with long runs of empty 128-doc windows.
+        // Dense (>= 0.3, a masked scan of every window) with long runs of empty 128-doc windows.
         (0..n).filter(|i| (i / 600) % 3 == 0).collect(),
         // Dense but unsorted: must take the per-query gather and still match.
         (0..n).rev().filter(|i| i % 3 != 1).collect(),
@@ -569,9 +569,6 @@ fn search_batch_parity_k_above_n_wide_boundary_and_errors() {
     );
 }
 
-/// Sparse scratch-tile packing, direct `run >= 4` tile streaks, and medium/large batch chunking
-/// stay bit-identical to single-query `search_filtered_f32` across ragged sizes, unsorted IDs,
-/// and thread budgets.
 /// The split limits decide which thread scans what, never a hit or a score.
 #[test]
 fn batches_are_identical_under_every_split_limit() {
@@ -620,25 +617,27 @@ fn batches_are_identical_under_every_split_limit() {
     }
 }
 
+/// Filtered batches equal single-query `search_filtered_f32` for scattered rows, runs of
+/// consecutive rows, both mixed, ragged sizes, unsorted ids, and every thread budget.
 #[test]
-fn search_batch_filtered_sparse_scratch_and_dense_streak_parity() {
+fn filtered_batches_equal_single_queries_for_scattered_rows_and_runs() {
     use std::num::NonZeroUsize;
 
     let dim = 48;
     let n = 30_000;
     let idx = VerifiedIndex::from_f32_in_memory(dim, &gen_unit_f32(n, dim, 71)).unwrap();
 
-    // Mixed filter (< 30% of n, > SCAN_PAR_MIN_DOCS): sparse prefix, 10-tile dense streak
-    // (exceeds STREAM_BATCH_DOCS / TILE_DOCS = 8), sparse gap, and partial dense runs.
+    // Mixed filter (< 30% of n): scattered rows, a run longer than a 128-doc window, short runs,
+    // then scattered rows again.
     let mut mixed = Vec::new();
     for i in 0..200 {
         if i % 19 == 0 {
             mixed.push(i);
         }
     }
-    mixed.extend(256..432); // 11 consecutive full tiles (176 docs)
-    mixed.extend([432, 433]); // adjacent tile with run < 4 breaks dense streak
-    mixed.extend([450, 466, 482, 483, 484, 485]); // sparse -> run=4 transition
+    mixed.extend(256..432);
+    mixed.extend([432, 433]);
+    mixed.extend([450, 466, 482, 483, 484, 485]);
     for i in 600..n {
         if i % 3 == 0 && (i < 2000 || i % 4 == 0) {
             mixed.push(i);
@@ -647,7 +646,7 @@ fn search_batch_filtered_sparse_scratch_and_dense_streak_parity() {
 
     // Sparse strided > SCAN_PAR_MIN_DOCS with < 30% selectivity (~8,500 docs across 30k).
     let sparse_large: Vec<usize> = (0..n).step_by(3).take(8_500).collect();
-    // Unsorted IDs with consecutive same-tile runs and sparse jumps.
+    // The same ids in descending order.
     let unsorted_mixed: Vec<usize> = mixed.iter().copied().rev().collect();
 
     let mut cases: Vec<(&str, Vec<usize>)> = vec![

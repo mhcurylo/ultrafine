@@ -1,5 +1,6 @@
 //! Main plus tail-chunk layering of sparse rows, and the fold that builds the next Main.
 
+use std::ops::{AddAssign, Mul};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -72,6 +73,33 @@ impl HybridScores {
                 .map_or(0, |i| pairs[i].1),
         }
     }
+}
+
+/// Add `q * w` to `acc[s - lo]` for every posting `(s, w)`; `s >= lo`.
+#[inline(always)]
+fn add_postings<A: Copy + AddAssign + Mul<Output = A> + From<u16>>(
+    acc: &mut [A],
+    lo: u32,
+    q: u16,
+    slots: &[u32],
+    weights: &[u16],
+) {
+    let q = A::from(q);
+    for (&s, &w) in slots.iter().zip(weights) {
+        acc[(s - lo) as usize] += q * A::from(w);
+    }
+}
+
+/// The largest of `scores` (of slots `base..`) in every tile from `base / TILE_DOCS` on. A pass
+/// of its own: keeping maxima while postings are added costs more than the additions.
+fn tile_maxima<A: Copy + Ord + Default>(scores: &[A], base: usize) -> Vec<A> {
+    let max = |c: &[A]| c.iter().copied().fold(A::default(), A::max);
+    let lead = (base.next_multiple_of(TILE_DOCS) - base).min(scores.len());
+    let (head, rest) = scores.split_at(lead);
+    let head = (!head.is_empty()).then(|| max(head));
+    head.into_iter()
+        .chain(rest.chunks(TILE_DOCS).map(max))
+        .collect()
 }
 
 /// The next Main from [`SparseLayers::build_next_main`], with the layers it was built from.
@@ -309,8 +337,8 @@ impl SparseLayers {
         (scores, max, postings)
     }
 
-    /// Exact sparse scores over every slot with per-`TILE_DOCS` maxima updated inline during the
-    /// posting sweep (`O(postings)`), its global maximum, and postings read.
+    /// Exact sparse scores over every slot with their per-`TILE_DOCS` maxima, their maximum, and
+    /// the postings read.
     #[must_use]
     pub(crate) fn scores_all_hybrid(&self, query: &SparseVector) -> (HybridScores, u64, usize) {
         let mut active: Vec<(usize, Vec<(u16, &Postings)>)> = Vec::new();
@@ -337,62 +365,39 @@ impl SparseLayers {
             return (HybridScores::Sparse(Vec::new()), 0, 0);
         }
         let n = self.n_slots;
-        let n_tiles = n.div_ceil(TILE_DOCS);
         if u32::try_from(max_bound).is_ok() {
-            let mut acc = vec![0u32; n];
-            let mut tile_max = vec![0u32; n_tiles];
-            let mut max = 0u32;
+            let mut scores = vec![0u32; n];
             for (base, terms) in active {
                 for (q, p) in terms {
-                    let q = u32::from(q);
-                    for (&s, &w) in p.slots.iter().zip(&p.weights) {
-                        let slot = base + s as usize;
-                        let v = acc[slot] + q * u32::from(w);
-                        acc[slot] = v;
-                        let tm = &mut tile_max[slot / TILE_DOCS];
-                        if v > *tm {
-                            *tm = v;
-                        }
-                        if v > max {
-                            max = v;
-                        }
-                    }
+                    add_postings(&mut scores[base..], 0, q, &p.slots, &p.weights);
                 }
             }
+            let tile_max = tile_maxima(&scores, 0);
+            let max = tile_max.iter().copied().max().map_or(0, u64::from);
+            let base = 0;
             (
                 HybridScores::DenseU32 {
-                    base: 0,
-                    scores: acc,
+                    base,
+                    scores,
                     tile_max,
                 },
-                u64::from(max),
+                max,
                 postings,
             )
         } else {
-            let mut acc = vec![0u64; n];
-            let mut tile_max = vec![0u64; n_tiles];
-            let mut max = 0u64;
+            let mut scores = vec![0u64; n];
             for (base, terms) in active {
                 for (q, p) in terms {
-                    let q = u64::from(q);
-                    for (&s, &w) in p.slots.iter().zip(&p.weights) {
-                        let slot = base + s as usize;
-                        let v = acc[slot] + q * u64::from(w);
-                        acc[slot] = v;
-                        let tm = &mut tile_max[slot / TILE_DOCS];
-                        if v > *tm {
-                            *tm = v;
-                        }
-                        if v > max {
-                            max = v;
-                        }
-                    }
+                    add_postings(&mut scores[base..], 0, q, &p.slots, &p.weights);
                 }
             }
+            let tile_max = tile_maxima(&scores, 0);
+            let max = tile_max.iter().copied().max().unwrap_or(0);
+            let base = 0;
             (
                 HybridScores::DenseU64 {
-                    base: 0,
-                    scores: acc,
+                    base,
+                    scores,
                     tile_max,
                 },
                 max,
@@ -488,26 +493,16 @@ impl SparseLayers {
             return (HybridScores::Sparse(pairs), max, rows_read);
         }
         let span = global_hi - global_lo + 1;
-        let tile0 = global_lo / TILE_DOCS;
-        let n_tiles = (global_hi / TILE_DOCS) - tile0 + 1;
         if u32::try_from(max_bound).is_ok() {
             let mut acc = vec![0u32; span];
-            let mut tile_max = vec![0u32; n_tiles];
             for layer in active {
+                let at = layer.base + layer.lo as usize - global_lo;
                 for (q, p) in layer.terms {
-                    let q = u32::from(q);
                     let (slots, weights) = p.range(layer.lo, layer.hi);
-                    for (&s, &w) in slots.iter().zip(weights) {
-                        let slot = layer.base + s as usize;
-                        let v = acc[slot - global_lo] + q * u32::from(w);
-                        acc[slot - global_lo] = v;
-                        let tm = &mut tile_max[slot / TILE_DOCS - tile0];
-                        if v > *tm {
-                            *tm = v;
-                        }
-                    }
+                    add_postings(&mut acc[at..], layer.lo, q, slots, weights);
                 }
             }
+            let tile_max = tile_maxima(&acc, global_lo);
             let max = bm
                 .range(global_lo as u32..=global_hi as u32)
                 .map(|s| u64::from(acc[s as usize - global_lo]))
@@ -524,22 +519,14 @@ impl SparseLayers {
             )
         } else {
             let mut acc = vec![0u64; span];
-            let mut tile_max = vec![0u64; n_tiles];
             for layer in active {
+                let at = layer.base + layer.lo as usize - global_lo;
                 for (q, p) in layer.terms {
-                    let q = u64::from(q);
                     let (slots, weights) = p.range(layer.lo, layer.hi);
-                    for (&s, &w) in slots.iter().zip(weights) {
-                        let slot = layer.base + s as usize;
-                        let v = acc[slot - global_lo] + q * u64::from(w);
-                        acc[slot - global_lo] = v;
-                        let tm = &mut tile_max[slot / TILE_DOCS - tile0];
-                        if v > *tm {
-                            *tm = v;
-                        }
-                    }
+                    add_postings(&mut acc[at..], layer.lo, q, slots, weights);
                 }
             }
+            let tile_max = tile_maxima(&acc, global_lo);
             let max = bm
                 .range(global_lo as u32..=global_hi as u32)
                 .map(|s| acc[s as usize - global_lo])

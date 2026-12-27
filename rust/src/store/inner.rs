@@ -286,8 +286,11 @@ impl StoreInner {
         (!self.expiry.is_expired(slot, self.clock.now_ms())).then_some(slot)
     }
 
+    /// Live records not expired now. Saturates: `len()` and the like read a poisoned store too,
+    /// whose counts a panic may have left inconsistent.
     pub(super) fn visible_count(&self) -> usize {
-        self.live_count - self.expiry.expired_count(self.clock.now_ms())
+        self.live_count
+            .saturating_sub(self.expiry.expired_count(self.clock.now_ms()))
     }
 
     /// Expired-but-unpurged slots at `now`, or `None` when none (the fast path).

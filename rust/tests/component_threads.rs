@@ -313,7 +313,7 @@ fn filtered_sparse_and_clustered_batch_is_bit_identical_across_metrics_and_threa
     let mut rng = Lcg(17);
     let qs: Vec<Vec<f32>> = (0..20).map(|_| rng.vec()).collect();
     // Payload filter ~5% of N=12_000 (600 docs): exercises `m >= 512 && m * nq >= 4096`
-    // parallel batching as well as sparse scratch-tile packing across all 3 metrics.
+    // parallel batching as well as scoring scattered rows by id, across all 3 metrics.
     let sparse_filter = FilterExpr::eq("doc_id_mod", json!(0));
     let clustered_filter = FilterExpr::lt("slot", json!(600));
     for metric in [Metric::Cosine, Metric::Dot, Metric::L2] {

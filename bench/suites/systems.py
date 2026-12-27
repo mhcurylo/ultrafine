@@ -538,8 +538,13 @@ def reader_stalls(tmp: Path, interval_ms: float = 2.0, write_interval_ms: float 
 
 
 def padded_dim(dim: int) -> int:
-    """Stored coordinates per row: `dim` rounded up to a multiple of 128."""
+    """INT8 codes per row: `dim` rounded up to a multiple of 128."""
     return (dim + 127) // 128 * 128
+
+
+def exact_padded_dim(dim: int) -> int:
+    """INT16 codes per row of `exact_i16.bin`: `dim` rounded up to a multiple of 32."""
+    return (dim + 31) // 32 * 32
 
 
 def certificate_histogram(tmp: Path) -> list[dict[str, Any]]:
@@ -549,7 +554,7 @@ def certificate_histogram(tmp: Path) -> list[dict[str, Any]]:
     for name, npz, q in (("scifact_384d", data.SCIFACT, 300), ("nfcorpus_384d", "nfcorpus__BAAI__bge-small-en-v1.5", 323),
                          ("arxiv_100k_768d", "arxiv768_100k", 100), ("dbpedia_100k_1536d", "dbpedia1536_100k", 100)):
         ds = data.npz(npz, q)
-        pad = padded_dim(ds.dim)
+        pad = exact_padded_dim(ds.dim)
         st, _ = uf.build_store(ds, tmp / f"hist_{name}")
         certs = [c for _, c in st.search_batch(ds.Q, k=K, threads=None, with_payload=False)]
         reads = np.array([c.exact_reads_performed for c in certs])

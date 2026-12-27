@@ -1198,8 +1198,8 @@ fn d090_bulk_upsert_matches_serial_across_types_alignment_and_threads() {
 
     let tmp = TempDir::new().unwrap();
     let dim = 48usize;
-    let init_n = 5usize; // non-tile-aligned start (5 % 16 != 0)
-    let bulk_n = 520usize; // >= BULK_PAR_MIN_DOCS (256), covers lead + parallel aligned tiles
+    let init_n = 5usize; // the bulk starts inside a 16-doc group
+    let bulk_n = 520usize; // >= BULK_PAR_MIN_DOCS (256)
 
     let make_f32_rec = |idx: usize, id: &str, tag: usize| -> UpsertRecord {
         let vector = if idx == 17 {
@@ -1416,7 +1416,7 @@ fn d090_bulk_upsert_matches_serial_across_types_alignment_and_threads() {
 }
 
 #[test]
-fn d090_tile_parallel_compact_matches_inline_and_aligned_fast_path() {
+fn compaction_does_not_depend_on_the_thread_budget() {
     use std::num::NonZeroUsize;
     use ultrafine_vec::ThreadBudget;
 
@@ -1432,8 +1432,8 @@ fn d090_tile_parallel_compact_matches_inline_and_aligned_fast_path() {
         })
         .collect();
 
-    // Case A: delete only from the tail (leading tiles stay aligned `[0..16], [16..32], ...` -> aligned fast path).
-    // Case B: delete scattered middle slots too -> lane-copy path alongside aligned leading tiles.
+    // Compaction copies runs of live rows: one long run before the deleted tail, or several short
+    // ones.
     let mut del_tail: Vec<String> = (512..560).map(|i| format!("c_{i:04}")).collect();
     let mut del_scattered = vec![
         "c_0035".to_string(),
@@ -1443,10 +1443,7 @@ fn d090_tile_parallel_compact_matches_inline_and_aligned_fast_path() {
     del_scattered.append(&mut del_tail.clone());
     del_tail.sort();
 
-    for (label, deletes) in [
-        ("tail_aligned", del_tail),
-        ("scattered_mixed", del_scattered),
-    ] {
+    for (label, deletes) in [("one_run", del_tail), ("many_runs", del_scattered)] {
         let dir_in = tmp.path().join(format!("{label}_in"));
         let dir_par = tmp.path().join(format!("{label}_par"));
         let s_in = VerifiedStore::options()

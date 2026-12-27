@@ -3293,8 +3293,6 @@ fn differential_rust_vs_lean_meta_and_expiry_layers() {
         })
         .collect();
     store.upsert(init).unwrap();
-    // Fold the initial wave into Main so Phase 0 starts with 0 delta layers.
-    store.compact().unwrap();
 
     // Filters covering every indexed field type plus unindexed `notes` (3-valued `uncertain`).
     let filters = [

@@ -279,8 +279,7 @@ impl<'a> RowsMut<'a> {
 /// A `Vec` of `n` copies of `fill` for a large RAM-resident array, or `None` if the allocator
 /// refuses it. On Linux it is advised `MADV_HUGEPAGE` before its pages are first touched, so that
 /// they fault in as transparent hugepages where THP is in `madvise` mode (the common default): a
-/// scan then takes far fewer TLB misses (1M x 768d, EPYC 7763: 70.9 -> 45.5 ms per single-thread
-/// scan; neutral on Neoverse N2). Advisory only.
+/// scan then takes far fewer TLB misses. Advisory only.
 fn huge_vec<T: Copy>(n: usize, fill: T) -> Option<Vec<T>> {
     let mut v = Vec::new();
     v.try_reserve_exact(n).ok()?;
