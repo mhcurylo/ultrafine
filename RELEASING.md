@@ -21,6 +21,10 @@ For maintainers. Every release is first published as a release candidate (rc). O
 ## 2. Publish the candidate
 
 - [ ] `cargo xtask verify --full --local-st` passes. It includes `cargo semver-checks`.
+- [ ] Minor release: the version bump allows every break, so that check finds none. List the breaks since `A.B.C` and compare them with "Removed" and "Changed" in `CHANGELOG.md`. The command fails if there are any; one that is not in the changelog is a mistake.
+  ```sh
+  .tools/bin/cargo-semver-checks semver-checks -p ultrafine-vec -p rig-ultrafine --baseline-rev vA.B.C --release-type minor
+  ```
 - [ ] Push `main` and wait for green CI.
 - [ ] Tag. `release.yml` builds everything, macOS included, then publishes.
   ```sh
