@@ -66,3 +66,32 @@ fn debug_of_a_store_describes_it_without_its_records() {
     );
     assert!(manager.starts_with("StoreManager {"), "{manager}");
 }
+
+#[test]
+fn is_mmap_backed_matches_store_backing() {
+    let mem = VerifiedStore::in_memory(Some(2), Metric::Cosine).unwrap();
+    mem.upsert(vec![UpsertRecord::new(vec![1.0, 0.0]).with_id(1)])
+        .unwrap();
+    assert!(!mem.is_mmap_backed());
+    assert_eq!(mem.is_mmap_backed(), mem.info().is_mmap);
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let disk = VerifiedStore::options()
+        .dim(2)
+        .mmap(true)
+        .open_or_create(tmp.path())
+        .unwrap();
+    disk.upsert(vec![UpsertRecord::new(vec![1.0, 0.0]).with_id(1)])
+        .unwrap();
+    disk.checkpoint().unwrap();
+    assert!(disk.is_mmap_backed());
+    assert_eq!(disk.is_mmap_backed(), disk.info().is_mmap);
+    disk.close().unwrap();
+
+    let in_ram = VerifiedStore::options()
+        .mmap(false)
+        .load(tmp.path())
+        .unwrap();
+    assert!(!in_ram.is_mmap_backed());
+    assert_eq!(in_ram.is_mmap_backed(), in_ram.info().is_mmap);
+}

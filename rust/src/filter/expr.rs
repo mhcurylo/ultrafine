@@ -130,7 +130,7 @@ pub enum FilterExpr {
         /// Payload key.
         key: String,
     },
-    /// Matches every payload; `key` is not read.
+    /// Matches every payload; `key` is not read ([`Self::wildcard`]).
     Wildcard {
         /// Payload key.
         key: String,
@@ -289,6 +289,12 @@ impl FilterExpr {
     #[must_use]
     pub fn is_empty(key: impl Into<String>) -> Self {
         Self::IsEmpty { key: key.into() }
+    }
+
+    /// Matches every payload; `key` is not read.
+    #[must_use]
+    pub fn wildcard(key: impl Into<String>) -> Self {
+        Self::Wildcard { key: key.into() }
     }
 
     /// Both `self` and `other` match. `And` operands are flattened into one `And`.

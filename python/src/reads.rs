@@ -400,6 +400,12 @@ impl PyStoreView {
         Ok(self.reads()?.last_seq())
     }
 
+    #[doc = stub_doc!("StoreView.sparse_scale")]
+    #[getter]
+    fn sparse_scale(&self) -> PyResult<Option<u32>> {
+        Ok(self.reads()?.sparse_scale())
+    }
+
     #[doc = stub_doc!("StoreView.now_ms")]
     fn now_ms(&self) -> PyResult<u64> {
         Ok(self.reads()?.now_ms())

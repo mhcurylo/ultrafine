@@ -41,6 +41,7 @@ use query::SearchTelemetry;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
+use vectors::Vectors;
 
 /// Mutable vector store with record ids, payloads, filters and optional persistence. `Send + Sync`.
 ///
@@ -167,6 +168,15 @@ impl VerifiedStore {
     #[must_use]
     pub fn last_seq(&self) -> u64 {
         self.read_inner().last_seq
+    }
+
+    /// Whether the exact `INT16` rows are memory-mapped from disk rather than held in memory.
+    #[must_use]
+    pub fn is_mmap_backed(&self) -> bool {
+        self.read_inner()
+            .vectors
+            .as_ref()
+            .is_some_and(Vectors::is_mmap_backed)
     }
 
     /// Whether payloads are read from the generation's payload file rather than held in memory.

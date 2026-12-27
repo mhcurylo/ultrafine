@@ -387,3 +387,22 @@ fn all_of_two_integers_matches_nothing() {
         assert!(res.hits.is_empty());
     }
 }
+
+#[test]
+fn wildcard_builder_matches_every_payload_and_json_form() {
+    let built = FilterExpr::wildcard("tenant");
+    let parsed = FilterExpr::from_json(r#"{"op":"wildcard","key":"tenant"}"#).unwrap();
+    assert_eq!(built, parsed);
+    assert!(built.matches(&payload!({})));
+    assert!(built.matches(&payload!({"tenant": "acme"})));
+
+    let s = VerifiedStore::in_memory(Some(2), Metric::Cosine).unwrap();
+    s.upsert(vec![
+        UpsertRecord::new(vec![1.0, 0.0]).with_id(1),
+        UpsertRecord::new(vec![0.0, 1.0])
+            .with_id(2)
+            .with_payload(payload!({"tenant": "acme"})),
+    ])
+    .unwrap();
+    assert_eq!(s.count(Some(&built)).unwrap(), 2);
+}

@@ -6,7 +6,7 @@ import builtins
 import os
 from collections.abc import Callable, Mapping, Sequence
 from types import TracebackType
-from typing import Final, Literal, NamedTuple, TypedDict, final, overload
+from typing import Final, Literal, NamedTuple, final, overload
 
 import numpy as np
 from numpy.typing import NDArray
@@ -31,6 +31,7 @@ from .types import (
     SearchHit,
     SparseHit,
     SparseInput,
+    SparseIntInput,
     SparseRow,
     SparseStats,
     StoredRecord,
@@ -221,20 +222,14 @@ class VerifiedStore:
         OSError: any I/O failure.
     """
 
+    @overload
     def __new__(
         cls,
         *,
-        path: str | os.PathLike[str] | None = None,
+        path: None = None,
         name: str = "default",
         dim: int | None = None,
         metric: Metric = "cosine",
-        durability: Durability | None = None,
-        mmap: bool | None = None,
-        fsync_policy: FsyncPolicy | None = None,
-        fsync_batch_size: int | None = None,
-        fsync_batch_ms: int | None = None,
-        wal_max_bytes: int | None = None,
-        wal_max_ops: int | None = None,
         auto_compact_tombstone_ratio: float | None = None,
         sparse_scale: int | None = None,
         threads: int | None = None,
@@ -250,6 +245,25 @@ class VerifiedStore:
             FileExistsError: ``path`` already holds a store (use ``load`` or ``open_or_create``).
             StoreLockedError: another handle has ``path`` open.
         """
+    @overload
+    def __new__(
+        cls,
+        *,
+        path: str | os.PathLike[str],
+        name: str = "default",
+        dim: int | None = None,
+        metric: Metric = "cosine",
+        durability: Durability | None = None,
+        mmap: bool | None = None,
+        fsync_policy: FsyncPolicy | None = None,
+        fsync_batch_size: int | None = None,
+        fsync_batch_ms: int | None = None,
+        wal_max_bytes: int | None = None,
+        wal_max_ops: int | None = None,
+        auto_compact_tombstone_ratio: float | None = None,
+        sparse_scale: int | None = None,
+        threads: int | None = None,
+    ) -> VerifiedStore: ...
     @staticmethod
     def load(
         path: str | os.PathLike[str],
@@ -280,6 +294,8 @@ class VerifiedStore:
         name: str = "memory",
         dim: int | None = None,
         metric: Metric = "cosine",
+        auto_compact_tombstone_ratio: float | None = None,
+        sparse_scale: int | None = None,
         threads: int | None = None,
     ) -> VerifiedStore:
         """A store with no directory and no WAL; ``dim=None`` infers it on first upsert."""
@@ -390,7 +406,7 @@ class VerifiedStore:
         *,
         payloads: Sequence[Mapping[str, object] | None] | None = None,
         doc_ids: Sequence[str | None] | None = None,
-        sparse: Sequence[SparseInput | None] | None = None,
+        sparse: Sequence[SparseIntInput | None] | None = None,
     ) -> builtins.list[RecordId]:
         """Insert or replace records from exact INT16 codes + Q20.20 norms (as exported by
         ``list_page(with_vectors=True)``); the round trip is bit-identical, scores included.
@@ -1013,6 +1029,9 @@ class StoreView:
     @property
     def last_seq(self) -> int:
         """``VerifiedStore.last_seq`` when the view was taken."""
+    @property
+    def sparse_scale(self) -> int | None:
+        """Float → integer sparse weight scale, or ``None`` if unset."""
     def close(self) -> None:
         """Release the version. Idempotent; a search in progress in another thread finishes."""
     @property

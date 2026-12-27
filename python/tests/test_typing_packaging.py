@@ -56,7 +56,9 @@ def test_the_engine_is_not_public() -> None:
 
 
 def test_runtime_docs_equal_the_stub() -> None:
-    """Every public class, method, property and function shows its stub docstring in `help()`."""
+    """Every public class, method, property, exception and function shows its stub docstring in
+    `help()`. CPython's `tp_new` slot carries no docstring of its own, so `VerifiedStore.__doc__`
+    combines the class and `__new__` docstrings."""
     checked = 0
     documented: set[str] = set()
 
@@ -70,18 +72,40 @@ def test_runtime_docs_equal_the_stub() -> None:
         assert inspect.getdoc(obj) == ast.get_docstring(node), where
         checked += 1
 
-    # Built at runtime: exceptions and NamedTuples carry their own short docstrings.
     native_classes = {"SearchCertificate", "StoreView", "VerifiedStore"}
+    exception_classes = {
+        "UltrafineError",
+        "UltrafineValueError",
+        "StoreLockedError",
+        "StoreClosedError",
+        "StorePoisonedError",
+        "ReadOnlyStoreError",
+        "CorruptIndexError",
+        "UnsupportedFormatError",
+    }
     for node in ast.parse(STUB.read_text()).body:
         if isinstance(node, ast.ClassDef) and node.name in native_classes:
             cls = getattr(ultrafine_vec._native, node.name)
-            check(node, cls, node.name)
+            new_nodes = [
+                m for m in node.body if isinstance(m, ast.FunctionDef) and m.name == "__new__"
+            ]
+            if new_nodes:
+                cls_doc = ast.get_docstring(node)
+                new_doc = ast.get_docstring(new_nodes[0])
+                assert cls_doc, f"{node.name} has no docstring in the stub"
+                assert new_doc, f"{node.name}.__new__ has no docstring in the stub"
+                assert inspect.getdoc(cls) == f"{cls_doc}\n\n{new_doc}", f"{node.name}.__new__"
+                checked += 2
+            else:
+                check(node, cls, node.name)
             for member in node.body:
                 if isinstance(member, ast.FunctionDef) and not member.name.startswith("__"):
                     check(member, getattr(cls, member.name), f"{node.name}.{member.name}")
+        elif isinstance(node, ast.ClassDef) and node.name in exception_classes:
+            check(node, getattr(ultrafine_vec._native, node.name), node.name)
         elif isinstance(node, ast.FunctionDef):
             check(node, getattr(ultrafine_vec._native, node.name), node.name)
-    assert checked > 80
+    assert checked > 90
 
 
 TYPING_TESTS = PY_DIR / "typing_tests"

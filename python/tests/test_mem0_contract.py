@@ -465,3 +465,27 @@ def test_real_fastembed_mem0_roundtrip(tmp_path: Path) -> None:
 def test_mem0_constructor_is_keyword_only() -> None:
     with pytest.raises(TypeError, match="positional"):
         UltrafineMem0VectorStore("name", 4)  # type: ignore[call-arg]
+
+
+def test_threads_and_context_manager(tmp_path: Path) -> None:
+    with UltrafineMem0VectorStore(
+        collection_name="ctx",
+        embedding_model_dims=384,
+        path=str(tmp_path),
+        threads=1,
+    ) as s:
+        assert s.threads == 1
+        s.insert(D[:6].tolist(), _payloads()[:6], _ids()[:6])
+        assert len(s.search("", Q[0].tolist(), top_k=2)) == 2
+        assert len(s.search_batch([""], [Q[0].tolist()], top_k=2)) == 1
+        assert s._store is not None and not s._store.closed
+    assert s._store is not None and s._store.closed
+
+    # Reopening immediately succeeds because `__exit__` released `.lock`.
+    with UltrafineMem0VectorStore(collection_name="ctx", path=str(tmp_path), threads=1) as reopened:
+        assert reopened.col_info()["count"] == 6
+        reopened.delete_col()
+    # Exiting after `delete_col()` (no open store) is a safe no-op.
+
+    with pytest.raises(ValueError):
+        UltrafineMem0VectorStore(embedding_model_dims=4, threads=0)

@@ -11,14 +11,14 @@ pub(super) mod exc {
         ultrafine_vec,
         UltrafineError,
         pyo3::exceptions::PyException,
-        "Base class of every error raised by ultrafine-vec."
+        stub_doc!("UltrafineError")
     );
 }
 
 /// Exception classes that multiply inherit from `UltrafineError` and a builtin.
 /// `create_exception!` supports a single base only, so these are built with `type()`.
 macro_rules! mixed_exception {
-    ($cell:ident, $getter:ident, $name:literal, $builtin:literal, $doc:literal) => {
+    ($cell:ident, $getter:ident, $name:literal, $builtin:literal, $doc:expr) => {
         static $cell: PyOnceLock<Py<PyType>> = PyOnceLock::new();
 
         pub(super) fn $getter(py: Python<'_>) -> PyResult<&Bound<'_, PyType>> {
@@ -48,42 +48,42 @@ mixed_exception!(
     ultrafine_value_error,
     "UltrafineValueError",
     "ValueError",
-    "Invalid argument or data; also a `ValueError`."
+    stub_doc!("UltrafineValueError")
 );
 mixed_exception!(
     LOCKED_ERROR_TY,
     store_locked_error,
     "StoreLockedError",
     "BlockingIOError",
-    "Store directory is locked by another writer; also a `BlockingIOError`."
+    stub_doc!("StoreLockedError")
 );
 mixed_exception!(
     CLOSED_ERROR_TY,
     store_closed_error,
     "StoreClosedError",
     "ValueError",
-    "A write to a closed store, or a read of a closed view; also a `ValueError`."
+    stub_doc!("StoreClosedError")
 );
 mixed_exception!(
     READONLY_ERROR_TY,
     read_only_store_error,
     "ReadOnlyStoreError",
     "PermissionError",
-    "Mutation attempted on a read-only store; also a `PermissionError`."
+    stub_doc!("ReadOnlyStoreError")
 );
 mixed_exception!(
     POISONED_ERROR_TY,
     store_poisoned_error,
     "StorePoisonedError",
     "OSError",
-    "An earlier WAL write, sync or checkpoint failed; reopen the store. Also an `OSError`."
+    stub_doc!("StorePoisonedError")
 );
 mixed_exception!(
     CORRUPT_ERROR_TY,
     corrupt_index_error,
     "CorruptIndexError",
     "OSError",
-    "Index or WAL data on disk is corrupt; also an `OSError`."
+    stub_doc!("CorruptIndexError")
 );
 
 mixed_exception!(
@@ -91,7 +91,7 @@ mixed_exception!(
     unsupported_format_error,
     "UnsupportedFormatError",
     "OSError",
-    "This build does not read the on-disk format version of the store; also an `OSError`."
+    stub_doc!("UnsupportedFormatError")
 );
 
 pub(super) fn raise(

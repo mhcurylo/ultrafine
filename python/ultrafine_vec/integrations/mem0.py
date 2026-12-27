@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import threading
+from types import TracebackType
 import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Optional, Sequence, cast
@@ -183,6 +184,7 @@ class UltrafineMem0VectorStore(VectorStoreBase):
         distance_strategy: DistanceStrategy = "cosine",
         mmap: bool = True,
         fsync_policy: FsyncPolicy = "every_op",
+        threads: Optional[int] = None,
     ) -> None:
         self.collection_name: str = collection_name
         self.embedding_model_dims = embedding_model_dims
@@ -190,6 +192,7 @@ class UltrafineMem0VectorStore(VectorStoreBase):
         self.distance_strategy: DistanceStrategy = distance_strategy
         self.mmap = mmap
         self.fsync_policy: FsyncPolicy = fsync_policy
+        self.threads: Optional[int] = threads
         self._lock = threading.RLock()
         self._store: Optional[VerifiedStore] = None
         self.create_col(collection_name, embedding_model_dims, distance_strategy)
@@ -234,12 +237,14 @@ class UltrafineMem0VectorStore(VectorStoreBase):
                     metric=_METRICS[self.distance_strategy],
                     mmap=self.mmap,
                     fsync_policy=self.fsync_policy,
+                    threads=self.threads,
                 )
             else:
                 self._store = VerifiedStore.in_memory(
                     name=name,
                     dim=self.embedding_model_dims,
                     metric=_METRICS[self.distance_strategy],
+                    threads=self.threads,
                 )
             indexed = self._store.list_payload_indexes()
             for key in _SESSION_KEYS:
@@ -280,7 +285,9 @@ class UltrafineMem0VectorStore(VectorStoreBase):
         del query
         store = self._require_store()
         q = np.ascontiguousarray(vectors, dtype=np.float32).reshape(-1)
-        hits, _ = store.search(q, k=top_k, filter=mem0_filters_to_expr(filters))
+        hits, _ = store.search(
+            q, k=top_k, filter=mem0_filters_to_expr(filters), threads=self.threads
+        )
         return [_output(h, h["score"]) for h in hits]
 
     def search_batch(
@@ -295,7 +302,9 @@ class UltrafineMem0VectorStore(VectorStoreBase):
         if len(vectors_list) == 0:
             return []
         vecs = np.ascontiguousarray(vectors_list, dtype=np.float32)
-        batch_hits = store.search_batch(vecs, k=top_k, filter=mem0_filters_to_expr(filters))
+        batch_hits = store.search_batch(
+            vecs, k=top_k, filter=mem0_filters_to_expr(filters), threads=self.threads
+        )
         return [[_output(h, h["score"]) for h in hits] for hits, _ in batch_hits]
 
     def delete(self, vector_id: str) -> None:
@@ -379,3 +388,21 @@ class UltrafineMem0VectorStore(VectorStoreBase):
         with self._lock:
             self.delete_col()
             self.create_col(self.collection_name, self.embedding_model_dims, self.distance_strategy)
+
+    def close(self) -> None:
+        """Close the active collection's `VerifiedStore`, if open."""
+        with self._lock:
+            if self._store is not None:
+                self._store.close()
+
+    def __enter__(self) -> "UltrafineMem0VectorStore":
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None = None,
+        exc_val: BaseException | None = None,
+        exc_tb: TracebackType | None = None,
+    ) -> Literal[False]:
+        self.close()
+        return False

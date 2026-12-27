@@ -231,3 +231,21 @@ def test_l2_score_threshold_is_a_distance_bound() -> None:
     # LangChain applies this threshold itself, to relevance scores: 1 / (1 + distance) here.
     rel = vs.similarity_search_with_relevance_scores("0", k=40, score_threshold=0.25)
     assert [d.id for d, _ in rel] == ["1", "2", "3"]
+
+
+def test_threads_and_context_manager(tmp_path: Path) -> None:
+    emb = DeterministicFakeEmbedding(size=16)
+    db = tmp_path / "lc_ctx"
+    with UltrafineVectorStore(embedding=emb, persist_directory=db, threads=1) as vs:
+        vs.add_texts(["alpha", "beta"], ids=["a", "b"])
+        assert [d.id for d in vs.similarity_search("alpha", k=1)] == ["a"]
+        assert len(vs.max_marginal_relevance_search("alpha", k=1, fetch_k=2)) == 1
+        assert not vs.client.closed
+    assert vs.client.closed
+
+    with UltrafineVectorStore.load(db, embedding=emb, threads=1) as loaded:
+        assert [d.id for d in loaded.similarity_search("beta", k=1)] == ["b"]
+    assert loaded.client.closed
+
+    with pytest.raises(ValueError):
+        UltrafineVectorStore(embedding=emb, threads=0)

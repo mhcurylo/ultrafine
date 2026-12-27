@@ -27,11 +27,8 @@ pub fn validate_finite_f64(src: &[f64]) -> Result<()> {
     Ok(())
 }
 
-/// Quantize `src` (`logical_dim`) into `dst` (`padded_dim >= logical_dim`) by the unit rule:
-/// each value widened exactly to `f64`, values with `|x| < 2^-511` count as `0`,
-/// `unit = x / ‖x‖` in `f64` clamped to `[-1, 1]`, `code = round_ties_even(unit · 32767)`;
-/// trailing elements are zero, as is every code of the zero vector. [`VerifiedStore`](crate::VerifiedStore)
-/// quantizes documents and queries with this rule. Rejects any `NaN`/`Inf` coordinate (`NonFiniteVector`) and `‖x‖ >= 2^20` (`NormOutOfRange`).
+/// Quantize `src` (`logical_dim`) into `dst` (`padded_dim >= logical_dim`) by the unit rule of
+/// [`quantize_f32_to_i16`], zero-padding trailing elements.
 ///
 /// # Errors
 /// `DimMismatch` when `dst.len() < src.len()`; `NonFiniteVector`, `NormOutOfRange`.
@@ -45,13 +42,18 @@ pub fn quantize_f32_to_i16_padded(src: &[f32], dst: &mut [i16]) -> Result<()> {
 ///
 /// # Errors
 /// As [`quantize_f32_to_i16_padded`].
+#[cfg(feature = "__internals")]
 #[inline]
 pub fn quantize_f64_to_i16_padded(src: &[f64], dst: &mut [i16]) -> Result<()> {
     check_padded(src.len(), dst.len())?;
     prepare_unit_f64_into(src, dst).map(|_| ())
 }
 
-/// [`quantize_f32_to_i16_padded`] with `dst.len() == src.len()`.
+/// Quantize `src` into `dst` (`dst.len() == src.len()`) by the unit rule: each value widened
+/// exactly to `f64`, values with `|x| < 2^-511` count as `0`, `unit = x / ‖x‖` in `f64` clamped
+/// to `[-1, 1]`, `code = round_ties_even(unit · 32767)`; every code of the zero vector is `0`.
+/// [`VerifiedStore`](crate::VerifiedStore) quantizes documents and queries with this rule.
+/// Rejects any `NaN`/`Inf` coordinate (`NonFiniteVector`) and `‖x‖ >= 2^20` (`NormOutOfRange`).
 ///
 /// # Errors
 /// `DimMismatch` when the lengths differ; `NonFiniteVector`, `NormOutOfRange`.

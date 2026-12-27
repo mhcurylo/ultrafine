@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Sequence, cast
+from types import TracebackType
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Literal, Sequence, cast
 import uuid
 
 import numpy as np
@@ -68,9 +69,11 @@ class UltrafineVectorStore(VectorStore):
         durability: Durability = "wal",
         mmap: bool = True,
         dim: int | None = None,
+        threads: int | None = None,
         _store: VerifiedStore | None = None,
     ) -> None:
         self._embedding = embedding
+        self._threads = threads
         if _store is not None:
             self._store = _store
         elif persist_directory is not None:
@@ -81,9 +84,12 @@ class UltrafineVectorStore(VectorStore):
                 metric=metric,
                 durability=durability,
                 mmap=mmap,
+                threads=threads,
             )
         else:
-            self._store = VerifiedStore.in_memory(name="langchain", dim=dim, metric=metric)
+            self._store = VerifiedStore.in_memory(
+                name="langchain", dim=dim, metric=metric, threads=threads
+            )
 
     @property
     def embeddings(self) -> Embeddings:
@@ -211,6 +217,7 @@ class UltrafineVectorStore(VectorStore):
             allowed_ids=allowed_ids,
             score_threshold=kwargs.get("score_threshold"),
             threshold_on_raw=True,
+            threads=self._threads,
         )
         return [(_record_to_document(h), float(h["raw_score"])) for h in hits]
 
@@ -275,6 +282,7 @@ class UltrafineVectorStore(VectorStore):
             lambda_mult=lambda_mult,
             filter=expr,
             allowed_ids=allowed_ids,
+            threads=self._threads,
         )
         return [_record_to_document(h) for h in hits]
 
@@ -322,6 +330,23 @@ class UltrafineVectorStore(VectorStore):
         *,
         mmap: bool = True,
         durability: Durability = "wal",
+        threads: int | None = None,
     ) -> "UltrafineVectorStore":
-        native = VerifiedStore.load(dir_path, mmap=mmap, durability=durability)
-        return cls(embedding=embedding, _store=native)
+        native = VerifiedStore.load(dir_path, mmap=mmap, durability=durability, threads=threads)
+        return cls(embedding=embedding, threads=threads, _store=native)
+
+    def close(self) -> None:
+        """Close the backing `VerifiedStore`, syncing its WAL and releasing its directory lock."""
+        self._store.close()
+
+    def __enter__(self) -> "UltrafineVectorStore":
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None = None,
+        exc_val: BaseException | None = None,
+        exc_tb: TracebackType | None = None,
+    ) -> Literal[False]:
+        self.close()
+        return False

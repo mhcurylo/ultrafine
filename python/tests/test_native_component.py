@@ -207,7 +207,7 @@ def test_verified_store_python_lifecycle_and_metrics(tmp_path: Path) -> None:
         with pytest.raises(ValueError):
             reloaded.search(Q[0], filter="{bad")
         with pytest.raises(ValueError):
-            VerifiedStore(metric="invalid_metric")  # type: ignore[arg-type]
+            VerifiedStore(metric="invalid_metric")  # type: ignore[call-overload]
         with pytest.raises(ValueError):
             VerifiedStore.open_or_create(tmp_path / "z", fsync_policy="bad_policy")  # type: ignore[arg-type]
         with pytest.raises(ValueError):
@@ -724,8 +724,23 @@ def test_in_memory_constructor() -> None:
     assert len(store) == 4
     with pytest.raises(UltrafineValueError):
         VerifiedStore.in_memory(metric="nope")  # type: ignore[arg-type]
-    named = VerifiedStore.in_memory(name="n", dim=3, metric="l2")
-    assert (named.info()["name"], named.dim, named.metric) == ("n", 3, "l2")
+    named = VerifiedStore.in_memory(
+        name="n",
+        dim=3,
+        metric="l2",
+        auto_compact_tombstone_ratio=0.5,
+        sparse_scale=1000,
+    )
+    assert (named.info()["name"], named.dim, named.metric, named.sparse_scale) == (
+        "n",
+        3,
+        "l2",
+        1000,
+    )
+    named.upsert(np.eye(3, dtype=np.float32), ids=[1, 2, 3], sparse=[([1], [0.5]), None, None])
+    assert named.get_sparse(1) == ([1], [500])
+    named.delete([1, 2])
+    assert named.stats()["tombstones"] == 0  # auto_compact_tombstone_ratio=0.5 triggered compaction
 
 
 def test_certificates_compare_hash_and_pickle() -> None:
@@ -1298,7 +1313,7 @@ def test_options_are_keyword_only(tmp_path: Path) -> None:
     eye = np.eye(2, dtype=np.float32)
     store.upsert(eye, ids=[1, 2])
     calls: list[Callable[[], object]] = [
-        lambda: VerifiedStore("s"),  # type: ignore[call-arg]
+        lambda: VerifiedStore("s"),  # type: ignore[call-overload]
         lambda: VerifiedStore.in_memory("s"),  # type: ignore[call-arg]
         lambda: VerifiedStore.open_or_create("s", tmp_path),  # type: ignore[call-arg, arg-type]
         lambda: VerifiedStore.load(path=tmp_path),  # type: ignore[call-arg]
@@ -1578,12 +1593,12 @@ def test_store_view_is_one_version(tmp_path: Path) -> None:
                 page["codes"].tolist(),
                 view.count(filter={"op": "eq", "key": "n", "value": 2}),
                 view.state_hash(),
-                (len(view), view.dim, view.metric, view.last_seq),
+                (len(view), view.dim, view.metric, view.last_seq, view.sparse_scale),
             ]
 
         with store.view() as view:
             before = answers(view)
-            assert before[-1] == (3, 3, "cosine", store.last_seq)
+            assert before[-1] == (3, 3, "cosine", store.last_seq, store.sparse_scale)
             assert before[-2] == store.state_hash()
             assert "count=3" in repr(view) and not view.closed
             now = view.now_ms()
@@ -1600,7 +1615,7 @@ def test_store_view_is_one_version(tmp_path: Path) -> None:
         view.close()
         assert "closed=True" in repr(view)
         for read in (lambda: view.search(query), lambda: view.get(1), lambda: len(view),
-                     lambda: view.dim, view.now_ms):
+                     lambda: view.dim, lambda: view.sparse_scale, view.now_ms):
             with pytest.raises(StoreClosedError):
                 read()
         with pytest.raises(UltrafineValueError):
@@ -1673,7 +1688,7 @@ def test_file_options_need_a_path(tmp_path: Path) -> None:
     for option in options:
         (name,) = option
         with pytest.raises(UltrafineValueError, match=f"{name} needs path"):
-            VerifiedStore(dim=2, **option)  # type: ignore[arg-type]
+            VerifiedStore(dim=2, **option)  # type: ignore[call-overload]
         with pytest.raises(TypeError, match="unexpected keyword"):
             VerifiedStore.in_memory(dim=2, **option)  # type: ignore[arg-type]
     store = VerifiedStore(

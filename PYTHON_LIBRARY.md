@@ -123,15 +123,85 @@ Writers do not wait for a view. An open view keeps its version in memory: usuall
 
 ```sh
 ultrafine inspect ./db --verify
-python -m ultrafine_vec inspect ./db --verify --json
+python -m ultrafine_vec inspect ./db --verify --json --at-seq 42
 ```
+
+`inspect` opens the store read-only (shared lock, never modifies the directory) and prints `stats()` and `metadata`. `--at-seq N` inspects the point-in-time state at WAL sequence `N`; `--verify` runs `VerifiedStore.verify_dir` (which also works on stores too damaged to open); `--json` prints one JSON object. Exit status: `0` OK, `1` integrity problems found, `2` store could not be opened or inspected.
+
+### Filter Language & Payload Indexes
+
+A filter is a `FilterDict` mapping or the same structure as a JSON string. Every operator rejects unknown or missing keys with `UltrafineValueError`, and non-finite floats (`NaN`, `±Inf`) raise `UltrafineValueError`.
+
+| `op` | Fields | Matches when |
+| :--- | :--- | :--- |
+| `eq` | `key`, `value` | Field equals `value` |
+| `ne` | `key`, `value` | Field is missing or differs from `value` |
+| `gt`, `gte`, `lt`, `lte` | `key`, `value` | Field orders `>`, `>=`, `<`, `<=` against `value` |
+| `in` | `key`, `values` | Field (or an element if field is a list) equals one of `values` |
+| `nin` | `key`, `values` | Field is missing, or neither it nor any list element equals one of `values` |
+| `any` | `key`, `values` | Non-null field (or a list element) equals one of `values` |
+| `all` | `key`, `values` | List field holds every value in `values` (or non-null scalar equals every value of a non-empty `values`) |
+| `contains` | `key`, `value` | List field has an element equal to `value`, or string field contains string `value` |
+| `icontains` | `key`, `value` | String field (or a string element of a list) contains string `value`, case-insensitive |
+| `is_empty` | `key` | Field is missing, `None` (`null`), `""`, `[]`, or `{}` |
+| `wildcard` | `key` | Always true (`key` is not read) |
+| `and`, `or` | `filters` | All (`and`, true if empty) or at least one (`or`, false if empty) of `filters` match |
+| `not` | `filter` | `filter` does not match |
+
+- **Dotted keys:** `"a.b"` reads nested objects when the payload has no literal top-level key `"a.b"`.
+- **Value comparison:** Numbers compare by value (`int` and `float` compare equal when mathematically equal, e.g. `5 == 5.0`). Strings that both parse as ISO-8601 dates or datetimes (`YYYY-MM-DD[T| ][HH:MM[:SS[.frac]]][Z|±HH[:MM]]`) compare as UTC instants at nanosecond resolution; other strings compare in UTF-8 byte order. Booleans order `False < True`. Values of different JSON types are unequal and unordered (every ordering comparison returns `False`).
+- **Missing keys and `null`:** A missing key matches only `ne`, `nin`, `is_empty`, and `wildcard`. On a field whose value is `None` (`null`), `in` with `None` in `values` matches, whereas `any` always returns `False` on `null`.
+- **Auto-indexing:** `create_payload_index(field, kind)` creates an index of kind `"keyword"`, `"integer"`, `"float"`, `"bool"`, or `"datetime"` (`drop_payload_index`, `list_payload_indexes` manage them). Before evaluating a filter, missing indexes are also built automatically for `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, and non-empty `in`, `nin`, `any`, `all` (recursing through `and`, `or`, `not`), inferring `"integer"` from `int`, `"float"` from `float`, `"datetime"` from ISO-8601 strings, `"bool"` from `bool` (non-range ops only), and `"keyword"` from other strings (non-range ops only). `contains`, `icontains`, `is_empty`, `wildcard`, empty membership lists, and `None`/container operands do not auto-index. Read-only handles and `StoreView` build missing indexes in memory only. Payload values of another type fall back to payload evaluation, so results always equal a full scan.
+
+### TTL (`expires_at_ms`)
+
+`expires_at_ms` is a reserved top-level payload key holding an expiry instant in Unix epoch milliseconds: a non-negative `int` (`0..2**64`) or `None` (no expiry). Any other value (negative integer, `float`, `bool`, `str`, container) raises `UltrafineValueError` on write (`upsert`, `upsert_exact`, `update`, `patch_payload`).
+
+- A record with `expires_at_ms <= store.now_ms()` is hidden from `search*`, `get`, `get_many`, `get_sparse`, `list`, `list_page`, `count`, `len()`, `state_hash()`, `update()`, and `patch_payload()`.
+- Expired records continue to occupy slots (`stats()["expired_unpurged"]`) until `store.purge_expired()` removes them (writing ordinary deletes to the WAL and returning the count purged) or `compact()` drops tombstones afterwards.
+- `store.set_clock(now_ms=N)` freezes the store clock at `N` (Unix ms) for deterministic tests; `store.set_clock(now_ms=None)` restores the system wall clock; `store.now_ms()` reads the current clock. `store.state_hash(now_ms=N)` evaluates expiry at `N`, and `store.view()` freezes `now_ms()` at creation time.
+
+### Durability, CRUD, Pagination, Recovery & Admin
+
+- **Durability and `fsync_policy`:** Writable directory stores default to `durability="wal"`. Setting `durability="manual"` skips the WAL so writes reach disk only on `checkpoint()` or `save()` (a crash or `close()` loses subsequent writes; a payload of `4 GiB` or more is rejected at `checkpoint()` / `save()` rather than on write). Under `durability="wal"`, `fsync_policy` controls `sync_data()`:
+  - `"every_op"` (default): syncs each call's frames before applying; acknowledged writes are durable before readers see them.
+  - `"group_commit"`: appends under the store lock and syncs outside it so concurrent writers share one `sync_data()`; acknowledged writes are durable, though a concurrent reader may briefly see an un-synced write that a power loss could drop.
+  - `"batched"`: syncs once `fsync_batch_size` (default `64`, `>= 1`) frames are pending or the oldest pending frame is `fsync_batch_ms` ms old (checked at the next write), plus on `flush()`, `close()`, and `checkpoint()`. Survives process crash; power loss can drop pending frames. `fsync_batch_size` and `fsync_batch_ms` require `fsync_policy="batched"`.
+  - `"none"`: writes to the OS page cache only; synced on `checkpoint()`, `flush()`, `close()`, or drop. Survives process crash, not power loss.
+  - `set_fsync_enabled(False)` (`fsync_enabled()` reads it) disables every fsync/fdatasync barrier process-wide, including checkpoints and directory syncs; files remain crash-consistent via checksums and atomic renames, not power-loss durable (for tests and throwaway runs).
+  - Automatic checkpoints run once the WAL reaches `wal_max_bytes` (default `16_777_216` / 16 MiB) or `wal_max_ops` (default `4096`). `flush()` syncs pending WAL writes; `checkpoint()` writes a generation or delta chunk and truncates the WAL.
+- **Poisoning and maintenance errors:** A failed WAL write or sync, or a failure at or after manifest commit, poisons the handle: all subsequent reads and writes raise `StorePoisonedError` until the store is closed and reopened. Automatic compactions, checkpoints, and disk folds that fail before manifest rename leave the store usable and do not fail the triggering write; `store.stats()["maintenance_error"]` keeps the error until that task kind (or a compaction) succeeds, and later writes retry at growing intervals.
+- **CRUD and metadata:** `update(id, vector=..., payload=...) -> bool` replaces the vector, the payload, or both of an existing visible record (preserving `doc_id` and sparse part; returns `False` if missing, deleted, or expired; raises `UltrafineValueError` if neither is given). `patch_payload(id, patch) -> bool` merges mappings recursively; setting a key to `None` stores JSON `null` rather than removing the key. `delete(ids) -> int`, `delete_by_doc_id(doc_id) -> int`, `delete_by_filter(filter) -> int`, and `clear()` remove records. `store.metadata` and `store.set_metadata(mapping)` read and replace a string-to-string map persisted in `manifest.json` (at most `64` keys, keys `1..=128` UTF-8 bytes, values `<= 4096` UTF-8 bytes).
+- **Pagination and bit-exact export/import:** `list(filter=None, limit=None)` returns matching records in slot order. `list_page(filter=None, limit=1000, cursor=None, with_vectors=False)` walks the store in `O(limit)` per page using opaque `ListCursor` tokens (`compact()`, `clear()`, or reopening invalidates cursors with `UltrafineValueError`). Passing `with_vectors=True` returns `ListPageWithVectors` (`records`, `codes`, `norms_q20`, `sparse`, `next`), which `upsert_exact(codes, norms_q20, ids, payloads=..., doc_ids=..., sparse=...)` imports bit-identically without re-quantizing.
+- **Read-only, point-in-time recovery, backup, and verification:**
+  - `VerifiedStore.open_readonly(path, mmap=True, at_seq=None, threads=None)` opens under a shared lock without modifying the directory. `at_seq=N` replays WAL frames with `seq <= N` within `[checkpoint_seq, last_intact_seq]`. If damage corrupts synced WAL frames followed by a later intact frame, `load` and `open_readonly` raise `CorruptIndexError` naming the last readable `seq`; recover with `VerifiedStore.open_readonly(path, at_seq=seq).backup(new_path)`.
+  - `store.backup(path) -> int` hard-links immutable generation files (copying across filesystems) and copies the WAL up to `last_seq` (returned) into a new or empty directory (`.lock` aside); requires a WAL-persisted store (use `snapshot(path)` for in-memory or `durability="manual"` stores).
+  - `store.verify()` and `VerifiedStore.verify_dir(path)` scan the manifest, `segment.bin`, every `payloads.bin` frame (CRC32 + JSON), `index.ufv` / `exact_i16.bin`, every 64 KiB block against `checksums.bin`, and every WAL frame, returning a `VerifyReport` dict (`ok`, `checks`, `wal_torn_tail`, `blocks_checked`, `payload_frames_checked`, `wal_frames`).
+  - `store.scrub(cursor=None, max_bytes=67_108_864)` incrementally re-hashes Main and delta chunks against `checksums.bin`; pass `progress["next"]` back as `cursor` until `None`.
+
+### Exception Hierarchy
+
+Every native library error inherits from `UltrafineError` and a matching Python standard exception:
+
+| Exception | Base classes | Raised for |
+| :--- | :--- | :--- |
+| `UltrafineError` | `Exception` | Catch-all base; raised directly if a native panic is caught at the FFI boundary |
+| `UltrafineValueError` | `UltrafineError`, `ValueError` | Invalid dimension, non-finite vector, out-of-range norm/option, malformed record id or filter, stale cursor, payload depth/TTL violation, unsupported JSON value |
+| `StoreClosedError` | `UltrafineError`, `ValueError` | Write, `verify`, `scrub`, or `backup` on a closed store, or any read on a closed `StoreView` |
+| `StoreLockedError` | `UltrafineError`, `BlockingIOError` | Directory `.lock` held by another incompatible handle |
+| `ReadOnlyStoreError` | `UltrafineError`, `PermissionError` | Mutation attempted on a store from `open_readonly` |
+| `StorePoisonedError` | `UltrafineError`, `OSError` | Read or write after a failed WAL write/sync or manifest commit |
+| `CorruptIndexError` | `UltrafineError`, `OSError` | Corrupt or missing generation, payload, checksum, or WAL data |
+| `UnsupportedFormatError` | `UltrafineError`, `OSError` | On-disk store format version not readable by this build (directory untouched) |
+
+Filesystem I/O failures raise plain `OSError` (`FileNotFoundError`, `FileExistsError`, etc.), and wrong Python argument types (`bool` for a number, `bytes` in JSON, non-float vector array) raise `TypeError`.
 
 ### Consumer Framework Integrations
 
-The adapters take and return any string id. One that is not itself a record id is stored under `record_id_from_name(id)`, which is the id the backing `VerifiedStore` shows.
+The adapters take and return any string id. One that is not itself a record id is stored under `record_id_from_name(id)`, which is the id the backing `VerifiedStore` shows. All three Python adapters accept `threads=` and support `close()` and `with ...:` context management.
 
 - **LangChain:** `ultrafine_vec.integrations.langchain.UltrafineVectorStore` (`pip install "ultrafine-vec[langchain]"`) — passes `VectorStoreIntegrationTests`; `as_retriever()` gives a `VectorStoreRetriever`, and `.client` is the backing `VerifiedStore`.
-- **LlamaIndex:** `ultrafine_vec.integrations.llamaindex.UltrafineLlamaIndexVectorStore` (`pip install "ultrafine-vec[llamaindex]"`) — `BasePydanticVectorStore` with `stores_text=True`, all 14 `FilterOperator`s, MMR, 1:N `ref_doc_id` delete cascade, and `VectorStoreIndex.as_retriever()`. `aquery` runs each search on its own thread, so for concurrent queries pass a store opened with `threads=1` as `verified_store`.
+- **LlamaIndex:** `ultrafine_vec.integrations.llamaindex.UltrafineLlamaIndexVectorStore` (`pip install "ultrafine-vec[llamaindex]"`) — `BasePydanticVectorStore` with `stores_text=True`, all 14 `FilterOperator`s, MMR, 1:N `ref_doc_id` delete cascade, and `VectorStoreIndex.as_retriever()`. `aquery` runs each search on its own thread; pass `threads=1` for concurrent queries.
 - **Mem0:** `ultrafine_vec.integrations.mem0.UltrafineMem0VectorStore` (`pip install "ultrafine-vec[mem0]"`) — 11-method `VectorStoreBase` + `search_batch`, strict no-upsert `update`, WAL-logged writes, enhanced filter dict, and `[0, 1]` score normalization.
 - **Rig (Rust):** `rig-ultrafine` (`cargo add rig-ultrafine`) — `InsertDocuments`, `VectorStoreIndex`, blanket `Tool` / `DynamicSearchFilter` / `RetrieveAdapter`.
 
@@ -169,11 +239,11 @@ The adapters take and return any string id. One that is not itself a record id i
    - Computes `tau` (`k`-th largest lower bound) and `sigma` (`(k+1)`-th largest upper bound).
    - Documents with `hi_i < tau` are pruned; boundary documents straddling the cutoff are rescored in exact `i16` arithmetic.
 5. **Formal verification chain (zero axioms):**
-   - Core interval arithmetic, metric reductions, sparse/RRF ordering, and WAL algebra are proved in Lean 4 with zero axioms (`AxiomCheck.lean`) and differential-tested against `ultrafine-guard`.
+   - Core interval arithmetic, metric reductions, sparse/RRF ordering, and WAL algebra are proved in Lean 4 with zero axioms (`AxiomCheck.lean`, `623` clean symbols) and differential-tested against `ultrafine-guard`.
 
 ---
 
 ## 4. Verification & Releases
 
-- **Automated workspace gate:** `cargo xtask verify --coverage` runs `rustfmt`, `clippy -D warnings`, `cargo doc -D warnings`, `cargo test --doc`, Lean 4 zero-axiom gate (`AxiomCheck.lean` + `ultrafine-guard --self-test`), `cargo-nextest` + `cargo-llvm-cov` (`>= 99%` Rust line coverage), `maturin develop`, `mypy --strict`, `mypy.stubtest`, `basedpyright --verifytypes`, and `pytest --cov-branch` (`>= 99%` Python branch coverage).
+- **Automated workspace gate:** `cargo xtask verify --coverage` runs `rustfmt`, `clippy -D warnings`, `cargo doc -D warnings`, `cargo test --doc`, Lean 4 zero-axiom gate (`AxiomCheck.lean` + `ultrafine-guard --self-test`), `cargo-nextest` + `cargo-llvm-cov` (`>= 99%` Rust line coverage), `maturin develop`, `mypy --strict`, `mypy.stubtest`, `basedpyright --verifytypes`, the four-checker typing suite (`mypy`, `basedpyright`, `ty`, `pyrefly`), and `pytest --cov-branch` (`>= 99%` Python branch coverage).
 - **CI & Releases:** [`.github/workflows/ci.yml`](https://github.com/mhcurylo/ultrafine/blob/main/.github/workflows/ci.yml) and [`.github/workflows/release.yml`](https://github.com/mhcurylo/ultrafine/blob/main/.github/workflows/release.yml) share [`.github/workflows/_pipeline.yml`](https://github.com/mhcurylo/ultrafine/blob/main/.github/workflows/_pipeline.yml), building and testing `abi3-py311` wheels for Linux (`x86_64`, `aarch64`), macOS (`arm64`, `x86_64`), and `sdist` across Python `3.11+` before publishing on `v*` tags.

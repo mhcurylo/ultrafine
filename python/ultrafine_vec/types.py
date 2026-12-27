@@ -42,6 +42,7 @@ __all__ = [
     "SearchHit",
     "SparseHit",
     "SparseInput",
+    "SparseIntInput",
     "SparseRow",
     "SparseStats",
     "StoreInfo",
@@ -152,6 +153,10 @@ FilterLike = Union[FilterDict, str]
 SparseInput = tuple[Sequence[int], Sequence[float]]
 """``(indices, weights)``: float weights are quantized with the store's ``sparse_scale``
 (``round_half_even(w * scale)``); without one they must be integers in ``0..=65535``."""
+
+SparseIntInput = tuple[Sequence[int], Sequence[int]]
+"""``(indices, weights)`` with stored integer weights in ``0..=65535`` (never rescaled; as
+exported by ``list_page(with_vectors=True)`` and accepted by ``upsert_exact``)."""
 
 SparseRow = tuple[list[int], list[int]]
 """A stored sparse part: strictly increasing term ids and their nonzero integer weights."""

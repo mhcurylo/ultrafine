@@ -28,8 +28,10 @@
 //!
 //! # Public API
 //!
-//! The public API is the set of items exported at the crate root. The `__internals` feature is for
-//! this crate's own tests and benches and is not covered by semver.
+//! The public API is the set of items exported at the crate root: [`VerifiedStore`] for a single
+//! collection, [`StoreView`] for consistent multi-read snapshots, and [`StoreManager`] for
+//! managing multiple named collections under one base directory and shared [`ThreadBudget`]. The
+//! `__internals` feature is for this crate's own tests and benches and is not covered by semver.
 //!
 //! # Example
 //!
@@ -137,14 +139,10 @@ pub use engine::{MAX_DIM, SearchCertificate};
 pub use error::{Result, UltrafineError};
 pub use filter::index::FieldIndexType;
 pub use filter::{FilterExpr, FilterValue};
-pub use quant::{
-    FloatElem, quantize_f32_to_i16, quantize_f32_to_i16_padded, quantize_f64_to_i16_padded,
-    widen_f32,
-};
+pub use quant::{FloatElem, quantize_f32_to_i16, widen_f32};
 pub use record_id::RecordId;
 pub use record_payload::{MAX_PAYLOAD_DEPTH, Payload};
 pub use rrf::{FusedHit, RankedList, rrf_fuse};
-pub use simd::TILE_DOCS;
 pub use sparse::{SparseSearchStats, SparseVector, quantize_weights};
 pub use store::{
     CheckStatus, CollectionInfo, Durability, ExactRecord, ExactVector, FileCheck, HybridSearchHit,

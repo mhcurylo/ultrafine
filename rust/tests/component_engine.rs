@@ -10,9 +10,10 @@ use ultrafine_vec::{INLINE, Threads};
 
 use tempfile::TempDir;
 use ultrafine_vec::engine::VerifiedIndex;
+use ultrafine_vec::quant::{quantize_f32_to_i16_padded, quantize_f64_to_i16_padded};
 use ultrafine_vec::{
     BLOCK_SIZE, Metric, S_REF, SearchOptions, UltrafineError, UpsertRecord, VerifiedStore,
-    quantize_f32_to_i16, quantize_f32_to_i16_padded, quantize_f64_to_i16_padded,
+    quantize_f32_to_i16,
 };
 
 /// `parallel` as a thread cap: the whole pool, or inline.

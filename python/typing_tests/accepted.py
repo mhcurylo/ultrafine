@@ -29,7 +29,17 @@ from ultrafine_vec import (
 
 row = np.ones(3, dtype=np.float32)
 matrix = np.ones((2, 3), dtype=np.float32)
-store = VerifiedStore(dim=3, metric="cosine", fsync_policy="batched", fsync_batch_size=8)
+store = VerifiedStore(dim=3, metric="cosine", sparse_scale=1000, auto_compact_tombstone_ratio=0.5)
+_disk = VerifiedStore(
+    path=Path("db"),
+    dim=3,
+    metric="cosine",
+    fsync_policy="batched",
+    fsync_batch_size=8,
+)
+_mem = VerifiedStore.in_memory(
+    dim=3, metric="cosine", sparse_scale=1000, auto_compact_tombstone_ratio=0.5
+)
 with VerifiedStore.open_or_create(Path("a") / "b", dim=3) as opened:
     assert_type(opened, VerifiedStore)
 
@@ -104,6 +114,7 @@ with store.view() as view:
     assert_type(view.list_page(), ListPage)
     assert_type(view.list_page(with_vectors=True), ListPageWithVectors)
     assert_type(view.dim, int | None)
+    assert_type(view.sparse_scale, int | None)
 
 
 def first_hit() -> SearchHit:

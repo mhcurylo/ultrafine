@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import os
-from typing import TYPE_CHECKING, Any, List, Optional, Sequence
+from types import TracebackType
+from typing import TYPE_CHECKING, Any, List, Literal, Optional, Sequence
 
 import numpy as np
 from llama_index.core.bridge.pydantic import PrivateAttr
@@ -25,11 +26,12 @@ from llama_index.core.vector_stores.utils import (
 )
 
 from .._native import VerifiedStore
+from ..types import Durability, Metric
 from ._ids import to_record_id
 from ._kwargs import reject_unknown_kwargs
 
 if TYPE_CHECKING:
-    from ..types import CompareOp, Durability, FilterDict, MembershipOp, Metric, SearchHit
+    from ..types import CompareOp, FilterDict, MembershipOp, SearchHit
 
 DEFAULT_PERSIST_FNAME = "vector_store.json"
 NAMESPACE_SEP = "__"
@@ -101,18 +103,19 @@ class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):
     1:N cascade deletes and `doc_ids` query restriction. A node id that is not itself a record id
     (a decimal or a lowercase hyphenated UUID) is stored under `record_id_from_name(node_id)`.
 
-    `aquery` runs each search on its own thread. For concurrent queries pass a store opened with
-    `threads=1` as `verified_store`: by default all searches share one pool and queue in it.
+    `aquery` runs each search on its own thread. For concurrent queries pass `threads=1`: by
+    default all searches share one pool and queue in it.
     """
 
     stores_text: bool = True
     flat_metadata: bool = False
 
     collection_name: str = "llamaindex"
-    metric: str = "cosine"
+    metric: Metric = "cosine"
     persist_dir: Optional[str] = None
-    durability: str = "wal"
+    durability: Durability = "wal"
     mmap: bool = True
+    threads: Optional[int] = None
 
     _store: VerifiedStore = PrivateAttr()
 
@@ -125,6 +128,7 @@ class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):
         persist_dir: Optional[str] = None,
         durability: Durability = "wal",
         mmap: bool = True,
+        threads: Optional[int] = None,
         verified_store: Optional[VerifiedStore] = None,
         **kwargs: Any,
     ) -> None:
@@ -136,6 +140,7 @@ class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):
             persist_dir=None if persist_dir is None else str(persist_dir),
             durability=durability,
             mmap=mmap,
+            threads=threads,
             **kwargs,
         )
         if verified_store is not None:
@@ -148,10 +153,11 @@ class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):
                 metric=metric,
                 durability=durability,
                 mmap=mmap,
+                threads=threads,
             )
         else:
             self._store = VerifiedStore.in_memory(
-                name=collection_name, dim=dim, metric=metric
+                name=collection_name, dim=dim, metric=metric, threads=threads
             )
 
     @classmethod
@@ -241,6 +247,7 @@ class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):
             # text-storing backends; like other LlamaIndex stores, empty means "no restriction".
             "allowed_ids": [to_record_id(i) for i in query.node_ids or ()] or None,
             "allowed_doc_ids": list(query.doc_ids) if query.doc_ids else None,
+            "threads": self.threads,
         }
         mode = VectorStoreQueryMode(query.mode)
         if mode == VectorStoreQueryMode.DEFAULT:
@@ -290,15 +297,19 @@ class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):
         *,
         mmap: bool = True,
         durability: Durability = "wal",
+        threads: Optional[int] = None,
     ) -> "UltrafineLlamaIndexVectorStore":
         _require_local_fs(fs)
-        native = VerifiedStore.load(persist_path, mmap=mmap, durability=durability)
+        native = VerifiedStore.load(
+            persist_path, mmap=mmap, durability=durability, threads=threads
+        )
         return cls(
             collection_name=native.info()["name"],
             verified_store=native,
             persist_dir=str(persist_path),
             durability=durability,
             mmap=mmap,
+            threads=threads,
         )
 
     @classmethod
@@ -342,6 +353,22 @@ class UltrafineLlamaIndexVectorStore(BasePydanticVectorStore):
 
     async def aquery(self, query: VectorStoreQuery, **kwargs: Any) -> VectorStoreQueryResult:
         return await asyncio.to_thread(self.query, query, **kwargs)
+
+    def close(self) -> None:
+        """Close the backing `VerifiedStore`, syncing its WAL and releasing its directory lock."""
+        self._store.close()
+
+    def __enter__(self) -> "UltrafineLlamaIndexVectorStore":
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None = None,
+        exc_val: BaseException | None = None,
+        exc_tb: TracebackType | None = None,
+    ) -> Literal[False]:
+        self.close()
+        return False
 
 
 def _require_local_fs(fs: Optional[Any]) -> None:

@@ -567,7 +567,7 @@ mod tests {
         let want: Vec<u64> = docs
             .chunks(dim)
             .map(|d| {
-                crate::quantize_f32_to_i16_padded(d, &mut row).unwrap();
+                crate::quant::quantize_f32_to_i16_padded(d, &mut row).unwrap();
                 row.iter()
                     .map(|&x| (i64::from(x) * i64::from(x)) as u64)
                     .sum()

@@ -15,7 +15,7 @@ pub use dot::{
     dot_i16_i16_scalar, dot_i16_i16_with_tier, dot_i16_le_bytes_scalar, dot_i16_le_bytes_with_tier,
 };
 
-/// Docs that a Dot or L2 scan may drop together, and the row granularity of builder chunks.
+/// Docs grouped for tile-level scan rejection (Cosine, Dot, and L2) and parallel chunk alignment.
 pub const TILE_DOCS: usize = 16;
 
 /// Which kernel family a [`SimdTier`] selects (plain data: naming a kind grants nothing).

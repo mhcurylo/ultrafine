@@ -55,7 +55,11 @@ fn upsert_records<T: Copy>(
 // The signatures below spell these out: `help()` shows a constant's default as `...`.
 const _: () = assert!(DEFAULT_WAL_MAX_BYTES == 16_777_216 && DEFAULT_WAL_MAX_OPS == 4096);
 
-#[doc = stub_doc!("VerifiedStore")]
+#[doc = concat!(
+    stub_doc!("VerifiedStore"),
+    "\n\n",
+    stub_doc!("VerifiedStore.__new__")
+)]
 #[pyclass(name = "VerifiedStore", module = "ultrafine_vec")]
 pub struct PyVerifiedStore {
     inner: Arc<RustStore>,
@@ -245,6 +249,7 @@ fn store_options(
 
 #[pymethods]
 impl PyVerifiedStore {
+    #[doc = stub_doc!("VerifiedStore.__new__")]
     #[new]
     #[pyo3(signature = (
         *,
@@ -367,17 +372,29 @@ impl PyVerifiedStore {
 
     #[doc = stub_doc!("VerifiedStore.in_memory")]
     #[staticmethod]
-    #[pyo3(signature = (*, name="memory", dim=None, metric="cosine", threads=None))]
+    #[pyo3(signature = (
+        *,
+        name="memory",
+        dim=None,
+        metric="cosine",
+        auto_compact_tombstone_ratio=None,
+        sparse_scale=None,
+        threads=None
+    ))]
     fn in_memory(
         name: &str,
         #[pyo3(from_py_with = arg)] dim: Option<usize>,
         metric: &str,
+        #[pyo3(from_py_with = arg)] auto_compact_tombstone_ratio: Option<f64>,
+        #[pyo3(from_py_with = arg)] sparse_scale: Option<u32>,
         #[pyo3(from_py_with = arg)] threads: Option<usize>,
     ) -> PyResult<Self> {
         let inner = RustStore::options()
             .name(name)
             .dim(dim)
             .metric(named::<Metric>(metric)?)
+            .auto_compact_tombstone_ratio(auto_compact_tombstone_ratio)
+            .sparse_scale(sparse_scale)
             .threads(thread_budget(threads)?)
             .in_memory()
             .map_err(to_py_err)?;
@@ -860,7 +877,7 @@ impl PyVerifiedStore {
     #[doc = stub_doc!("VerifiedStore.is_mmap_backed")]
     #[getter]
     fn is_mmap_backed(&self) -> bool {
-        self.inner.info().is_mmap
+        self.inner.is_mmap_backed()
     }
 
     #[doc = stub_doc!("VerifiedStore.gen_id")]

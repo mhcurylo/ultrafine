@@ -544,3 +544,27 @@ def test_unsupported_kwargs_raise() -> None:
     for call in calls:
         with pytest.raises(TypeError, match="does not support"):
             call()
+
+
+async def test_threads_context_manager_and_pydantic_literals(tmp_path: Path) -> None:
+    db = tmp_path / "li_ctx"
+    with UltrafineLlamaIndexVectorStore(persist_dir=str(db), threads=1) as s:
+        assert s.threads == 1
+        s.add(_make_nodes()[:8])
+        q = VectorStoreQuery(query_embedding=Q[0].tolist(), similarity_top_k=2)
+        assert (await s.aquery(q)).ids == s.query(q).ids
+        assert len(s.query(VectorStoreQuery(query_embedding=Q[0].tolist(), similarity_top_k=2, mode=VectorStoreQueryMode.MMR)).ids or []) == 2
+        assert not s.client.closed
+    assert s.client.closed
+
+    with UltrafineLlamaIndexVectorStore.from_persist_path(str(db), threads=1) as loaded:
+        assert loaded.threads == 1
+        assert len(loaded.get_nodes()) == 8
+    assert loaded.client.closed
+
+    with pytest.raises(ValueError):
+        UltrafineLlamaIndexVectorStore(threads=0)
+    with pytest.raises(ValueError):
+        UltrafineLlamaIndexVectorStore(metric="euclid")
+    with pytest.raises(ValueError):
+        UltrafineLlamaIndexVectorStore(durability="none")
