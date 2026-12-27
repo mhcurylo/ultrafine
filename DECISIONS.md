@@ -1467,3 +1467,13 @@ Closes D-187.
 **Not measured:** L2 and Dot; a second c4 host; panels at 1M x 768 on c4 (out of memory); the shorter hint distance of D-187.
 **Revive if:** a transposed kernel needs no larger query tables.
 **Refs:** local commits `36bede7`, `4a5e3dc`, `c2bb11f` (not pushed); D-180, D-187.
+
+## D-199 KILLED: Codes and metadata of 4 docs side by side (2026-12-27)
+Closes D-186.
+**Decision:** Codes and metadata stay two arrays, in RAM and in `index.ufv`. No format version 6.
+**Why:** On c4d (Zen 5) searches with a random 1% filter run at 0.99x in both builds (one query 0.97x / 0.96x, 8 queries 1.01x / 1.02x); the rule asked for 1.10x. Unfiltered scans for one query on one thread run at 0.96x at 768 and 1536 dims in both builds, where the rule allowed 0.98x on every machine, so c4 and c4a could not change the outcome. At 128 dims the same scan runs at 1.14x, but the baseline in another code placement at 1.07x, and with all threads at 0.99x. 36 cells, cosine, 1M x 768, 500k x 1536 and 1M x 128, identical results.
+**What limited it:** The baseline already starts the metadata on a cache line. With both arrays in huge pages a search of 10,000 scattered docs at 768 dims has about 470 dTLB misses, so there is no second TLB entry to save. The packed layout reads the same lines, takes 11% more instructions per gather and 1.7x the L2 misses in a scan.
+**Rejected:** metadata behind the codes, as D-186 describes it: 0.78x and 0.69x in the same scans, because the first doc of a pack needs its metadata before the hints reach it. The numbers above are for metadata first.
+**Not measured:** c4 and c4a; systems without transparent huge pages; L2 and Dot; batches above 8 queries.
+**Revive if:** the arrays are no longer in huge pages, or a kernel scores a whole pack at once from memory without losing the one-query scan.
+**Refs:** local commits `432cf01` (metadata last) and `5231641` (metadata first), not pushed; baseline `3924449`; D-180, D-181, D-186, D-196.
