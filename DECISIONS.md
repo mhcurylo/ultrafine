@@ -1514,3 +1514,38 @@ Amends D-133.
 **Known costs:** 12 bytes per log and 8 more bytes hashed per frame. A version 3 log keeps the `doc_id` hole until its first checkpoint. The salt is in the file and a CRC is not a MAC: whoever can read the log can still forge a frame. Damage to the last synced frames stays undetected, as in D-133.
 **Not measured:** append and replay speed.
 **Refs:** `3b77336`; `WalHeader` in `rust/src/disk/wal/frame.rs`, `scan_wal` in `rust/src/disk/wal/replay.rs`, `rust/tests/storage_review/{doc_id_forges_damage_proof,short_wal_header_reads_as_a_crash,wal_seq_gap_is_accepted}.rs`, fixture `store_v0_4_1`; D-012, D-133, D-181.
+
+## D-203 PROPOSED: Interleave `r_l2` and `d_hat_l2` as `Vec<[u32; 2]>` in memory (2026-12-27)
+Concerns D-188, D-198 (D-198 closed D-188 without measuring this part).
+**Decision:** Store per-doc error norms as `Vec<[u32; 2]>` (`[r_l2, d_hat_l2]`) instead of two separate `Vec<u32>` columns in `QuantRows`, keeping `u_sq` separate (unused in Stage 1) and `index.ufv` unchanged.
+**Why:** Separate `r_l2` and `d_hat_l2` arrays sit 4 MiB apart at 1M docs, taking two random cache-line fetches per surviving scattered doc in `push_ids`, `score_ids`, and `stage1_err` instead of one 8-byte load.
+**Kill test:** A/B on `c4`, `c4d`, and `c4a` at 1M x 768 and 500k x 1536, 1% and 10% scattered filters, `Q=1` and `Q=8`, Cosine, Dot, and L2, plus unfiltered `Q=1` to confirm `stage1_errs` and AVX-512 `zip_errors` do not regress from de-interleaving. Stop if unfiltered regresses more than 2% or scattered filtered gains less than 3%.
+**Refs:** `QuantRows` in `rust/src/engine/rows.rs`, `RowCodes` and `zip_errors` in `rust/src/simd/rows/mod.rs`, `rust/src/simd/rows/avx512.rs`; D-188, D-198.
+
+## D-204 PROPOSED: `u16` per-tile dead mask in place of `[bool; 128]` for `DeadMask` scans (2026-12-27)
+Concerns D-089 (which left a per-tile `u16` dead mask open).
+**Decision:** Replace `[bool; STREAM_BATCH_DOCS]` expansion in `window_dead_mask` with `[u16; STREAM_BATCH_DOCS / TILE_DOCS]` (or two `u64` words), turning per-lane dead checks in `Identity::push_tiles` into `lanes & !dead_mask` and skipping fully dead tiles (`dead_mask == u16::MAX`) before `errs_of` in `Identity::push_tiles` and `IntMap::push_tiles`.
+**Why:** Every unfiltered search with tombstones or TTLs expands 128 bits into 128 bytes per window and checks `dead[at + lane]` per surviving lane. Bitmasks avoid the expansion and skip all-dead 16-doc tiles before reading error norms.
+**Kill test:** A/B on `c4`, `c4d`, and `c4a` at 1M x 768 and 1M x 128 (`Q=1`, `Q=8`, Cosine and L2) with 0% dead (verify `None` path is unchanged), 2% scattered dead, 25% dead, and contiguous dead blocks (0..25%). Stop if 0% dead regresses or dead-masked scans gain less than 3%.
+**Refs:** `window_dead_mask` in `rust/src/engine/scan.rs`, `ChunkedBitset::copy_window` in `rust/src/util/bitset.rs`, `push_tiles` in `rust/src/engine/metric.rs`; D-089.
+
+## D-205 PROPOSED: Contiguous metadata hints in NEON `batch_p` and `aarch64` `tops_of` codegen check (2026-12-27)
+Concerns D-180, D-196.
+**Decision:** For `Docs::From` in `neon::batch_p`, emit one contiguous `hint_metas(pm0, DOCS * nm)` (plus last-line hint if needed) instead of calling `hint_metas(pm, nm)` and `hint_l2(pm + nm - 1)` separately for each of the 4 adjacent docs. Inspect `tops_of` codegen on `aarch64` via `cargo xtask perf asm` (NEON lacks `vmaxq_s64`, lowering to `vcgtq_s64` + `vbslq_s64`) and test an explicit NEON `tile_tops` if `perf` shows it hot.
+**Why:** Unlike `avx512.rs`, `neon::batch_p` emits up to 8x redundant `prfm` instructions on overlapping cache lines (12 hints for 6 lines at 768d, 8 hints for 1 line at 128d), pressuring the frontend and load-store queue on ARM64.
+**Kill test:** `cargo xtask perf asm` on `aarch64`, then A/B on `c4a` (and Apple M5 smoke) at 128d, 384d, 768d, and 1536d (`Q=1`, `Q=4`, `Q=8`, unfiltered and 1% filtered, 1 and 8 threads). Keep only if unfiltered batches improve without regressing 1% filtered or 128d.
+**Refs:** `batch_p` in `rust/src/simd/rows/neon.rs`, `tile_tops` and `tops_of` in `rust/src/simd/rows/mod.rs`, `avx512::batch_q` in `rust/src/simd/rows/avx512.rs`; D-180, D-196.
+
+## D-206 PROPOSED: Measure `k >= 20` and `dedup_by_doc_id` before changing `INLINE_TOP` or `TopDesc` (2026-12-27)
+**Decision:** Add `k = 50`, `k = 100`, `dedup_by_doc_id` (`eff_k = 40` at `k = 10`), and `128d`/`384d`/`1536d`/`3072d` cases to `microbench.rs` and the cloud sweep; then kill-test raising `INLINE_TOP` (currently 16, covering `k <= 15`) to 48 or switching `TopDesc::Heap` from sorted `Vec::insert` (`O(k)` shift) to a min-heap above `k = 64` while keeping the sorted inline array for small `k`.
+**Why:** `INLINE_TOP = 16` avoids heap allocation for `k = 10` (`top_hi` needs `k + 1 = 11`), but allocates two `Vec`s per worker per query for `k >= 16` (reranking workloads `k = 20..100`) and at `k = 10` whenever `dedup_by_doc_id` runs on multi-chunk stores (`eff_k = 4 * k = 40`).
+**Kill test:** A/B on `c4`, `c4d`, and `c4a` at `k = 10` (check no regression from larger `StreamingTopK`), `k = 10` with `dedup_by_doc_id`, `k = 50`, and `k = 100` (`Q=1`, `Q=8`, unfiltered and 1% filtered). Stop if `k = 10` regresses more than 1% or large-`k` / dedup gains less than 5%.
+**Refs:** `INLINE_TOP` and `TopDesc` in `rust/src/engine/certify.rs`, `rust/benches/microbench.rs`.
+
+## D-207 PROPOSED: Lazy `BatchBufs::scores` allocation and container-split parallel `Q=1` filtered scans (2026-12-27)
+**Decision:** Kill-test two allocation-avoidance changes independently:
+1. Move `BatchBufs::scores` (16 KiB of the 24.6 KiB per-worker buffer) to `Option<Box<...>>` initialized only when `!tile_reject`, cutting per-worker scratch to 8.5 KiB on Cosine, Dot, and L2 batches.
+2. For parallel `Q=1` filtered scans (`scan_segments`), split `RoaringBitmap` by 64K container ranges instead of serially materializing `par_u32: Vec<Vec<u32>>` (up to 2 MiB at 50% selectivity on 1M docs) before Rayon starts.
+**Why:** `BatchBufs::new()` zeroes 16 KiB per Rayon worker that `tile_reject` scans never read or write; serial `par_u32` collection runs on one thread before fan-out on wide `Q=1` filters.
+**Kill test:** A/B on `c4`, `c4d`, and `c4a`: (1) small-`m` (`m = 1k..10k`) Cosine and L2 `Q=8` batches on 4 to 8 threads; (2) `Q=1` filtered scans at 10% and 50% scattered selectivity on 1M x 768 on 4 to 8 threads. Keep each only if target cells gain at least 3% with no cell below 0.98x.
+**Refs:** `BatchBufs` in `rust/src/simd/rows/mod.rs`, `scan_segments` and `scan_segments_batch` in `rust/src/engine/scan.rs`.
