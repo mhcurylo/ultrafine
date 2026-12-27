@@ -159,8 +159,9 @@ fn single_chunk_size<M>(segs: &[Seg<'_, M>], threads: Threads, scan_len: usize) 
 
 /// Pass-1 chunk size over `m` candidates, or `None` to scan inline. With the whole pool the
 /// chunks are fine-grained (~4 per thread) for work stealing across asymmetric cores; with a
-/// cap `k` below the pool size there are exactly `k` contiguous chunks, so at most `k` threads
-/// work. Results do not depend on the chunking (ties break by slot).
+/// cap `k` below the pool size there are at most `k` contiguous chunks, however many segments they
+/// cross ([`chunk_pieces`]), so at most `k` threads work. Results do not depend on the chunking
+/// (ties break by slot).
 fn scan_chunk_size(threads: Threads, m: usize) -> Option<usize> {
     if m < scan_par_min_docs() {
         return None;
@@ -307,20 +308,26 @@ impl<M> Seg<'_, M> {
     }
 }
 
-/// `(segment, start, end)` of chunk `ci` when each segment's scan is cut into `chunk_size`
-/// pieces, segments in order. `ci` is below the total chunk count.
-fn chunk_at<M>(segs: &[Seg<'_, M>], chunk_size: usize, mut ci: usize) -> (usize, usize, usize) {
-    let mut si = 0;
-    loop {
-        let len = segs[si].scan_len();
-        let n = len.div_ceil(chunk_size);
-        if ci < n || si + 1 == segs.len() {
-            let start = ci * chunk_size;
-            return (si, start.min(len), (start + chunk_size).min(len));
-        }
-        ci -= n;
-        si += 1;
-    }
+/// The `(segment, start, end)` pieces of chunk `ci` when the scans of all segments, laid end to
+/// end, are cut every `chunk_size` candidates. Each cut moves down to a multiple of [`TILE_DOCS`]
+/// within its segment, so the chunks partition the scan and a piece starts at a tile.
+fn chunk_pieces<'a, M>(
+    segs: &'a [Seg<'_, M>],
+    chunk_size: usize,
+    ci: usize,
+) -> impl Iterator<Item = (usize, usize, usize)> + 'a {
+    let (from, to) = (ci * chunk_size, (ci + 1) * chunk_size);
+    let mut base = 0;
+    segs.iter().enumerate().filter_map(move |(si, seg)| {
+        let len = seg.scan_len();
+        let cut = |at: usize| match at.saturating_sub(base) {
+            pos if pos >= len => len,
+            pos => pos - pos % TILE_DOCS,
+        };
+        let (start, end) = (cut(from), cut(to));
+        base += len;
+        (start < end).then_some((si, start, end))
+    })
 }
 
 /// First local doc when a `ScanMask::Bitmap` is a single contiguous run inside a segment of
@@ -468,23 +475,24 @@ impl VerifiedIndex {
                     _ => Vec::new(),
                 })
                 .collect();
-            let n_chunks: usize = segs.iter().map(|s| s.scan_len().div_ceil(chunk_size)).sum();
+            let n_chunks = scan_len.div_ceil(chunk_size);
             let shared = AtomicI64::new(i64::MIN);
             (0..n_chunks)
                 .into_par_iter()
                 .fold(
                     || StreamingTopK::new(eff_k, m),
                     |mut acc, ci| {
-                        let (si, start, end) = chunk_at(segs, chunk_size, ci);
-                        scan_range(
-                            &segs[si],
-                            bm_run[si],
-                            &mut acc,
-                            start,
-                            end,
-                            Some(&shared),
-                            &par_u32[si],
-                        );
+                        for (si, start, end) in chunk_pieces(segs, chunk_size, ci) {
+                            scan_range(
+                                &segs[si],
+                                bm_run[si],
+                                &mut acc,
+                                start,
+                                end,
+                                Some(&shared),
+                                &par_u32[si],
+                            );
+                        }
                         acc
                     },
                 )
@@ -727,14 +735,15 @@ impl VerifiedIndex {
             }
         };
         let accs = if let Some(chunk_size) = scan_chunk_size_batch(threads, scan_len, nq) {
-            let n_chunks: usize = segs.iter().map(|s| s.scan_len().div_ceil(chunk_size)).sum();
+            let n_chunks = scan_len.div_ceil(chunk_size);
             (0..n_chunks)
                 .into_par_iter()
                 .fold(
                     || (new_accs(), BatchBufs::new()),
                     |(mut accs, mut bufs), ci| {
-                        let (si, start, end) = chunk_at(segs, chunk_size, ci);
-                        scan_range(si, &mut accs, &mut bufs, start, end, Some(&shared));
+                        for (si, start, end) in chunk_pieces(segs, chunk_size, ci) {
+                            scan_range(si, &mut accs, &mut bufs, start, end, Some(&shared));
+                        }
                         (accs, bufs)
                     },
                 )
@@ -764,6 +773,46 @@ mod tests {
     use super::*;
     use crate::threads::INLINE;
     use crate::{Metric, SearchOptions, UpsertRecord, VerifiedStore};
+
+    /// The chunks cover every candidate of every segment once, in order, each piece from a tile
+    /// boundary, and a cap below the pool size gives at most that many chunks.
+    #[test]
+    fn chunks_partition_the_segments_and_keep_to_the_cap() {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(8).build();
+        let pool = pool.unwrap();
+        for lens in [
+            vec![40_000],
+            vec![8191, 1, 17],
+            vec![1; 9000],
+            vec![5000; 8],
+            vec![0, 30_001, 0, 4999, 5003, 0],
+        ] {
+            let of = |&n: &usize| VerifiedIndex::from_i16_in_memory(4, vec![1; 4 * n]).unwrap();
+            let indexes: Vec<_> = lens.iter().map(of).collect();
+            let seg = |index| Seg {
+                index,
+                mask: ScanMask::All,
+                maps: &[Identity],
+                pos_base: 0,
+                doc_base: 0,
+            };
+            let segs: Vec<_> = indexes.iter().map(seg).collect();
+            let m: usize = lens.iter().sum();
+            for cap in [2, 3, 7, 8] {
+                let threads = std::num::NonZeroUsize::new(cap);
+                let size = pool.install(|| scan_chunk_size(threads, m)).unwrap();
+                let n_chunks = m.div_ceil(size);
+                assert!(cap == 8 || n_chunks <= cap, "{n_chunks} chunks for {cap}");
+                let mut done = vec![0; lens.len()];
+                for (si, start, end) in (0..n_chunks).flat_map(|c| chunk_pieces(&segs, size, c)) {
+                    assert_eq!((start, start % TILE_DOCS), (done[si], 0));
+                    assert!(start < end && done[si + 1..].iter().all(|&d| d == 0));
+                    done[si] = end;
+                }
+                assert_eq!(done, lens);
+            }
+        }
+    }
 
     /// Unfiltered searches drop most tiles of a store whose nearest docs come first: dropped
     /// tiles need no error bounds. Results do not show this.

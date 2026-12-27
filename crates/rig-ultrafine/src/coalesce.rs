@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use rig_core::vector_store::VectorStoreError;
 use tokio::sync::oneshot;
 use ultrafine_vec::UltrafineError;
-use ultrafine_vec::{SearchOptions, StoreSearchHit, VerifiedStore};
+use ultrafine_vec::{SearchOptions, StoreSearchHit, Threads, VerifiedStore};
 
 /// One query's outcome; `Arc` so a whole-batch failure can reach every caller.
 pub(crate) type Hits = Result<Vec<StoreSearchHit>, Arc<UltrafineError>>;
@@ -28,13 +28,15 @@ struct Pending {
 
 impl Pending {
     /// Queries share a batch only when one `SearchOptions` serves them all: the same `k`,
-    /// threshold and `with_payload`. Each coalescer holds one filter (none, or one per-filter
-    /// coalescer in the adapter); the rest of the options are fixed per store by the adapter.
-    fn key(&self) -> (usize, Option<u64>, bool) {
+    /// threshold, `with_payload` and thread cap. Each coalescer holds one filter (none, or one
+    /// per-filter coalescer in the adapter); the rest of the options are fixed per store by the
+    /// adapter.
+    fn key(&self) -> (usize, Option<u64>, bool, Threads) {
         (
             self.opts.k,
             self.opts.score_threshold.map(f64::to_bits),
             self.opts.with_payload,
+            self.opts.threads,
         )
     }
 }
@@ -91,7 +93,11 @@ impl Coalescer {
     /// Queue `query`, start the drain loop if the store was idle, and wait for the result.
     ///
     /// # Errors
-    /// `VectorStoreError::DatastoreError`: the search failed, or it panicked and left no answer.
+    /// `VectorStoreError::DatastoreError`: the search failed, or it panicked or its runtime shut
+    /// down and left no answer.
+    ///
+    /// # Panics
+    /// Outside a Tokio runtime.
     pub(crate) async fn search(
         self: &Arc<Self>,
         store: &Arc<VerifiedStore>,
@@ -105,9 +111,11 @@ impl Coalescer {
             !std::mem::replace(&mut q.active, true)
         };
         if lead {
-            let (this, store) = (Arc::clone(self), Arc::downgrade(store));
-            // Detached: the drain must finish even if the leader's future is dropped.
-            drop(tokio::task::spawn_blocking(move || this.drain(&store)));
+            let (lead, store) = (Lead::new(Arc::clone(self)), Arc::downgrade(store));
+            // Detached: the drain must finish even if the leader's future is dropped. A runtime
+            // that shuts down drops the closure without running it, and so does the panic of
+            // `spawn_blocking` outside a runtime: `lead` then ends the wait of every caller.
+            drop(tokio::task::spawn_blocking(move || lead.drain(&store)));
         }
         rx.await
             .map_err(|_| std::io::Error::other("coalesced search dropped its result"))
@@ -121,7 +129,6 @@ impl Coalescer {
     /// caller has its result, the drain never keeps the store open (dropping the adapter and
     /// reopening the directory cannot race it).
     fn drain(&self, store: &Weak<VerifiedStore>) {
-        let _idle_on_unwind = IdleOnUnwind(self);
         loop {
             // No wait for stragglers: a wave starts as soon as the last one ends, with whatever
             // is queued (a quarter-scan wait increased p99 at 80% load on x86).
@@ -169,13 +176,38 @@ impl Coalescer {
     }
 }
 
-/// Clears `active` if the drain loop unwinds, so the next caller starts a new one.
-struct IdleOnUnwind<'a>(&'a Coalescer);
+/// The duty to drain a coalescer whose `active` this caller set. Dropped before a drain has
+/// ended by itself, it goes idle, so that the next caller starts a new drain, and drops the
+/// queued queries, so that their callers get an error.
+struct Lead {
+    coalescer: Arc<Coalescer>,
+    drained: bool,
+}
 
-impl Drop for IdleOnUnwind<'_> {
+impl Lead {
+    fn new(coalescer: Arc<Coalescer>) -> Self {
+        Self {
+            coalescer,
+            drained: false,
+        }
+    }
+
+    fn drain(mut self, store: &Weak<VerifiedStore>) {
+        self.coalescer.drain(store);
+        // `active` may be another caller's by now.
+        self.drained = true;
+    }
+}
+
+impl Drop for Lead {
     fn drop(&mut self) {
-        if std::thread::panicking() {
-            self.0.lock().active = false;
+        if !self.drained {
+            let mut q = self.coalescer.lock();
+            q.active = false;
+            let queued = std::mem::take(&mut q.pending);
+            // Dropping a sender wakes its caller: not under the lock.
+            drop(q);
+            drop(queued);
         }
     }
 }
@@ -208,6 +240,7 @@ fn run_group(store: &VerifiedStore, group: Vec<Pending>) -> Vec<(oneshot::Sender
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::sync::oneshot::error::TryRecvError;
     use ultrafine_vec::RecordId;
     use ultrafine_vec::{Metric, UpsertRecord};
 
@@ -222,6 +255,7 @@ mod tests {
             .map(|i| {
                 UpsertRecord::<f64>::new(vec![1.0, f64::from(i % 7), f64::from(i % 3), 0.5])
                     .with_id(i as u64)
+                    .with_payload(ultrafine_vec::payload!({"i": i}))
             })
             .collect();
         s.upsert(recs).unwrap();
@@ -381,19 +415,158 @@ mod tests {
         });
     }
 
+    /// A drain that unwinds, here with the queue locked (which poisons the mutex), goes idle and
+    /// fails the callers in the queue.
     #[test]
-    fn an_unwinding_drain_leaves_the_coalescer_idle() {
-        let c = Coalescer::new(8);
-        c.lock().active = true;
+    fn an_unwinding_drain_goes_idle_and_fails_its_callers() {
+        let c = Arc::new(Coalescer::new(8));
+        let rxs = queued(&c, vec![(vec![1.0; 4], 4), (vec![2.0; 4], 3)]);
         let r = catch_unwind(AssertUnwindSafe(|| {
-            let _guard = IdleOnUnwind(&c);
-            panic!("scan panicked");
+            let _lead = Lead::new(Arc::clone(&c));
+            let _queue = c.lock();
+            panic!("the drain panicked");
         }));
         assert!(r.is_err());
+        assert!(c.queue.is_poisoned());
         assert!(!c.is_active());
-        // Dropped without a panic, the guard leaves the flag alone.
+        for mut rx in rxs {
+            assert!(matches!(rx.try_recv(), Err(TryRecvError::Closed)));
+        }
+    }
+
+    /// A drain that ended by itself leaves `active` to the caller that set it since.
+    #[test]
+    fn a_finished_drain_leaves_the_next_one_alone() {
+        let (s, c) = (store(), Arc::new(Coalescer::new(8)));
         c.lock().active = true;
-        drop(IdleOnUnwind(&c));
+        let mut lead = Lead::new(Arc::clone(&c));
+        c.drain(&Arc::downgrade(&s));
+        lead.drained = true;
+        let _rxs = queued(&c, vec![(vec![1.0; 4], 4)]);
+        drop(lead);
         assert!(c.is_active());
+        assert_eq!(c.lock().pending.len(), 1);
+    }
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    /// A search on a healthy runtime answers; one that hangs fails here.
+    fn assert_answers(c: &Arc<Coalescer>, s: &Arc<VerifiedStore>) {
+        assert!(!c.is_active());
+        let q = vec![1.0, 2.0, 0.5, 0.0];
+        let limit = std::time::Duration::from_secs(20);
+        let hits = runtime()
+            .block_on(async { tokio::time::timeout(limit, c.search(s, q.clone(), opts(4))).await })
+            .expect("the coalescer hangs")
+            .unwrap();
+        let ids: Vec<RecordId> = hits.into_iter().map(|h| h.id).collect();
+        assert_eq!(ids, alone(s, &q, 4));
+    }
+
+    /// A search that reaches a runtime which has shut down gets an error; a later search on
+    /// another runtime answers.
+    #[test]
+    fn a_runtime_that_shut_down_does_not_block_later_searches() {
+        let (s, c) = (store(), Arc::new(Coalescer::new(8)));
+        let rt = runtime();
+        let handle = rt.handle().clone();
+        rt.shutdown_background();
+        for _ in 0..2 {
+            let _entered = handle.enter();
+            let search = c.search(&s, vec![1.0, 2.0, 0.5, 0.0], opts(4));
+            let e = futures::executor::block_on(search).unwrap_err();
+            assert!(matches!(e, VectorStoreError::DatastoreError(_)), "{e:?}");
+        }
+        assert_answers(&c, &s);
+    }
+
+    /// The runtime shuts down while a drain waits for a blocking thread and a second caller for
+    /// the drain: neither waits forever (tokio runs the drain or drops it), nor does a later
+    /// search.
+    #[test]
+    fn a_shutdown_with_the_drain_queued_ends_every_wait() {
+        let (s, c) = (store(), Arc::new(Coalescer::new(8)));
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        let (release, blocked) = std::sync::mpsc::channel::<()>();
+        drop(rt.spawn_blocking(move || blocked.recv()));
+        let handle = rt.handle().clone();
+        let search = |k| Box::pin(c.search(&s, vec![1.0, 2.0, 0.5, 0.0], opts(k)));
+        let (mut first, mut second) = (search(4), search(3));
+        futures::executor::block_on(async {
+            let _entered = handle.enter();
+            assert!(futures::poll!(&mut first).is_pending());
+            assert!(futures::poll!(&mut second).is_pending());
+        });
+        assert_eq!(c.lock().pending.len(), 2);
+        rt.shutdown_background();
+        release.send(()).unwrap();
+        for (k, r) in [(4, first), (3, second)] {
+            match futures::executor::block_on(r) {
+                Ok(hits) => assert_eq!(hits.len(), k),
+                Err(e) => assert!(matches!(e, VectorStoreError::DatastoreError(_)), "{e:?}"),
+            }
+        }
+        while c.is_active() {
+            std::thread::yield_now(); // a drain that answered goes idle just after
+        }
+        assert_answers(&c, &s);
+    }
+
+    /// `spawn_blocking` panics outside a runtime: that caller's fault stays its own.
+    #[test]
+    fn a_search_outside_a_runtime_does_not_block_later_searches() {
+        let (s, c) = (store(), Arc::new(Coalescer::new(8)));
+        let r = catch_unwind(AssertUnwindSafe(|| {
+            let search = c.search(&s, vec![1.0, 2.0, 0.5, 0.0], opts(4));
+            futures::executor::block_on(search).is_ok()
+        }));
+        assert!(r.is_err());
+        assert_answers(&c, &s);
+    }
+
+    /// Queries that differ in one option each, all in the queue at once: every caller gets what a
+    /// lone search with its own options returns, and only equal options share a wave.
+    #[test]
+    fn a_wave_never_mixes_options() {
+        let s = store();
+        let c = Coalescer::new(64);
+        let base = || opts(4).with_payload(true);
+        let variants = [
+            base(),
+            base().with_payload(false),
+            base().with_k(7),
+            base().with_score_threshold(Some(0.9)),
+            base().with_score_threshold(Some(0.8)),
+            base().with_threads(ultrafine_vec::INLINE),
+        ];
+        let mut asked = Vec::new();
+        for round in 0..3 {
+            for o in &variants {
+                let (tx, rx) = oneshot::channel();
+                let query = vec![1.0, f64::from(round), 0.5, 0.0];
+                let (q, o) = (query.clone(), o.clone());
+                asked.push((q, o.clone(), rx));
+                c.lock().pending.push_back(Pending { query, opts: o, tx });
+            }
+        }
+        c.lock().active = true;
+        c.drain(&Arc::downgrade(&s));
+        let (scans, queries) = (variants.len() as u64, asked.len() as u64);
+        assert_eq!(c.stats(), BatchStats { scans, queries });
+        for (q, o, rx) in asked {
+            let got = rx.blocking_recv().unwrap().unwrap();
+            assert_eq!(got, s.search(&q, &o).unwrap().hits, "{o:?}");
+            assert!(got.iter().all(|h| h.payload.is_some() == o.with_payload));
+        }
     }
 }

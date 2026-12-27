@@ -58,7 +58,8 @@ impl Drop for PoisonOnUnwind {
 /// A state change in progress (the caller holds the writer mutex); a panic while it is held
 /// poisons the store. While no reader holds the published version it is changed in place with
 /// the slot locked (readers that arrive wait for the change). Otherwise the change goes to a
-/// copy-on-write clone, published when the guard drops, so readers never wait for it.
+/// copy-on-write clone, published when the guard drops, so readers never wait for it
+/// ([`VerifiedStore::write_inner_cloned`] always does this).
 pub(super) struct InnerWrite<'a> {
     _poison: PoisonOnUnwind,
     slot: &'a Mutex<Arc<StoreInner>>,
@@ -99,7 +100,13 @@ impl Drop for InnerWrite<'_> {
             && let Some(next) = c.take()
             && !std::thread::panicking()
         {
-            *self.slot.lock().unwrap_or_else(PoisonError::into_inner) = Arc::from(next);
+            let next = Arc::from(next);
+            let old = std::mem::replace(
+                &mut *self.slot.lock().unwrap_or_else(PoisonError::into_inner),
+                next,
+            );
+            // Freeing what only the old version holds takes time: the slot is unlocked by now.
+            drop(old);
         }
     }
 }
@@ -152,6 +159,34 @@ impl VerifiedStore {
         }
     }
 
+    /// [`Self::write_inner`], but on a clone also while no reader holds the version, for a change
+    /// that takes long: no reader waits, and what it changes is copied first.
+    fn write_inner_cloned(&self) -> InnerWrite<'_> {
+        let next = Box::new(StoreInner::clone(&self.read_inner()));
+        InnerWrite {
+            _poison: PoisonOnUnwind(Arc::clone(&next.wal_sync)),
+            slot: &self.inner,
+            state: WriteState::Clone(Some(next)),
+        }
+    }
+
+    /// Index every key `filters` use that has no payload index (the caller holds the writer
+    /// mutex). Searches do not wait: they read the version without the indexes until all are
+    /// built.
+    pub(super) fn index_missing<'a>(
+        &self,
+        filters: impl Iterator<Item = &'a FilterExpr> + Clone,
+    ) -> Result<()> {
+        if self.read_inner().indexes_all(filters.clone()) {
+            return Ok(());
+        }
+        let mut inner = self.write_inner_cloned();
+        for expr in filters {
+            inner.build_missing_indexes(expr)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn lock_writer(&self) -> WriterLock<'_> {
         WriterLock {
             _guard: self.writer.lock().unwrap_or_else(PoisonError::into_inner),
@@ -176,18 +211,13 @@ impl VerifiedStore {
     ) -> Result<Arc<StoreInner>> {
         filters.clone().try_for_each(FilterExpr::check_operands)?;
         let guard = self.read_healthy()?;
-        if filters
-            .clone()
-            .all(|expr| guard.meta_index.missing_indexes(expr).is_empty())
-        {
+        if guard.indexes_all(filters.clone()) {
             return Ok(guard);
         }
         drop(guard);
         {
-            let mut inner = self.write_lock();
-            for expr in filters {
-                inner.build_missing_indexes(expr)?;
-            }
+            let _writer = self.lock_writer();
+            self.index_missing(filters)?;
         }
         self.read_healthy()
     }
@@ -316,5 +346,79 @@ impl VerifiedStore {
             inner: self.write_inner(),
             _writer: writer,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::threads::INLINE;
+    use crate::{SearchOptions, UpsertRecord, payload};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    fn store() -> VerifiedStore {
+        let s = VerifiedStore::options().dim(2).in_memory().unwrap();
+        let rec = |i: u64| {
+            UpsertRecord::new(vec![1.0f32, i as f32])
+                .with_id(i)
+                .with_payload(payload!({"a": i, "b": i, "c": i}))
+        };
+        s.upsert((0..20).map(rec).collect()).unwrap();
+        s
+    }
+
+    /// A write that panics after it changed a clone: readers keep the version from before it,
+    /// and later calls learn that the store is poisoned.
+    #[test]
+    fn a_panicking_write_never_publishes_its_clone() {
+        let s = store();
+        let held = s.read_inner();
+        let write = || {
+            s.mutate(
+                |_| {
+                    Ok(Planned::Apply {
+                        ops: Vec::new(),
+                        change: vec![0, 1],
+                    })
+                },
+                |inner, slots| -> Result<()> {
+                    assert_eq!(inner.tombstone_slots(&slots)?, 2);
+                    assert_eq!(inner.live_count, 18);
+                    panic!("half-way through a write");
+                },
+            )
+        };
+        assert!(catch_unwind(AssertUnwindSafe(write)).is_err());
+        assert!(Arc::ptr_eq(&held, &s.read_inner()));
+        assert_eq!(held.live_count, 20);
+        assert!((0..20).all(|slot| !held.tombstones.get(slot)));
+        let e = s.search(
+            &[1.0f32, 0.0],
+            &SearchOptions::default().with_threads(INLINE),
+        );
+        assert!(
+            matches!(e, Err(UltrafineError::StorePoisoned { .. })),
+            "{e:?}"
+        );
+    }
+
+    /// The first filter on a key builds its index on a clone, also while no reader holds the
+    /// version: a build in place would keep the version, and lock every reader out of it.
+    #[test]
+    fn a_missing_index_is_built_beside_the_published_version() {
+        let s = store();
+        let version = || Arc::as_ptr(&s.read_inner());
+        let (first, below) = (version(), |key| FilterExpr::lt(key, 5));
+        assert_eq!(s.count(Some(&below("a"))).unwrap(), 5);
+        let second = version();
+        assert_ne!(first, second);
+        // Nothing to build: no new version, whoever takes the writer mutex.
+        assert_eq!(s.count(Some(&below("a"))).unwrap(), 5);
+        s.index_missing([&below("a")].into_iter()).unwrap();
+        assert_eq!(version(), second);
+        assert_eq!(s.delete_by_filter(&below("b")).unwrap(), 5);
+        assert_ne!(version(), second);
+        assert_eq!(s.count(Some(&below("c"))).unwrap(), 0);
+        assert_eq!(s.list_payload_indexes().len(), 3);
     }
 }

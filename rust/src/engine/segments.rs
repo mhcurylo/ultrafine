@@ -272,3 +272,160 @@ impl VerifiedIndex {
         search_segments_batch(&part, queries, n_q, k, threads, tie)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::certify::{BySlot, StreamingTopK};
+    use super::super::metric::ScoreMap;
+    use super::*;
+    use crate::threads::ThreadBudget;
+    use std::collections::HashSet;
+    use std::num::NonZeroUsize;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::thread::{self, ThreadId};
+    use std::time::Duration;
+
+    /// Which threads work in one phase of a search, and the most that did at once.
+    #[derive(Default)]
+    struct Load {
+        now: AtomicUsize,
+        peak: AtomicUsize,
+        seen: Mutex<HashSet<ThreadId>>,
+    }
+
+    impl Load {
+        /// Work long enough for every other free thread to take a piece meanwhile.
+        fn work(&self, time: Duration) {
+            self.peak
+                .fetch_max(self.now.fetch_add(1, SeqCst) + 1, SeqCst);
+            self.seen.lock().unwrap().insert(thread::current().id());
+            thread::sleep(time);
+            self.now.fetch_sub(1, SeqCst);
+        }
+    }
+
+    /// The dot product, with the threads of the scan and of the finish step recorded.
+    #[derive(Clone, Copy)]
+    struct Recorded<'a> {
+        scan: &'a Load,
+        finish: &'a Load,
+    }
+
+    impl ScoreMap for Recorded<'_> {
+        const IDENTITY: bool = false;
+        fn stage(&self, _doc: usize, v: i64, e: u64) -> (i64, u64) {
+            (v, e)
+        }
+        fn exact(&self, _doc: usize, dot: i64) -> i128 {
+            self.finish.work(Duration::from_millis(1));
+            dot.into()
+        }
+        fn push_range(
+            &self,
+            acc: &mut StreamingTopK,
+            pos_of: impl Fn(usize) -> usize,
+            _doc_of: impl Fn(usize) -> usize,
+            buf: &[(i64, u64)],
+        ) {
+            self.scan.work(Duration::from_micros(50));
+            for (j, &(v, e)) in buf.iter().enumerate() {
+                acc.push(pos_of(j), v, e);
+            }
+        }
+    }
+
+    impl<'a> MapSpec for Recorded<'a> {
+        type Map = Recorded<'a>;
+        fn build(&self, _: MapBounds, _: &PreparedQuery, _: u64) -> Self {
+            *self
+        }
+    }
+
+    /// Search `nq` queries over parts of `lens` rows on a pool of 8 threads with the cap `cap`:
+    /// the scan's load and the finish step's.
+    fn load(lens: &[usize], nq: usize, cap: usize) -> [Load; 2] {
+        let index = |(i, &n): (usize, &usize)| {
+            let mut rows = vec![1i16; 4 * n];
+            if i == 0 {
+                rows[..4].fill(1000); // the only hit of every query
+            }
+            VerifiedIndex::from_i16_in_memory(4, rows).unwrap()
+        };
+        let indexes: Vec<_> = lens.iter().enumerate().map(index).collect();
+        let [scan, finish] = [Load::default(), Load::default()];
+        let spec = Recorded {
+            scan: &scan,
+            finish: &finish,
+        };
+        let mut doc_base = 0;
+        let parts: Vec<_> = indexes
+            .iter()
+            .map(|index| {
+                doc_base += index.n_docs;
+                Segment {
+                    index,
+                    mask: ScanMask::All,
+                    spec: &spec,
+                    doc_base: doc_base - index.n_docs,
+                }
+            })
+            .collect();
+        let q = vec![1000i16; indexes[0].padded_dim];
+        let budget = ThreadBudget::new(NonZeroUsize::new(8)).unwrap();
+        let found = budget.run(NonZeroUsize::new(cap), |t| {
+            if nq == 1 {
+                return vec![search_segments(&parts, &q, 0, 1, t, &BySlot)];
+            }
+            search_segments_batch(&parts, &vec![&q[..]; nq], &vec![0; nq], 1, t, &BySlot)
+        });
+        assert_eq!(found.len(), nq);
+        assert!(found.iter().all(|r| r.indices == [0]));
+        [scan, finish]
+    }
+
+    const LAYOUTS: [&[usize]; 4] = [
+        &[40_000],
+        &[20_000, 20_000],
+        &[30_000, 5000, 5000],
+        &[5000; 8],
+    ];
+
+    #[test]
+    fn a_scan_of_many_parts_keeps_to_its_thread_cap() {
+        for lens in LAYOUTS {
+            for cap in [2, 3, 7] {
+                let [scan, _] = load(lens, 1, cap);
+                let peak = scan.peak.into_inner();
+                assert!(peak <= cap, "{peak} threads for {cap}, parts {lens:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_batch_keeps_to_its_thread_cap_in_the_scan_and_the_finish_step() {
+        // The last layout is below `SCAN_PAR_MIN_DOCS`, where only batches are split.
+        for lens in LAYOUTS.into_iter().chain([&[700; 8][..]]) {
+            for cap in [2, 3] {
+                for (step, load) in ["scan", "finish"].iter().zip(load(lens, 8, cap)) {
+                    let peak = load.peak.into_inner();
+                    assert!(
+                        peak <= cap,
+                        "{step}: {peak} threads for {cap}, parts {lens:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Also when the store has a pool.
+    #[test]
+    fn an_inline_search_runs_on_the_calling_thread() {
+        for nq in [1, 8] {
+            for load in load(&[5000; 3], nq, 1) {
+                let seen = load.seen.into_inner().unwrap();
+                assert_eq!(seen, HashSet::from([thread::current().id()]));
+            }
+        }
+    }
+}

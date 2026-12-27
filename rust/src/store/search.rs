@@ -250,6 +250,14 @@ impl StoreInner {
         filled
     }
 
+    /// Whether every key that `filters` use has a payload index.
+    pub(super) fn indexes_all<'a>(
+        &self,
+        mut filters: impl Iterator<Item = &'a FilterExpr>,
+    ) -> bool {
+        filters.all(|expr| self.meta_index.missing_indexes(expr).is_empty())
+    }
+
     /// Index every key `expr` uses that has no payload index ([`MetaLayers::missing_indexes`]).
     pub(super) fn build_missing_indexes(&mut self, expr: &FilterExpr) -> Result<()> {
         for (field, kind) in self.meta_index.missing_indexes(expr) {

@@ -302,6 +302,7 @@ impl VerifiedStore {
         version.wal = None;
         Ok(StoreView {
             version: Mutex::new(Arc::new(version)),
+            indexing: Mutex::default(),
             telemetry: Arc::clone(&self.telemetry),
             threads: self.threads.clone(),
         })
@@ -334,6 +335,9 @@ impl VerifiedStore {
 pub struct StoreView {
     /// Replaced only by itself plus payload indexes.
     version: Mutex<Arc<StoreInner>>,
+    /// Held while missing payload indexes are built; `version` is locked only to read or replace
+    /// it, so other reads go on.
+    indexing: Mutex<()>,
     telemetry: Arc<SearchTelemetry>,
     threads: ThreadBudget,
 }
@@ -367,14 +371,25 @@ impl Versioned for StoreView {
         filters: impl Iterator<Item = &'a FilterExpr> + Clone,
     ) -> Result<Arc<StoreInner>> {
         filters.clone().try_for_each(FilterExpr::check_operands)?;
-        let mut version = self.version.lock().unwrap_or_else(PoisonError::into_inner);
-        version.wal_sync.check()?;
+        let version = self.version()?;
+        if version.indexes_all(filters.clone()) {
+            return Ok(version);
+        }
+        drop(version);
+        let _indexing = self.indexing.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut next = self.current();
         for expr in filters {
-            if !version.meta_index.missing_indexes(expr).is_empty() {
-                Arc::make_mut(&mut version).build_missing_indexes(expr)?;
+            if !next.meta_index.missing_indexes(expr).is_empty() {
+                Arc::make_mut(&mut next).build_missing_indexes(expr)?;
             }
         }
-        Ok(Arc::clone(&version))
+        let old = std::mem::replace(
+            &mut *self.version.lock().unwrap_or_else(PoisonError::into_inner),
+            Arc::clone(&next),
+        );
+        // Freed with `version` unlocked.
+        drop(old);
+        Ok(next)
     }
 
     fn budget(&self) -> &ThreadBudget {
@@ -423,5 +438,49 @@ impl StoreView {
     #[must_use]
     pub fn now_ms(&self) -> u64 {
         self.current().clock.now_ms()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::threads::INLINE;
+    use crate::{UpsertRecord, payload};
+
+    /// While one read builds the index of a new filter key, other reads of the view go on, and
+    /// one with the same filter waits for that build instead of building again.
+    #[test]
+    fn a_view_answers_while_an_index_is_built() {
+        let s = VerifiedStore::options().dim(2).in_memory().unwrap();
+        let rec = |i: u64| {
+            UpsertRecord::new(vec![1.0f32, i as f32])
+                .with_id(i)
+                .with_payload(payload!({"a": i, "b": i}))
+        };
+        s.upsert((0..20).map(rec).collect()).unwrap();
+        let view = s.view().unwrap();
+        let version = || Arc::as_ptr(&view.current());
+        let opts = SearchOptions::default().with_k(3).with_threads(INLINE);
+        let filter = FilterExpr::lt("a", 5);
+        let first = version();
+        std::thread::scope(|scope| {
+            let building = view.indexing.lock().unwrap(); // as if a build ran
+            let filtered = scope.spawn(|| view.count(Some(&filter)));
+            for _ in 0..50 {
+                assert_eq!(view.search(&[1.0f32, 0.0], &opts).unwrap().hits.len(), 3);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert!(!filtered.is_finished());
+            assert_eq!(version(), first);
+            drop(building);
+            assert_eq!(filtered.join().unwrap().unwrap(), 5);
+        });
+        let second = version();
+        assert_ne!(first, second);
+        assert_eq!(view.count(Some(&filter)).unwrap(), 5);
+        assert_eq!(version(), second);
+        let both = filter.and(FilterExpr::lt("b", 3));
+        assert_eq!(view.count(Some(&both)).unwrap(), 3);
+        assert!(s.list_payload_indexes().is_empty());
     }
 }

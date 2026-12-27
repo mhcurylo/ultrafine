@@ -1,7 +1,7 @@
 //! Thread control: every `(store budget, query cap)` pair returns bit-identical results.
 //!
 //! The store's budget decides which pool a scan runs in and the query's cap decides how many
-//! chunks it is cut into (fine-grained with the whole pool, exactly `k` with a cap `k`), so
+//! chunks it is cut into (fine-grained with the whole pool, at most `k` with a cap `k`), so
 //! these pairs cover every chunking. Corpus above the 8192-doc fan-out threshold, with few
 //! distinct coordinate values so exact ties cross chunk boundaries.
 
@@ -46,16 +46,19 @@ fn budget(t: Threads) -> ThreadBudget {
     ThreadBudget::new(t).unwrap()
 }
 
-fn store(metric: Metric, threads: Threads) -> VerifiedStore {
-    let mut rng = Lcg(7);
-    let s = VerifiedStore::options()
+fn empty_store(metric: Metric, threads: Threads) -> VerifiedStore {
+    VerifiedStore::options()
         .name("t")
         .dim(DIM)
         .metric(metric)
         .threads(budget(threads))
         .in_memory()
-        .unwrap();
-    let recs = (0..N)
+        .unwrap()
+}
+
+fn records() -> Vec<UpsertRecord> {
+    let mut rng = Lcg(7);
+    (0..N)
         .map(|i| {
             let nnz = (rng.next() % 3) as u32;
             let idx: Vec<u32> = (0..nnz).map(|j| j * 5 + (rng.next() % 5) as u32).collect();
@@ -66,8 +69,27 @@ fn store(metric: Metric, threads: Threads) -> VerifiedStore {
                 .with_payload(payload!({"g": i % 3}))
                 .with_sparse((nnz > 0).then(|| SparseVector::new(idx, ws).unwrap()))
         })
-        .collect();
-    s.upsert(recs).unwrap();
+        .collect()
+}
+
+fn store(metric: Metric, threads: Threads) -> VerifiedStore {
+    let s = empty_store(metric, threads);
+    s.upsert(records()).unwrap();
+    s
+}
+
+/// The records of [`store`] in parts of 7500, 3000, 1100 and 400 rows: a write while a view shares
+/// the last part starts a new one, and a part absorbs the next only if that is at least half its
+/// size.
+fn store_of_parts(metric: Metric, threads: Threads) -> VerifiedStore {
+    let s = empty_store(metric, threads);
+    let mut recs = records();
+    let mut views = Vec::new();
+    for n in [7500, 3000, 1100, 400] {
+        s.upsert(recs.drain(..n).collect()).unwrap();
+        views.push(s.view().unwrap());
+    }
+    assert!(recs.is_empty());
     s
 }
 
@@ -114,7 +136,7 @@ fn transcript(s: &VerifiedStore, cap: Threads, qs: &[Vec<f32>]) -> String {
     out
 }
 
-fn parity(metric: Metric) {
+fn parity(metric: Metric, store: fn(Metric, Threads) -> VerifiedStore) {
     let mut rng = Lcg(99);
     let qs: Vec<Vec<f32>> = (0..5).map(|_| rng.vec()).collect();
     let mut want: Option<String> = None;
@@ -140,17 +162,24 @@ fn parity(metric: Metric) {
 
 #[test]
 fn every_thread_pair_is_bit_identical_cosine() {
-    parity(Metric::Cosine);
+    parity(Metric::Cosine, store);
 }
 
 #[test]
 fn every_thread_pair_is_bit_identical_dot() {
-    parity(Metric::Dot);
+    parity(Metric::Dot, store);
 }
 
 #[test]
 fn every_thread_pair_is_bit_identical_l2() {
-    parity(Metric::L2);
+    parity(Metric::L2, store);
+}
+
+/// The chunks of a scan cross the parts of the store.
+#[test]
+fn every_thread_pair_is_bit_identical_over_many_parts() {
+    parity(Metric::Cosine, store_of_parts);
+    parity(Metric::L2, store_of_parts);
 }
 
 #[test]

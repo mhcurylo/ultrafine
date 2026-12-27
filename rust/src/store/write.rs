@@ -652,16 +652,8 @@ impl VerifiedStore {
     pub fn delete_by_filter(&self, filter: &FilterExpr) -> Result<usize> {
         filter.check_operands()?;
         let writer = self.lock_writer();
-        let missing = !self
-            .read_inner()
-            .meta_index
-            .missing_indexes(filter)
-            .is_empty();
-        if missing {
-            let mut guard = self.write_inner();
-            guard.ensure_writable()?;
-            guard.build_missing_indexes(filter)?;
-        }
+        self.read_inner().ensure_writable()?;
+        self.index_missing(std::iter::once(filter))?;
         self.mutate_holding_writer(
             writer,
             |guard| {

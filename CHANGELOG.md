@@ -83,6 +83,10 @@ Rows have 768 dimensions unless the table says otherwise, and the tenants' rows 
 - **What belonged to it:** in Python `SearchTimings` and `UltrafineIndexError`; in Rust `VerifiedIndexBuilder`, `PassTimings`, `SearchResult`, `TILE_DOCS`, `quantize_f32_to_i16_padded` and `quantize_f64_to_i16_padded` (`quantize_f32_to_i16` stays public). The Rust error variants `BufferLengthMismatch`, `MaskLengthMismatch`, `OutOfBoundsId` and `DuplicateAllowedId` are gone too: no store call returned them.
 
 ### Fixed
+- **A thread limit on one search** (`threads=` in Python, `with_threads` in Rust) holds for every store. Before, a store filled by many writes could use more threads than the limit, up to its whole pool.
+- **The first filter on a field** no longer blocks other searches while the index of that field is built. This also holds for a `StoreView` and for `delete_by_filter`.
+- **`search_batch(filters=...)` with one filter for all queries** uses all threads also when the filter matches fewer than 8,192 rows, as `filter=` does.
+- **`rig-ultrafine`:** a search on a Tokio runtime that was shutting down, or outside of one, could leave every later search waiting forever. Now only that search fails. Concurrent searches with different thread limits no longer share a batch.
 - **Documentation of `save()` and `snapshot()`:** they replace a store that is already in the target directory, and the documentation did not say so. `backup()` refuses a directory that is not empty.
 - **Documentation of `SearchCertificate.k` in Python:** it is the size of the set the scan decided, which is more than the requested `k` with `dedup_by_doc_id` or `score_threshold`.
 - Opening a directory that holds no store names the directory in the error. In Python it is still a `FileNotFoundError`, but without an `errno`, as for a missing directory.

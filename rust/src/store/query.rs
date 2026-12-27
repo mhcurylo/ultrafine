@@ -395,7 +395,8 @@ pub(super) trait Searches: Versioned {
 
         // (scan_len, work, group), work = allowed records x queries. A group more than its fair
         // share of the total (and big enough for the engine to fan out) runs alone on the whole
-        // budget; the rest run side by side, one thread each.
+        // budget; the rest run side by side, one thread each. An only group has the whole budget
+        // too: the engine decides whether to fan out, as in `search_batch`.
         let mut sized = Vec::with_capacity(groups.len());
         let now_ms = guard.clock.now_ms();
         for (f, ix) in groups {
@@ -443,7 +444,7 @@ pub(super) trait Searches: Versioned {
             let workers = fan_out(t).unwrap_or(1);
             let (mut small, mut large) = (Vec::new(), Vec::new());
             for (m, work, g) in &sized {
-                if *m >= SCAN_PAR_MIN_DOCS && *work * workers > total {
+                if sized.len() == 1 || (*m >= SCAN_PAR_MIN_DOCS && *work * workers > total) {
                     large.push(g);
                 } else {
                     small.push((*work, g));
