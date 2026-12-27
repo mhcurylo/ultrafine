@@ -18,7 +18,6 @@
 //! - Give records your own ids. Random ids differ after a rebuild, and so can the order of equal
 //!   scores.
 //! - Records with an expiry time leave the results when the store's [`Clock`] passes it.
-//! - [`VerifiedIndex`] has no ids. It breaks ties by row, so its row order matters.
 //!
 //! # How a search works
 //!
@@ -134,9 +133,7 @@ pub use disk::durable::{
     trace_io_steps,
 };
 pub use disk::durable::{fsync_enabled, set_fsync_enabled};
-pub use engine::{
-    MAX_DIM, PassTimings, SearchCertificate, SearchResult, VerifiedIndex, VerifiedIndexBuilder,
-};
+pub use engine::{MAX_DIM, SearchCertificate};
 pub use error::{Result, UltrafineError};
 pub use filter::index::FieldIndexType;
 pub use filter::{FilterExpr, FilterValue};
@@ -160,6 +157,13 @@ pub use threads::{INLINE, ThreadBudget, ThreadPool, Threads, threads_from};
 pub use ttl::{Clock, EXPIRES_AT_KEY, ManualClock, SystemClock};
 pub use types::{BLOCK_SIZE, Metric, S_REF, TiePolicy};
 pub use uuid::Uuid;
+
+/// The index inside a [`VerifiedStore`], for this project's Python bindings. Not part of the
+/// public API and not covered by semver.
+#[doc(hidden)]
+pub mod __engine {
+    pub use crate::engine::{PassTimings, SearchResult, VerifiedIndex, VerifiedIndexBuilder};
+}
 
 /// `serde_json` for the expansion of [`payload!`].
 #[doc(hidden)]

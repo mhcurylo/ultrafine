@@ -629,3 +629,136 @@ fn expires_at_ms_zero_is_refused_not_dropped() {
     assert!(msg.contains("expires_at_ms == 0"), "{msg}");
     assert!(!dst.exists());
 }
+
+/// An index saved by the published 0.4.1, with a zero vector and two equal rows, answers as it did.
+#[test]
+fn an_index_saved_by_0_4_1() {
+    let tmp = TempDir::new().unwrap();
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/index_v0_4_1");
+    let before = contents(&src);
+    let dst = tmp.path().join("new");
+    let report = run(&src, &dst).unwrap();
+    assert_eq!(contents(&src), before);
+    assert_eq!((report.records, report.renamed), (40, 0));
+    assert_eq!(report.key_map, None);
+    assert_eq!(names(tmp.path()), ["new"]);
+
+    let store = open_new(&dst);
+    assert_eq!(store.metric(), ultrafine_vec::Metric::Cosine);
+    let answers: Value =
+        serde_json::from_slice(&fs::read(src.join("answers.json")).unwrap()).unwrap();
+    for answer in answers.as_array().unwrap() {
+        let numbers = |key: &str| -> Vec<f64> {
+            let list = answer[key].as_array().unwrap().iter();
+            list.map(|x| x.as_f64().unwrap()).collect()
+        };
+        let query: Vec<f32> = numbers("query").iter().map(|&x| x as f32).collect();
+        let hits = store
+            .search(&query, &SearchOptions::default().with_k(10))
+            .unwrap()
+            .hits;
+        let rows: Vec<RecordId> = numbers("rows")
+            .iter()
+            .map(|&row| RecordId::from(row as u64))
+            .collect();
+        assert_eq!(hits.iter().map(|h| h.id).collect::<Vec<_>>(), rows);
+        for (hit, score) in hits.iter().zip(numbers("scores")) {
+            // The index did not clamp rounded cosines to 1.
+            assert!((hit.raw_score - score.min(1.0)).abs() < 1e-6);
+        }
+    }
+}
+
+fn old_index(dir: &Path, rows: usize) {
+    let docs: Vec<f32> = (0..rows).flat_map(vector).collect();
+    let index = v1::VerifiedIndex::from_f32_in_memory(DIM, &docs).unwrap();
+    index.save(dir).unwrap();
+}
+
+#[test]
+fn an_index_saved_by_0_3_2() {
+    for rows in [0, 1, 5000] {
+        let tmp = TempDir::new().unwrap();
+        let (src, dst) = (tmp.path().join("old"), tmp.path().join("new"));
+        old_index(&src, rows);
+        assert_eq!(run(&src, &dst).unwrap().records, rows);
+        let store = open_new(&dst);
+        assert_eq!((store.len(), store.dim()), (rows, Some(DIM)));
+        if rows == 5000 {
+            let old = v1::VerifiedIndex::load(&src, true).unwrap();
+            let query = vector(77);
+            let want = old.search_f32(&query, 20, v1::INLINE).unwrap().indices;
+            let want: Vec<_> = want.iter().map(|&i| RecordId::from(i as u64)).collect();
+            let hits = store
+                .search(&query, &SearchOptions::default().with_k(20))
+                .unwrap()
+                .hits;
+            assert_eq!(hits.iter().map(|h| h.id).collect::<Vec<_>>(), want);
+        }
+    }
+}
+
+#[test]
+fn a_damaged_or_foreign_index_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/index_v0_4_1");
+    let (src, dst) = (tmp.path().join("old"), tmp.path().join("new"));
+    fs::create_dir(&src).unwrap();
+    let ufv = fs::read(fixture.join("index.ufv")).unwrap();
+    let exact = fs::read(fixture.join("exact_i16.bin")).unwrap();
+    let refused = |ufv: &[u8], exact: &[u8], part: &str| {
+        fs::write(src.join("index.ufv"), ufv).unwrap();
+        fs::write(src.join("exact_i16.bin"), exact).unwrap();
+        let message = refusal(run(&src, &dst));
+        assert!(message.contains(part), "{message}");
+        assert_eq!(names(tmp.path()), ["old"]);
+    };
+    let with = |bytes: &[u8], at: usize, value: u8| {
+        let mut bytes = bytes.to_vec();
+        assert_ne!(bytes[at], value);
+        bytes[at] = value;
+        bytes
+    };
+    refused(&ufv[..20], &exact, "ends inside the header");
+    refused(&with(&ufv, 0, 0), &exact, "does not start");
+    refused(&with(&ufv, 8, 5), &exact, "has version 5");
+    refused(&with(&ufv, 12, 0), &exact, "no release writes");
+    refused(&with(&ufv, 20, 39), &exact, "do not fit 39 rows");
+    refused(&with(&ufv, 27, 255), &exact, "do not fit");
+    refused(&ufv[..ufv.len() - 1], &exact, "do not fit 40 rows");
+    refused(&with(&ufv, 100, !ufv[100]), &exact, "checksum");
+    refused(&ufv, &exact[..exact.len() - 2], "do not fit 40 rows");
+    refused(
+        &ufv,
+        &with(&exact, 128, !exact[128]),
+        "row 1 does not match",
+    );
+
+    // Codes in the padding, with a norm that agrees: version 3 has no checksum to correct.
+    let mut padded = ufv[..ufv.len() - 4].to_vec();
+    padded[8] = 3;
+    let row_7 = padded.len() - 33 * 8;
+    padded[row_7] = 1;
+    refused(
+        &padded,
+        &with(&exact, 7 * 128 + 126, 1),
+        "row 7 does not match",
+    );
+
+    // Vectors that are not unit vectors, as 0.3.0 stored them.
+    fs::remove_dir_all(&src).unwrap();
+    let half = v1::VerifiedIndex::from_i16_in_memory(4, vec![9000; 32]).unwrap();
+    half.save(&src).unwrap();
+    let message = refusal(run(&src, &dst));
+    assert!(message.contains("row 0 is not a unit vector"), "{message}");
+
+    // A generation directory of a store.
+    let store = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/store_v0_2_6");
+    let message = refusal(run(&store.join("gen_000003"), &dst));
+    assert!(message.contains("is part of a store"), "{message}");
+
+    // No vectors file.
+    fs::remove_file(src.join("exact_i16.bin")).unwrap();
+    assert!(matches!(run(&src, &dst), Err(Error::Io { .. })));
+    assert_eq!(names(tmp.path()), ["old"]);
+}

@@ -11,10 +11,9 @@ use ultrafine_vec::INLINE;
 use tempfile::TempDir;
 use ultrafine_vec::disk::manifest::read_manifest;
 use ultrafine_vec::disk::segment::{self, Segment};
+use ultrafine_vec::engine::VerifiedIndex;
 use ultrafine_vec::payload::PayloadSpan;
-use ultrafine_vec::{
-    Metric, SearchOptions, UltrafineError, UpsertRecord, VerifiedIndex, VerifiedStore, payload,
-};
+use ultrafine_vec::{Metric, SearchOptions, UltrafineError, UpsertRecord, VerifiedStore, payload};
 
 /// An encoded `segment.bin` with one live slot (the store has no index file).
 fn one_slot_segment(dim: usize, norm_q20: u64) -> Vec<u8> {
@@ -544,16 +543,16 @@ fn component_store_persistence_delta_compact_and_corrupt_state() {
 
     let idx_dir_a = tmp.path().join("idx_a");
     let idx_dir_b = tmp.path().join("idx_b");
-    let idx_a = ultrafine_vec::VerifiedIndex::from_f32_mmap(
+    let idx_a = ultrafine_vec::engine::VerifiedIndex::from_f32_mmap(
         384,
         &docs[..8 * 384],
         &idx_dir_a.join("exact_i16.bin"),
     )
     .unwrap();
     idx_a.save(&idx_dir_a).unwrap();
-    let idx_mmap = ultrafine_vec::VerifiedIndex::load(&idx_dir_a, true).unwrap();
+    let idx_mmap = ultrafine_vec::engine::VerifiedIndex::load(&idx_dir_a, true).unwrap();
     idx_mmap.save(&idx_dir_b).unwrap();
-    let idx_b = ultrafine_vec::VerifiedIndex::load(&idx_dir_b, true).unwrap();
+    let idx_b = ultrafine_vec::engine::VerifiedIndex::load(&idx_dir_b, true).unwrap();
     assert_eq!(idx_b.len(), 8);
 
     let mut overflow_ufv = std::fs::read(idx_dir_a.join("index.ufv")).unwrap();
@@ -562,7 +561,7 @@ fn component_store_persistence_delta_compact_and_corrupt_state() {
     std::fs::create_dir_all(&overflow_dir).unwrap();
     std::fs::write(overflow_dir.join("index.ufv"), &overflow_ufv).unwrap();
     assert!(matches!(
-        ultrafine_vec::VerifiedIndex::load(&overflow_dir, false),
+        ultrafine_vec::engine::VerifiedIndex::load(&overflow_dir, false),
         Err(UltrafineError::CorruptIndex(_))
     ));
 

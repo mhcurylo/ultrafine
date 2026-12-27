@@ -10,12 +10,13 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
+use ultrafine_vec::engine::VerifiedIndex;
 use ultrafine_vec::simd::rows::{BatchBufs, Docs, RowBatch};
 use ultrafine_vec::simd::{SimdTier, dot_i16_i16_with_tier, dot_i16_le_bytes_with_tier};
 use ultrafine_vec::{
     ExactVector, FieldIndexType, FilterExpr, FilterValue, HybridSearchOptions, ManualClock, Metric,
     MmrSearchOptions, Payload, RecordId, S_REF, SearchOptions, SparseSearchOptions, SparseVector,
-    StoreSearchResult, Threads, TiePolicy, UpsertRecord, VerifiedIndex, VerifiedStore,
+    StoreSearchResult, Threads, TiePolicy, UpsertRecord, VerifiedStore,
 };
 
 struct Rng(u64);

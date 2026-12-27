@@ -302,8 +302,9 @@ impl StoreOptions {
     /// torn write, and the log is truncated.
     ///
     /// # Errors
-    /// `Io` with [`std::io::ErrorKind::NotFound`] if `dir` does not exist; `StoreLocked` if
-    /// another handle holds `dir`; `DimMismatch` / `InvalidParameter` if a set `dim` /
+    /// `Io` with [`std::io::ErrorKind::NotFound`] if `dir` does not exist or holds no store;
+    /// `StoreLocked` if another handle holds `dir`; `UnsupportedFormat` for a format version that
+    /// this build does not read; `DimMismatch` / `InvalidParameter` if a set `dim` /
     /// `metric` differs from the store's; `InvalidParameter` for a `sparse_scale` other than the
     /// persisted one or a setting that [`Self::in_memory`] refuses; `CorruptIndex` /
     /// `CorruptWal` if a checked file fails validation; `Io` on read failure.

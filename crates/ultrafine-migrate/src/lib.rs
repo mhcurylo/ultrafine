@@ -3,9 +3,14 @@
 //!
 //! The 0.3.2 release reads the source and the current release writes the destination, each
 //! through its public API. `INT16` codes, norms and sparse weights are copied as integers, so
-//! exact scores do not change. See [`migrate`].
+//! exact scores do not change.
+//!
+//! It also converts a directory written by `VerifiedIndex::save` of any release up to 0.4.x, whose
+//! two files it reads itself. See [`migrate`].
 
 #![warn(missing_docs, clippy::missing_errors_doc)]
+
+mod index;
 
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
@@ -18,6 +23,8 @@ use ultrafine_vec::{
     SparseVector, VerifiedStore,
 };
 use ultrafine_vec_v1 as v1;
+
+use index::SavedIndex;
 
 /// Payload key under which the LangChain and mem0 adapters keep a caller's id that is not the
 /// text of its [`RecordId`].
@@ -108,7 +115,8 @@ fn exact_id(name: &str) -> Option<RecordId> {
         .filter(|id| id.to_string() == name)
 }
 
-/// Copies the format 1 store in `src` to a new store in `dst` and compares the two.
+/// Copies the format 1 store or the saved `VerifiedIndex` in `src` to a new store in `dst` and
+/// compares the two.
 ///
 /// `src` is opened read-only and never modified. Every live record is copied, also those past
 /// their expiry (except `expires_at_ms == 0`, which is refused rather than silently dropped),
@@ -126,15 +134,34 @@ fn exact_id(name: &str) -> Option<RecordId> {
 /// reopened and compared with `src` record by record; then the key map is renamed, and the store
 /// last: if `dst` exists, both are complete.
 ///
+/// A saved index becomes a cosine store. Record ids are the row numbers, payloads are `{}`, and the
+/// codes are copied, so searches return the same rows in the same order. The index did not keep the
+/// lengths of the vectors: every norm is 1, and 0 for a zero vector. There is no key map.
+///
 /// # Errors
 /// [`Error::Refused`] if `dst` exists and is not an empty directory, `dst` or the key map lies
 /// inside `src`, the key map or a file of an interrupted migration exists, `src` is damaged, holds
 /// no store or is open for writing, its write-ahead log has an unreadable tail, any live record
-/// has `expires_at_ms == 0`, or a payload uses [`ID_KEY`].
+/// has `expires_at_ms == 0`, or a payload uses [`ID_KEY`]. For a saved index: if a file is damaged,
+/// a row is not a unit vector, or `src` is a generation directory inside a store.
 /// [`Error::Check`] if the comparison finds a difference. The other variants pass on failures of
 /// either store or of the file system.
 pub fn migrate(src: impl AsRef<Path>, dst: impl AsRef<Path>, options: &Options) -> Result<Report> {
     let src = src.as_ref();
+    if let Some(index) = SavedIndex::open(src)? {
+        let paths = Paths::resolve(src, dst.as_ref(), options)?;
+        let staging = Staging::create(&paths.staging)?;
+        let records = index.copy(staging.path())?;
+        fs::rename(staging.path(), &paths.dst).map_err(at(&paths.dst))?;
+        sync_dir(&paths.parent)?;
+        return Ok(Report {
+            records,
+            renamed: 0,
+            wrapped: 0,
+            nulls: 0,
+            key_map: None,
+        });
+    }
     let source = open_source(src)?;
     let paths = Paths::resolve(src, dst.as_ref(), options)?;
     refuse_reserved_key(&source)?;
@@ -172,7 +199,7 @@ fn open_source(src: &Path) -> Result<v1::VerifiedStore> {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             return refused(format!(
-                "'{}' holds no store (no manifest.json){}",
+                "'{}' holds no store (no manifest.json) and no saved index (no index.ufv){}",
                 src.display(),
                 collections_hint(src)
             ));

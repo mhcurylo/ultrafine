@@ -84,7 +84,7 @@ impl VerifiedStore {
     }
 
     /// Replace the clock used for TTL reads and [`Self::purge_expired`] (default:
-    /// [`crate::ttl::SystemClock`]). Inject a [`crate::ttl::ManualClock`] in tests.
+    /// [`SystemClock`](crate::SystemClock)). Inject a [`ManualClock`](crate::ManualClock) in tests.
     pub fn set_clock(&self, clock: Arc<dyn Clock>) {
         self.write_lock().clock = clock;
     }
@@ -95,7 +95,7 @@ impl VerifiedStore {
         self.read_inner().clock.now_ms()
     }
 
-    /// Name, live count, dimension, metric and generation of this store.
+    /// Name, live count, dimension, metric, tombstone count and mmap use of this store.
     #[must_use]
     pub fn info(&self) -> CollectionInfo {
         let guard = self.read_inner();

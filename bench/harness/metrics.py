@@ -71,8 +71,8 @@ def _unit(x: np.ndarray) -> np.ndarray:
 
 def int16_ref(D: F32, Q: F32, k: int, rows: I64 | None = None, metric: str = "ip") -> I64:
     """`(len(Q), k)` INT16 brute-force top-k rows over `D[rows]` (exact dot products of unit codes:
-    every vector divided by its f64 norm before quantizing, as `VerifiedIndex` and `VerifiedStore`
-    do on write and query). `metric`: "ip" (cosine) or "l2" (`_int16_ref_l2`)."""
+    every vector divided by its f64 norm before quantizing, as `VerifiedStore` does on
+    write and query). `metric`: "ip" (cosine) or "l2" (`_int16_ref_l2`)."""
     if metric == "l2":
         return _int16_ref_l2(D, Q, k, rows)
     Qi = _i16(_unit(Q))

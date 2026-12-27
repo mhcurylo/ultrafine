@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """BEIR retrieval quality parity verification (`scifact` & `nfcorpus`).
 
-Evaluates `VerifiedIndex` and `VerifiedStore` (`Metric::Cosine`) against `INT16-ref` and
-exact `FP32` brute force over cached `BAAI/bge-small-en-v1.5` embeddings, verifying:
-  - 100.00% Top-10 set fidelity vs `INT16-ref` (accounting for exact ties at rank 10)
-  - 0 false-safe certificates
+Evaluates a cosine `VerifiedStore` against `INT16-ref` (`harness.metrics.int16_ref`) and exact
+`FP32` brute force over cached `BAAI/bge-small-en-v1.5` embeddings, verifying:
+  - the same top 10 as `INT16-ref`, in the same order, on every query
   - Matching `NDCG@10`, `Recall@10`, and `Precision@1`
 """
 
@@ -20,7 +19,8 @@ import time
 
 import numpy as np
 
-from ultrafine_vec import S_REF, VerifiedIndex, VerifiedStore
+from harness.metrics import int16_ref
+from ultrafine_vec import VerifiedStore
 
 
 def load_qrels(qrels_path: Path) -> dict[str, dict[str, int]]:
@@ -68,12 +68,6 @@ def eval_ir_metrics(
     return float(np.mean(ndcgs)), float(np.mean(recalls)), float(np.mean(p1s))
 
 
-def exact_int16_dot_scores(D_fp32: np.ndarray, q_fp32: np.ndarray) -> np.ndarray:
-    d_i16 = np.clip(np.rint(D_fp32 * S_REF), -S_REF, S_REF).astype(np.int64)
-    q_i16 = np.clip(np.rint(q_fp32 * S_REF), -S_REF, S_REF).astype(np.int64)
-    return d_i16 @ q_i16
-
-
 def evaluate_dataset(ds: str, cache_dir: Path, k: int = 10) -> dict[str, float]:
     npz_path = cache_dir / f"{ds}__BAAI__bge-small-en-v1.5.npz"
     qrels_path = cache_dir / ds / "qrels" / "test.tsv"
@@ -84,99 +78,51 @@ def evaluate_dataset(ds: str, cache_dir: Path, k: int = 10) -> dict[str, float]:
     doc_ids = [str(x) for x in data["doc_ids"]]
     qrels = load_qrels(qrels_path)
 
-    idx = VerifiedIndex.from_numpy(D_fp32)
     store = VerifiedStore(name=ds, dim=int(D_fp32.shape[1]), metric="cosine")
     store.upsert(D_fp32, ids=range(len(doc_ids)))
+    n_q = Q_fp32.shape[0]
+    ref = int16_ref(D_fp32, Q_fp32, k).tolist()
 
-    idx_ranked: list[list[str]] = []
     store_ranked: list[list[str]] = []
-    ref_ranked: list[list[str]] = []
     fp32_ranked: list[list[str]] = []
-
-    idx_exact_matches = 0
-    store_exact_matches = 0
-    false_safe_certs = 0
+    exact_matches = 0
     pruning_rates: list[float] = []
     exact_savings: list[float] = []
 
     t0 = time.perf_counter()
-    for qi in range(Q_fp32.shape[0]):
-        q = Q_fp32[qi]
-        got_ids, _, cert = idx.search(q, k=k)
-        ref_ids, _ = idx.exact_brute_force(q, k=k)
-        store_hits, _ = store.search(q, k=k)
-
-        got_list = [int(x) for x in got_ids]
-        ref_list = [int(x) for x in ref_ids]
-        store_list = [doc_ids[int(h["id"])] for h in store_hits]
-
-        idx_ranked.append([doc_ids[i] for i in got_list])
-        ref_ranked.append([doc_ids[i] for i in ref_list])
-        store_ranked.append(store_list)
-
-        fp32_scores = D_fp32 @ q
-        fp32_top = np.argsort(-fp32_scores, kind="stable")[:k]
+    for q, want in zip(Q_fp32, ref, strict=True):
+        hits, cert = store.search(q, k=k)
+        got = [int(h["id"]) for h in hits]
+        # Ids are row numbers, so both sides break score ties the same way.
+        exact_matches += got == want
+        store_ranked.append([doc_ids[i] for i in got])
+        fp32_top = np.argsort(-(D_fp32 @ q), kind="stable")[:k]
         fp32_ranked.append([doc_ids[int(i)] for i in fp32_top])
-
-        # Verify Top-k set fidelity vs INT16-ref (resolving ties by exact INT16 score).
-        if set(got_list) == set(ref_list):
-            idx_exact_matches += 1
-        else:
-            all_i16 = exact_int16_dot_scores(D_fp32, q)
-            kth_ref = int(all_i16[ref_list[-1]])
-            if all(int(all_i16[i]) >= kth_ref for i in got_list):
-                idx_exact_matches += 1
-            else:
-                false_safe_certs += 1
-
-        ref_doc_set = {doc_ids[i] for i in ref_list}
-        if set(store_list) == ref_doc_set:
-            store_exact_matches += 1
-        else:
-            all_i16 = exact_int16_dot_scores(D_fp32, q)
-            id_to_pos = {did: pos for pos, did in enumerate(doc_ids)}
-            kth_ref = int(all_i16[ref_list[-1]])
-            if all(int(all_i16[id_to_pos[did]]) >= kth_ref for did in store_list):
-                store_exact_matches += 1
-            else:
-                false_safe_certs += 1
-
         pruning_rates.append(cert.pruning_rate)
         exact_savings.append(cert.exact_read_savings)
-
     wall_ms = (time.perf_counter() - t0) * 1000.0
-    idx_ndcg, idx_rec, idx_p1 = eval_ir_metrics(idx_ranked, query_ids, qrels, k=k)
+
+    ref_ranked = [[doc_ids[i] for i in row] for row in ref]
     store_ndcg, store_rec, store_p1 = eval_ir_metrics(store_ranked, query_ids, qrels, k=k)
     ref_ndcg, ref_rec, ref_p1 = eval_ir_metrics(ref_ranked, query_ids, qrels, k=k)
     fp32_ndcg, fp32_rec, fp32_p1 = eval_ir_metrics(fp32_ranked, query_ids, qrels, k=k)
-
-    n_q = Q_fp32.shape[0]
-    idx_fidelity = idx_exact_matches / n_q
-    store_fidelity = store_exact_matches / n_q
+    fidelity = exact_matches / n_q
 
     print(
-        f"[{ds}] N={D_fp32.shape[0]} Q={n_q} | "
-        f"Index Fidelity={idx_fidelity * 100:.2f}% Store Fidelity={store_fidelity * 100:.2f}% "
-        f"FalseSafe={false_safe_certs} | "
+        f"[{ds}] N={D_fp32.shape[0]} Q={n_q} | Fidelity={fidelity * 100:.2f}% | "
         f"Prune={np.mean(pruning_rates) * 100:.2f}% Savings={np.mean(exact_savings) * 100:.2f}% "
         f"({wall_ms:.1f}ms total)"
     )
     print(
         f"  FP32:          NDCG@10={fp32_ndcg:.4f}  Recall@10={fp32_rec:.4f}  P@1={fp32_p1:.4f}\n"
         f"  INT16-ref:     NDCG@10={ref_ndcg:.4f}  Recall@10={ref_rec:.4f}  P@1={ref_p1:.4f}\n"
-        f"  VerifiedIndex: NDCG@10={idx_ndcg:.4f}  Recall@10={idx_rec:.4f}  P@1={idx_p1:.4f}\n"
         f"  VerifiedStore: NDCG@10={store_ndcg:.4f}  Recall@10={store_rec:.4f}  P@1={store_p1:.4f}"
     )
-
-    assert idx_exact_matches == n_q, f"{ds}: VerifiedIndex fidelity {idx_exact_matches}/{n_q}"
-    assert store_exact_matches == n_q, f"{ds}: VerifiedStore fidelity {store_exact_matches}/{n_q}"
-    assert false_safe_certs == 0, f"{ds}: {false_safe_certs} false-safe certificates"
+    assert exact_matches == n_q, f"{ds}: top-{k} equals the INT16 reference on {exact_matches}/{n_q}"
 
     return {
-        "idx_fidelity": idx_fidelity,
-        "store_fidelity": store_fidelity,
-        "false_safe_certs": float(false_safe_certs),
-        "idx_ndcg10": idx_ndcg,
+        "store_fidelity": fidelity,
+        "store_ndcg10": store_ndcg,
         "ref_ndcg10": ref_ndcg,
         "fp32_ndcg10": fp32_ndcg,
     }

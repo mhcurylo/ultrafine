@@ -9,10 +9,10 @@ use std::path::PathBuf;
 use ultrafine_vec::{INLINE, Threads};
 
 use tempfile::TempDir;
+use ultrafine_vec::engine::{VerifiedIndex, VerifiedIndexBuilder};
 use ultrafine_vec::{
     BLOCK_SIZE, MAX_DIM, Metric, S_REF, SearchOptions, TILE_DOCS, UltrafineError, UpsertRecord,
-    VerifiedIndex, VerifiedIndexBuilder, VerifiedStore, quantize_f32_to_i16,
-    quantize_f32_to_i16_padded, quantize_f64_to_i16_padded,
+    VerifiedStore, quantize_f32_to_i16, quantize_f32_to_i16_padded, quantize_f64_to_i16_padded,
 };
 
 /// `parallel` as a thread cap: the whole pool, or inline.
@@ -783,8 +783,9 @@ fn f64_entry_points_equal_f32() {
         std::fs::read(tmp.path().join("a.bin")).unwrap(),
         std::fs::read(tmp.path().join("b.bin")).unwrap()
     );
-    let same = |x: &ultrafine_vec::SearchResult, y: &ultrafine_vec::SearchResult| {
-        let bits = |r: &ultrafine_vec::SearchResult| -> Vec<u32> {
+    let same = |x: &ultrafine_vec::engine::SearchResult,
+                y: &ultrafine_vec::engine::SearchResult| {
+        let bits = |r: &ultrafine_vec::engine::SearchResult| -> Vec<u32> {
             r.scores.iter().map(|s| s.to_bits()).collect()
         };
         assert_eq!((&x.indices, bits(x)), (&y.indices, bits(y)));

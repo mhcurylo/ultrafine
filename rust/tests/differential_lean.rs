@@ -9,13 +9,14 @@ use std::process::{Command, Stdio};
 use ultrafine_vec::INLINE;
 
 use serde_json::json;
+use ultrafine_vec::engine::VerifiedIndex;
 use ultrafine_vec::engine::certify_topk_scores;
 use ultrafine_vec::engine::lean_bridge::{SearchKey, search_rows};
+use ultrafine_vec::quantize_f32_to_i16;
 use ultrafine_vec::{
     FilterExpr, Metric, RecordId, SearchCertificate, SearchOptions, SparseVector, TiePolicy,
     UpsertRecord, Uuid, VerifiedStore, payload,
 };
-use ultrafine_vec::{VerifiedIndex, quantize_f32_to_i16};
 
 mod common;
 use common::ids::{IdName, rid, rids};

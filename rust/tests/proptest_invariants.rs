@@ -17,7 +17,7 @@ use std::cell::Cell;
 
 use proptest::prelude::*;
 use tempfile::TempDir;
-use ultrafine_vec::VerifiedIndex;
+use ultrafine_vec::engine::VerifiedIndex;
 use ultrafine_vec::simd::{
     SimdTier, dot_i16_i16, dot_i16_i16_scalar, dot_i16_le_bytes, dot_i16_le_bytes_scalar,
 };

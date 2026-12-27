@@ -603,8 +603,7 @@ fn open_syncs_a_replayed_tail() {
         .metric(Metric::Cosine)
         .mmap(false)
         .open_or_create(&crashed)
-        .err()
-        .expect("open must sync the replayed tail");
+        .expect_err("open must sync the replayed tail");
     assert!(matches!(err, UltrafineError::Io(_)), "{err}");
     let re = open(&crashed, VerifiedStore::options());
     assert_eq!(ids(&re).len(), 2);

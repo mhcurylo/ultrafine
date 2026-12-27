@@ -9,7 +9,7 @@ license = "MIT"
 authors = ["Mika Curylo"]
 repository = "https://github.com/mhcurylo/ultrafine"
 readme = "README.md"
-description = "Converts ultrafine-vec 0.2.x and 0.3.x stores to the current on-disk format"
+description = "Converts ultrafine-vec 0.2.x and 0.3.x stores, and saved VerifiedIndex directories, to the current on-disk format"
 keywords = ["vector-search", "migration", "embeddings"]
 categories = ["command-line-utilities", "database-implementations"]
 exclude = ["tests/", "pyproject.toml"]
@@ -17,6 +17,7 @@ exclude = ["tests/", "pyproject.toml"]
 [workspace]
 
 [dependencies]
+crc32fast = "1"
 serde_json = { version = "1", features = ["float_roundtrip"] }
 thiserror = "2"
 # Writes the destination.

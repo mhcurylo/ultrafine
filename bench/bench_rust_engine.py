@@ -3,7 +3,7 @@
 
 Covers:
   1. Real BEIR `scifact` (300 x 5,183) and `nfcorpus` (323 x 3,633) with mmap exact fallback:
-     - 100.00% exact Top-1/5/10 verification vs `exact_brute_force`
+     - 100.00% exact Top-1/5/10 verification vs an INT16 brute force
      - Latency (us/query) vs NumPy FP32 exact scan
   2. Large-scale mmap benchmarks at N = 100,000 and N = 1,000,000 (384-dim):
      - Built from realistic clustered perturbations of real `bge-small-en-v1.5` BEIR embeddings
@@ -24,8 +24,10 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import ultrafine_vec
-from ultrafine_vec import VerifiedIndex
+
+from harness.adapters import uf
+from harness.metrics import int16_ref
+from harness.types import Dataset
 
 
 def bench_beir_dataset(dataset: str, bench_dir: Path, tmp_dir: Path) -> dict[str, Any]:
@@ -35,12 +37,12 @@ def bench_beir_dataset(dataset: str, bench_dir: Path, tmp_dir: Path) -> dict[str
     n_q, dim = Q.shape
     n_d = D.shape[0]
 
-    mmap_path = tmp_dir / f"{dataset}_exact_i16.bin"
-    t0 = time.perf_counter()
-    idx = VerifiedIndex.from_numpy(D, mmap_path=str(mmap_path))
-    build_ms = (time.perf_counter() - t0) * 1000.0
+    st, build = uf.build_store(Dataset(dataset, D, Q, "cosine"), tmp_dir / dataset)
+    build_ms = build.build_s * 1000.0
+    stats = st.stats()
+    ram_bytes, disk_bytes = stats["quantized_ram_bytes"], stats["exact_store_bytes"]
 
-    assert idx.is_mmap_backed and len(idx) == n_d and idx.dim == dim
+    assert stats["is_mmap"] and stats["count"] == n_d and stats["dim"] == dim
 
     # Baseline exact FP32 NumPy scan latency (single-query latency)
     _ = D @ Q[0]
@@ -52,33 +54,29 @@ def bench_beir_dataset(dataset: str, bench_dir: Path, tmp_dir: Path) -> dict[str
 
     print(
         f"\n=== BEIR {dataset} ({n_q} queries x {n_d} docs, dim={dim}) ===\n"
-        f"  build={build_ms:.1f}ms | RAM={idx.quantized_ram_bytes/1e6:.2f} MB "
-        f"(vs FP32 {D.nbytes/1e6:.2f} MB, {D.nbytes/idx.quantized_ram_bytes:.2f}x smaller) | "
-        f"mmap disk={idx.exact_store_bytes/1e6:.2f} MB | NumPy FP32 exact={fp32_us_per_q:.1f} us/q"
+        f"  build={build_ms:.1f}ms | RAM={ram_bytes/1e6:.2f} MB "
+        f"(vs FP32 {D.nbytes/1e6:.2f} MB, {D.nbytes/ram_bytes:.2f}x smaller) | "
+        f"mmap disk={disk_bytes/1e6:.2f} MB | NumPy FP32 exact={fp32_us_per_q:.1f} us/q"
     )
 
     k_stats: dict[str, Any] = {}
     for k in (1, 5, 10):
         # Verify 100% exact Top-k on EVERY query
-        gt_sets: list[set[int]] = []
-        gt_lists: list[list[int]] = []
-        for qi in range(n_q):
-            gt_i, _ = idx.exact_brute_force(Q[qi], k=k)
-            lst = gt_i.tolist()
-            gt_lists.append(lst)
-            gt_sets.append(set(lst))
+        gt_lists = int16_ref(D, Q, k).tolist()
+        gt_sets = [set(row) for row in gt_lists]
 
         for ordered in (True,):
             # Warmup
-            _ = idx.search(Q[0], k=k, threads=1)
+            _ = st.search(Q[0], k=k, threads=1)
             t0 = time.perf_counter()
-            all_idx, _, certs = idx.search_batch(Q, k=k, threads=1)
+            res = st.search_batch(Q, k=k, threads=1, with_payload=False)
             us_per_q = (time.perf_counter() - t0) * 1e6 / n_q
 
+            certs = [c for _, c in res]
             exact_set_ok = 0
             exact_ord_ok = 0
             for qi in range(n_q):
-                pred = all_idx[qi].tolist()
+                pred = [int(h["id"]) for h in res[qi][0]]
                 if set(pred) == gt_sets[qi]:
                     exact_set_ok += 1
                 if pred == gt_lists[qi]:
@@ -108,16 +106,16 @@ def bench_beir_dataset(dataset: str, bench_dir: Path, tmp_dir: Path) -> dict[str
                 f"reads={mean_reads:5.2f} (med {med_reads:4.0f}) | prune={100*mean_prune:6.2f}%"
             )
 
-    mmap_path.unlink(missing_ok=True)
+    st.close()
     return {
         "dataset": dataset,
         "n_queries": n_q,
         "n_docs": n_d,
         "dim": dim,
         "build_ms": build_ms,
-        "quantized_ram_bytes": idx.quantized_ram_bytes,
+        "quantized_ram_bytes": ram_bytes,
         "fp32_ram_bytes": int(D.nbytes),
-        "exact_disk_bytes": idx.exact_store_bytes,
+        "exact_disk_bytes": disk_bytes,
         "numpy_fp32_us_per_q": fp32_us_per_q,
         "stats": k_stats,
     }
@@ -167,14 +165,15 @@ def bench_scale(
     gen_s = time.perf_counter() - t_gen
     Q = np.ascontiguousarray(queries[:n_bench_q], dtype=np.float32)
 
-    mmap_path = tmp_dir / f"scale_{target_n}_exact_i16.bin"
-    t0 = time.perf_counter()
-    idx = VerifiedIndex.from_numpy(D, mmap_path=str(mmap_path))
-    build_s = time.perf_counter() - t0
+    ds = Dataset(f"scale_{target_n}", D, Q, "cosine")
+    st, build = uf.build_store(ds, tmp_dir / ds.name)
+    build_s = build.build_s
+    stats = st.stats()
+    ref = int16_ref(D, Q[:n_verify_q], 10).tolist()
 
     fp32_mb = D.nbytes / 1e6
-    ram_mb = idx.quantized_ram_bytes / 1e6
-    disk_mb = idx.exact_store_bytes / 1e6
+    ram_mb = stats["quantized_ram_bytes"] / 1e6
+    disk_mb = stats["exact_store_bytes"] / 1e6
 
     # Measure exact FP32 NumPy scan latency (single query) before freeing D
     _ = D @ Q[0]
@@ -185,7 +184,7 @@ def bench_scale(
     fp32_ms_per_q = (time.perf_counter() - t0) * 1000.0 / min(20, n_bench_q)
 
     # Free raw FP32 corpus array — only compressed INT8 RAM + mmap exact file remain!
-    del D
+    del D, ds
 
     print(
         f"  gen={gen_s:.2f}s | build={build_s:.2f}s | "
@@ -193,11 +192,10 @@ def bench_scale(
         f"mmap disk={disk_mb:.1f} MB | NumPy FP32 exact={fp32_ms_per_q:.2f} ms/q"
     )
 
-    # Verify 100% exact Top-10 against exact_brute_force on `n_verify_q` queries
+    # Verify 100% exact Top-10 against the INT16 brute force on `n_verify_q` queries
     for qi in range(n_verify_q):
-        gt_i, _ = idx.exact_brute_force(Q[qi], k=10)
-        pred_i, _, _ = idx.search(Q[qi], k=10, threads=None)
-        assert pred_i.tolist() == gt_i.tolist(), f"Scale N={target_n} exact mismatch on q={qi}!"
+        hits, _ = st.search(Q[qi], k=10, threads=None)
+        assert [h["id"] for h in hits] == ref[qi], f"Scale N={target_n} exact mismatch on q={qi}!"
     print(f"  [verify] 100% exact ordered Top-10 verified against brute-force on {n_verify_q}/{n_verify_q} queries")
 
     scale_stats: dict[str, Any] = {}
@@ -205,10 +203,11 @@ def bench_scale(
         for parallel in (False, True):
             for ordered in (True,):
                 # Warmup
-                _ = idx.search(Q[0], k=k, threads=None if parallel else 1)
+                _ = st.search(Q[0], k=k, threads=None if parallel else 1)
                 t0 = time.perf_counter()
-                _, _, certs = idx.search_batch(Q, k=k, threads=None if parallel else 1)
+                res = st.search_batch(Q, k=k, threads=None if parallel else 1, with_payload=False)
                 ms_per_q = (time.perf_counter() - t0) * 1000.0 / n_bench_q
+                certs = [c for _, c in res]
                 mean_reads = float(np.mean([c.exact_reads_performed for c in certs]))
                 med_reads = float(np.median([c.exact_reads_performed for c in certs]))
                 boundary_empty = float(np.mean([c.boundary_empty for c in certs]))
@@ -231,7 +230,7 @@ def bench_scale(
                         f"prune={100*prune:6.3f}% | boundary_empty={100*boundary_empty:5.1f}%"
                     )
 
-    mmap_path.unlink(missing_ok=True)
+    st.close()
     return {
         "target_n": target_n,
         "dim": dim,

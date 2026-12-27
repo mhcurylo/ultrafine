@@ -3,7 +3,7 @@
 
 Runs in ~20-45s using checked-in `rust/tests/fixtures/scifact_mini_bge.*` plus a
 deterministic 10,000 x 384d corpus. Asserts deterministic formal invariants (100.0%
-ExactSet@10, 0 false-safe certificates, high pruning rate, compact RAM/doc) and
+ordered top 10 equal to an INT16 brute force, high pruning rate, compact RAM/doc) and
 outputs `bench_results.json` + GitHub Job Summary markdown.
 """
 
@@ -22,7 +22,8 @@ from typing import Any
 
 import numpy as np
 
-from ultrafine_vec import VerifiedIndex, VerifiedStore
+from harness.metrics import int16_ref
+from ultrafine_vec import VerifiedStore
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -33,6 +34,13 @@ def percentile_ms(lats: list[float], p: float) -> float:
     return float(np.percentile(np.asarray(lats, dtype=np.float64), p))
 
 
+def cosine_store(D: np.ndarray) -> VerifiedStore:
+    """In memory; record ids are the row numbers."""
+    store = VerifiedStore(name="ci_smoke", dim=D.shape[1], metric="cosine")
+    store.upsert(D, ids=range(len(D)))
+    return store
+
+
 def run_smoke(out_json: Path, summary_md: Path | None) -> None:
     npz = np.load(FIXTURES_DIR / "scifact_mini_bge.npz", allow_pickle=False)
     D_mini = np.ascontiguousarray(npz["D_fp32"], dtype=np.float32)
@@ -40,8 +48,8 @@ def run_smoke(out_json: Path, summary_md: Path | None) -> None:
     meta = json.loads((FIXTURES_DIR / "scifact_mini_bge.json").read_text(encoding="utf-8"))
 
     # 1. Checked-in scifact_mini_bge exactness & boundary-empty certificate check
-    idx_mini = VerifiedIndex.from_numpy(D_mini)
-    bytes_per_doc_mini = idx_mini.quantized_ram_bytes / len(D_mini)
+    mini = cosine_store(D_mini)
+    bytes_per_doc_mini = mini.stats()["quantized_ram_bytes"] / len(D_mini)
     # 384-d: 384 B codes + 12 blocks x (2 B zero point + 2 B step) + r_l2 4 + d_hat_l2 4 + u_sq 8
     assert bytes_per_doc_mini <= 448.0, f"RAM regression: {bytes_per_doc_mini} B/doc"
 
@@ -49,14 +57,14 @@ def run_smoke(out_json: Path, summary_md: Path | None) -> None:
     mini_reads: list[int] = []
     mini_prune: list[float] = []
     exact_ok = 0
+    ref_mini = int16_ref(D_mini, Q_mini, 10).tolist()
     for qi in range(len(Q_mini)):
-        gt_ids, _ = idx_mini.exact_brute_force(Q_mini[qi], k=10)
         t0 = time.perf_counter()
-        pred_ids, _, cert = idx_mini.search(Q_mini[qi], k=10, threads=1)
+        hits, cert = mini.search(Q_mini[qi], k=10, threads=1)
         mini_lats.append((time.perf_counter() - t0) * 1000.0)
         mini_reads.append(cert.exact_reads_performed)
         mini_prune.append(cert.pruning_rate)
-        if set(pred_ids.tolist()) == set(gt_ids.tolist()):
+        if [h["id"] for h in hits] == ref_mini[qi]:
             exact_ok += 1
 
     assert exact_ok == len(Q_mini), f"scifact_mini exactness failed: {exact_ok}/{len(Q_mini)}"
@@ -71,25 +79,25 @@ def run_smoke(out_json: Path, summary_md: Path | None) -> None:
     D_10k = np.ascontiguousarray(D_10k, dtype=np.float32)
 
     t0 = time.perf_counter()
-    idx_10k = VerifiedIndex.from_numpy(D_10k)
+    store_10k = cosine_store(D_10k)
     build_10k_ms = (time.perf_counter() - t0) * 1000.0
 
     # Unfiltered 10k (NT & 1T) + exact check on all queries
-    _ = idx_10k.search(Q_mini[0], k=10, threads=None)
+    _ = store_10k.search(Q_mini[0], k=10, threads=None)
     lats_10t, lats_1t, reads_10k, prune_10k = [], [], [], []
     exact_10k = 0
+    ref_10k = int16_ref(D_10k, Q_mini, 10).tolist()
     for qi in range(len(Q_mini)):
-        gt_ids, _ = idx_10k.exact_brute_force(Q_mini[qi], k=10)
         t0 = time.perf_counter()
-        pred_ids, _, cert = idx_10k.search(Q_mini[qi], k=10, threads=None)
+        hits, cert = store_10k.search(Q_mini[qi], k=10, threads=None)
         lats_10t.append((time.perf_counter() - t0) * 1000.0)
         reads_10k.append(cert.exact_reads_performed)
         prune_10k.append(cert.pruning_rate)
-        if set(pred_ids.tolist()) == set(gt_ids.tolist()):
+        if [h["id"] for h in hits] == ref_10k[qi]:
             exact_10k += 1
 
         t0 = time.perf_counter()
-        _, _, _ = idx_10k.search(Q_mini[qi], k=10, threads=1)
+        _ = store_10k.search(Q_mini[qi], k=10, threads=1)
         lats_1t.append((time.perf_counter() - t0) * 1000.0)
 
     assert exact_10k == len(Q_mini), f"10k exactness failed: {exact_10k}/{len(Q_mini)}"
@@ -135,7 +143,7 @@ def run_smoke(out_json: Path, summary_md: Path | None) -> None:
     summary_lines = [
         "## `ultrafine-vec` Tier-1 CI Smoke Benchmark",
         "",
-        f"- **Exactness Gate (`scifact_mini` & `10k x 384d`):** `{exact_ok}/{len(Q_mini)}` & `{exact_10k}/{len(Q_mini)}` (**100.00%** `ExactSet@10`)",
+        f"- **Exactness Gate (`scifact_mini` & `10k x 384d`):** `{exact_ok}/{len(Q_mini)}` & `{exact_10k}/{len(Q_mini)}` (**100.00%** equal to the INT16 brute force, in order)",
         f"- **Pruning Rate (`10k x 384d`):** **{100.0 * mean_prune_10k:.2f}%** (mean `{np.mean(reads_10k):.2f}` exact reads / query)",
         f"- **RAM Footprint:** `{bytes_per_doc_mini:.1f} B/doc` (vs `1,536 B/doc` FP32 = **3.52x** smaller)",
         "",

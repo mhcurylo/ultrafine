@@ -22,8 +22,87 @@ ultrafine returns the same ids, in the same order, with the same score bits, for
 - **Reproducible agent retrieval:** The same top-k for the same records, across rebuilds, delete/re-insert churn, compaction, thread counts, or batching—with `state_hash()` to verify store state.
 - **Zero-tuning exact pre-filtered search:** No `M`, `ef_construct`, `hnsw_ef`, or `full_scan_threshold` cliffs to tune. Pre-filtered queries (such as per-tenant RAG with `cluster_by(field)`) are exact relative to the `INT16` reference at any selectivity.
 - **Embedded Rust and local Rig:** `rig-ultrafine` runs in-process with no external server or `protoc` build, coalescing concurrent async `top_n` futures across CPU cores without blocking Tokio worker threads.
-- **Low RAM, no graph to build:** Block-32 `INT8` codes live in RAM with exact `INT16` codes memory-mapped on disk—roughly 3.5× less index RAM than `FP32` flat scans. A 1M × 768 `VerifiedIndex` builds in 8–17 s on one thread.
+- **Low RAM, no graph to build:** Block-32 `INT8` codes live in RAM with exact `INT16` codes memory-mapped on disk—roughly 3.5× less index RAM than `FP32` flat scans. A 1M × 768 store with a payload index is built, saved and reopened in 15–28 s on one thread.
 - **Exact hybrid search in one dependency:** Dense vector search, exact sparse search (SPLADE, BM25 weights), and exact integer Reciprocal Rank Fusion (`rrf_fuse`) in a single embedded store.
+
+## Install
+
+### Python
+
+```sh
+pip install ultrafine-vec
+# Optional framework adapters (`langchain`, `llamaindex`, `mem0`, or `all`):
+pip install "ultrafine-vec[all]"
+```
+
+Inspect or verify a store from the CLI:
+
+```sh
+ultrafine inspect ./db --verify
+```
+
+### Rust
+
+```sh
+cargo add ultrafine-vec
+# Optional Rig integration:
+cargo add rig-ultrafine
+```
+
+Building from source in a checkout requires stable Rust `>= 1.89` and Python `>= 3.11`:
+
+```sh
+cd python && maturin develop --release
+```
+
+## Quickstart
+
+### Python
+
+```python
+import numpy as np
+from ultrafine_vec import FilterDict, VerifiedStore
+
+vecs = np.random.randn(4, 384).astype(np.float32)
+
+with VerifiedStore.open_or_create("./db", metric="cosine") as store:
+    store.upsert(
+        vecs,
+        ids=[0, 1, 2, 3],
+        payloads=[
+            {"tenant": "acme", "year": 2025}, {"tenant": "beta", "year": 2024},
+            {"tenant": "acme", "year": 2026}, {"tenant": "acme", "year": 2023},
+        ],
+    )
+    store.create_payload_index("tenant", "keyword")
+    filt: FilterDict = {"op": "and", "filters": [
+        {"op": "eq", "key": "tenant", "value": "acme"},
+        {"op": "gte", "key": "year", "value": 2025},
+    ]}
+    hits, cert = store.search(vecs[0], k=2, filter=filt)
+    print([h["id"] for h in hits], cert.ties_beyond_k, store.state_hash().hex())
+```
+
+Sparse/hybrid search and framework adapters: [`PYTHON_LIBRARY.md`](https://github.com/mhcurylo/ultrafine/blob/main/PYTHON_LIBRARY.md).
+
+### Rust
+
+```rust
+use ultrafine_vec::{Metric, SearchOptions, UpsertRecord, VerifiedStore};
+
+let store = VerifiedStore::in_memory(Some(3), Metric::Cosine)?;
+store.upsert(vec![
+    UpsertRecord::new(vec![1.0f32, 0.0, 0.0]).with_id(1),
+    UpsertRecord::new(vec![0.6f32, 0.8, 0.0]).with_id(2),
+])?;
+let res = store.search(&[1.0f32, 0.1, 0.0], &SearchOptions::default().with_k(1))?;
+assert_eq!(res.hits[0].id, 1.into());
+println!("ties_beyond_k = {}", res.cert.ties_beyond_k);
+```
+
+Runnable as `cargo run --example readme_quickstart` in `rust/`.
+
+The Rust API is the set of items exported at the crate root (`ultrafine_vec::*`); the modules are private.
 
 ## How it works
 
@@ -74,7 +153,7 @@ Pinning a seed gives **replay determinism** (`P0 = 1.0`, as in PDX), not **histo
 
 CI compares searches with golden hashes on Linux `x86_64` and `aarch64`, and on macOS `arm64` before a release. macOS `x86_64` runs only the Python test suite, under Rosetta 2. The Rust engine is also tested against a Lean 4 reference checker.
 
-**Boundary:** The embedding model and LLM are outside the guarantee. Give records your own ids: with random ids, equal scores can come back in another order after a rebuild. `VerifiedIndex` has no ids and breaks ties by row, so there insertion order matters. Expiry (TTL) depends on the clock. Results are exact relative to `INT16` brute force, not `f64` cosine (ingest `f32` → `INT16` quantization is slightly less precise than `FAISS Flat FP32` relative to `f64`).
+**Boundary:** The embedding model and LLM are outside the guarantee. Give records your own ids: with random ids, equal scores can come back in another order after a rebuild. Expiry (TTL) depends on the clock. Results are exact relative to `INT16` brute force, not `f64` cosine (ingest `f32` → `INT16` quantization is slightly less precise than `FAISS Flat FP32` relative to `f64`).
 
 ## Benchmark highlights
 
@@ -200,7 +279,7 @@ When several Python threads search one store at once, pass `threads=1` to `searc
 
 ## Features
 
-- `VerifiedStore` (collection with ids, payloads, and persistence) and `VerifiedIndex` (cosine-only raw index).
+- `VerifiedStore`: a collection with ids, payloads, and persistence.
 - Fixed metric per `VerifiedStore` (cosine, dot product, or L2), set at creation; any dimension; cosine-only MMR (`search_mmr`, deterministic `f64` rerank over `fetch_k` exact candidates).
 - Pre-filtered top-k (`eq`, ranges, `in`, `and`/`or`/`not`) with keyword, integer, float, bool, and ISO datetime payload indexes.
 - `cluster_by(field)`: compaction orders rows by one indexed payload field, so a filter on it (a tenant id) scans contiguous rows; results are unchanged.
@@ -212,88 +291,9 @@ When several Python threads search one store at once, pass `threads=1` to `searc
 - TTL via `expires_at_ms`; paged export and bit-exact import (`list_page`, `upsert_exact`).
 - Adapters for LangChain, LlamaIndex, Mem0, and Rig (`rig-ultrafine`).
 
-## Install
-
-### Python
-
-```sh
-pip install ultrafine-vec
-# Optional framework adapters (`langchain`, `llamaindex`, `mem0`, or `all`):
-pip install "ultrafine-vec[all]"
-```
-
-Inspect or verify a store from the CLI:
-
-```sh
-ultrafine inspect ./db --verify
-```
-
-### Rust
-
-```sh
-cargo add ultrafine-vec
-# Optional Rig integration:
-cargo add rig-ultrafine
-```
-
-Building from source in a checkout requires stable Rust `>= 1.89` and Python `>= 3.11`:
-
-```sh
-cd python && maturin develop --release
-```
-
-## Quickstart
-
-### Python
-
-```python
-import numpy as np
-from ultrafine_vec import FilterDict, VerifiedStore
-
-vecs = np.random.randn(4, 384).astype(np.float32)
-
-with VerifiedStore.open_or_create("./db", metric="cosine") as store:
-    store.upsert(
-        vecs,
-        ids=[0, 1, 2, 3],
-        payloads=[
-            {"tenant": "acme", "year": 2025}, {"tenant": "beta", "year": 2024},
-            {"tenant": "acme", "year": 2026}, {"tenant": "acme", "year": 2023},
-        ],
-    )
-    store.create_payload_index("tenant", "keyword")
-    filt: FilterDict = {"op": "and", "filters": [
-        {"op": "eq", "key": "tenant", "value": "acme"},
-        {"op": "gte", "key": "year", "value": 2025},
-    ]}
-    hits, cert = store.search(vecs[0], k=2, filter=filt)
-    print([h["id"] for h in hits], cert.ties_beyond_k, store.state_hash().hex())
-```
-
-Sparse/hybrid search and framework adapters: [`PYTHON_LIBRARY.md`](https://github.com/mhcurylo/ultrafine/blob/main/PYTHON_LIBRARY.md).
-
-### Rust
-
-```rust
-use ultrafine_vec::{Metric, SearchOptions, UpsertRecord, VerifiedStore};
-
-let store = VerifiedStore::in_memory(Some(3), Metric::Cosine)?;
-store.upsert(vec![
-    UpsertRecord::new(vec![1.0f32, 0.0, 0.0]).with_id(1),
-    UpsertRecord::new(vec![0.6f32, 0.8, 0.0]).with_id(2),
-])?;
-let res = store.search(&[1.0f32, 0.1, 0.0], &SearchOptions::default().with_k(1))?;
-assert_eq!(res.hits[0].id, 1.into());
-println!("ties_beyond_k = {}", res.cert.ties_beyond_k);
-```
-
-Runnable as `cargo run --example readme_quickstart` in `rust/`.
-
-The Rust API is the set of items exported at the crate root (`ultrafine_vec::*`); the modules are private.
-
 ## Format stability (`0.x`)
 
-During `0.x`, on-disk store formats may change between minor releases. A build refuses a version it does not read with `UnsupportedFormat` (Python `UnsupportedFormatError`), leaving the directory unchanged. `0.5.0` writes version 3 and also opens version 2 (`0.4.x`); its first checkpoint or compaction makes the store version 3, which `0.4.x` does not open. Stores written by `0.3.x` or earlier are not opened. Saved `VerifiedIndex` directories from `0.3.x` are refused as well (`CorruptIndex` / `CorruptIndexError`). A migration tool, `ultrafine-migrate` (`uvx ultrafine-migrate SRC DST`, `pip install ultrafine-migrate` or `cargo install --locked ultrafine-migrate`), converts `0.2.x` and `0.3.x` stores, but not saved `VerifiedIndex` directories. `list_page` and `upsert_exact` provide logical export and import.
+During `0.x`, on-disk store formats may change between minor releases. A build refuses a version it does not read with `UnsupportedFormat` (Python `UnsupportedFormatError`), leaving the directory unchanged. `0.5.0` writes version 3 and also opens version 2 (`0.4.x`); its first checkpoint or compaction makes the store version 3, which `0.4.x` does not open. Stores written by `0.3.x` or earlier are not opened. A migration tool, `ultrafine-migrate` (`uvx ultrafine-migrate SRC DST`, `pip install ultrafine-migrate` or `cargo install --locked ultrafine-migrate`), converts `0.2.x` and `0.3.x` stores, and directories that `VerifiedIndex.save` wrote in `0.4.x` or earlier. `list_page` and `upsert_exact` provide logical export and import.
 
 ## Limits
 

@@ -4,8 +4,8 @@ use pyo3::prelude::*;
 use ultrafine_vec::SearchCertificate as RustCert;
 
 #[doc = stub_doc!("SearchCertificate")]
-#[pyclass(name = "SearchCertificate", frozen)]
-#[derive(Clone)]
+#[pyclass(name = "SearchCertificate", module = "ultrafine_vec", frozen, eq, hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct PySearchCertificate {
     #[doc = stub_doc!("SearchCertificate.k")]
     #[pyo3(get)]
@@ -60,8 +60,75 @@ impl From<RustCert> for PySearchCertificate {
     }
 }
 
+/// The fields of a [`PySearchCertificate`] in declaration order, as pickled.
+type Fields = (
+    usize,
+    usize,
+    usize,
+    usize,
+    usize,
+    usize,
+    bool,
+    i64,
+    i64,
+    usize,
+    Option<usize>,
+);
+
+#[doc = stub_doc!("_restore_certificate")]
+#[pyfunction]
+#[pyo3(signature = (fields, /))]
+pub(crate) fn _restore_certificate(fields: Fields) -> PySearchCertificate {
+    let (
+        k,
+        total_docs,
+        sure_winners_count,
+        boundary_rescore_count,
+        exact_reads_performed,
+        pruned_count,
+        boundary_empty,
+        tau,
+        sigma,
+        ties_beyond_k,
+        postings_scored,
+    ) = fields;
+    PySearchCertificate {
+        k,
+        total_docs,
+        sure_winners_count,
+        boundary_rescore_count,
+        exact_reads_performed,
+        pruned_count,
+        boundary_empty,
+        tau,
+        sigma,
+        ties_beyond_k,
+        postings_scored,
+    }
+}
+
 #[pymethods]
 impl PySearchCertificate {
+    fn __reduce__<'py>(&self, py: Python<'py>) -> PyResult<(Bound<'py, PyAny>, (Fields,))> {
+        let restore = py
+            .import("ultrafine_vec._native")?
+            .getattr("_restore_certificate")?;
+        let fields = (
+            self.k,
+            self.total_docs,
+            self.sure_winners_count,
+            self.boundary_rescore_count,
+            self.exact_reads_performed,
+            self.pruned_count,
+            self.boundary_empty,
+            self.tau,
+            self.sigma,
+            self.ties_beyond_k,
+            self.postings_scored,
+        );
+        Ok((restore, (fields,)))
+    }
+
     #[doc = stub_doc!("SearchCertificate.pruning_rate")]
     #[getter]
     fn pruning_rate(&self) -> f64 {

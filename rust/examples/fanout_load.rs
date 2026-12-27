@@ -32,11 +32,12 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use roaring::RoaringBitmap;
+use ultrafine_vec::INLINE;
+use ultrafine_vec::engine::VerifiedIndex;
 use ultrafine_vec::engine::{
     BATCH_SPLIT_MIN_DOCS_OVERRIDE, BATCH_SPLIT_MIN_WORK_OVERRIDE, CLUSTERED_RULE_OVERRIDE,
     SCAN_FILTERED_INLINE, SCAN_PAR_MIN_DOCS_OVERRIDE,
 };
-use ultrafine_vec::{INLINE, VerifiedIndex};
 
 const K: usize = 10;
 const WAVE: usize = 8;

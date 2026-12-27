@@ -7,11 +7,12 @@ use std::process::ExitCode;
 use ultrafine_migrate::{Error, Options, migrate};
 
 const HELP: &str = "\
-Convert an ultrafine-vec 0.2.x or 0.3.x store to the current on-disk format.
+Convert an ultrafine-vec 0.2.x or 0.3.x store, or a directory written by VerifiedIndex.save up to
+0.4.x, to a store of the current on-disk format.
 
 Usage: ultrafine-migrate [OPTIONS] SRC DST
 
-  SRC  store directory, opened read-only and never modified
+  SRC  store or index directory, opened read-only and never modified
   DST  directory to create; it must be missing or empty
 
 Options:
@@ -22,6 +23,7 @@ Options:
 An id that is the exact text of a number below 2^64 or of a lowercase hyphenated UUID is kept.
 Any other id becomes RecordId::from_name(id) (Python: record_id_from_name(id)).
 A null payload becomes {}; any other payload p that is not a JSON object becomes {\"value\": p}.
+An index becomes a cosine store whose ids are the row numbers.
 
 DST appears only after every record was read back and compared with SRC.
 Exit status: 0 done, 1 the comparison failed, 2 anything else.

@@ -71,12 +71,7 @@ class Ctx:
 def ultrafine(c: Ctx) -> None:
     from harness.adapters import uf
 
-    if c.ds.metric == "cosine":
-        c.run(uf.engines(c.ds, c.cores, c.tmp, "index"))
-        if c.ds.n <= 100_000:
-            c.run(uf.engines(c.ds, c.cores, c.tmp, "store"))
-    else:
-        c.run(uf.engines(c.ds, c.cores, c.tmp, "store"))
+    c.run(uf.engines(c.ds, c.cores, c.tmp))
 
 
 def faiss_rows(c: Ctx) -> None:

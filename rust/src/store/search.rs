@@ -534,7 +534,7 @@ impl StoreInner {
     pub(super) fn cosine_hits(
         &self,
         n_q: u64,
-        res: crate::SearchResult,
+        res: crate::engine::SearchResult,
     ) -> (Vec<RankedHit>, SearchCertificate) {
         let mut hits = Vec::with_capacity(res.indices.len());
         for (slot, d) in res.indices.into_iter().zip(res.raw_scores_i64) {
@@ -668,7 +668,7 @@ impl StoreInner {
         &self,
         q_padded: &[i16],
         n_q: u64,
-        res: crate::SearchResult,
+        res: crate::engine::SearchResult,
     ) -> (Vec<RankedHit>, SearchCertificate) {
         let nq = i128::from(n_q);
         let u_q: i128 = q_padded

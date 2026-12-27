@@ -314,9 +314,13 @@ impl VerifiedStore {
     /// Save a crash-safe checkpointed snapshot to `dir` (reusing `checkpoint()` if `dir` is the
     /// active `persist_dir`).
     ///
+    /// Creates `dir` if it is missing. A store already in `dir` is replaced, whatever it holds;
+    /// other files there are kept.
+    ///
     /// # Errors
-    /// `StorePoisoned`; `StoreLocked` when another writer holds `dir`; `Io`. With `dir` equal to
-    /// `persist_dir`, those of [`Self::checkpoint`].
+    /// `StorePoisoned`; `StoreLocked` when another writer holds `dir`; `CorruptIndex` /
+    /// `UnsupportedFormat` for a `manifest.json` in `dir` that this build does not read; `Io`. With
+    /// `dir` equal to `persist_dir`, those of [`Self::checkpoint`].
     pub fn save(&self, dir: impl AsRef<Path>) -> Result<()> {
         let dir_path = dir.as_ref();
         let writer = self.lock_writer();
@@ -335,10 +339,13 @@ impl VerifiedStore {
     /// Export a hot, crash-safe read-only snapshot to `dst_dir` under a shared read lock
     /// (allowing concurrent searches without write-lock stalls).
     ///
+    /// Creates `dst_dir` if it is missing. A store already in `dst_dir` is replaced, whatever it
+    /// holds; other files there are kept. [`Self::backup`] refuses a directory that is not empty.
+    ///
     /// # Errors
     /// `StorePoisoned`; `InvalidParameter` when `dst_dir` is the active `persist_dir`;
-    /// `StoreLocked` when another writer holds `dst_dir`; `CorruptIndex` for an unreadable
-    /// `manifest.json` already in `dst_dir`; `Io`.
+    /// `StoreLocked` when another writer holds `dst_dir`; `CorruptIndex` / `UnsupportedFormat` for
+    /// a `manifest.json` in `dst_dir` that this build does not read; `Io`.
     pub fn snapshot(&self, dst_dir: impl AsRef<Path>) -> Result<()> {
         let dst_path = dst_dir.as_ref();
         let guard = self.read_healthy()?;

@@ -85,15 +85,18 @@ def chart1_pareto_exact_island() -> Path:
 
     for ax, (suite_key, title) in zip(axes, available_suites):
         sub = [r for r in rows if r["suite"] == suite_key]
+        # Runs of 0.4.1 and earlier timed the engine without a store on every cosine corpus.
+        uf_rows = "ultrafine VerifiedIndex ("
+        if not any(r["engine"].startswith(uf_rows) for r in sub):
+            uf_rows = "ultrafine VerifiedStore ("
         # Keep key representative configs to avoid clutter
         keep: list[dict[str, Any]] = []
         for r in sub:
             eng = r["engine"]
             thr = r["threads"]
-            if "ultrafine VerifiedIndex (" in eng and thr != "1T":
-                keep.append(r)
-            elif "ultrafine VerifiedIndex (" in eng and thr == "1T" and "1m" not in suite_key:
-                keep.append(r)
+            if eng.startswith(uf_rows):
+                if thr != "1T" or "1m" not in suite_key:
+                    keep.append(r)
             elif "IndexFlat" in eng and thr != "1T":
                 keep.append(r)
             elif "SQ8 (raw" in eng and thr != "1T":

@@ -70,6 +70,15 @@ pub struct StoreManager {
     options: StoreOptions,
 }
 
+impl std::fmt::Debug for StoreManager {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoreManager")
+            .field("base_dir", &self.base_dir)
+            .field("options", &self.options)
+            .finish_non_exhaustive()
+    }
+}
+
 impl StoreManager {
     /// Open a manager over `base_dir` (`None`: in-memory collections), loading every store
     /// found in its subdirectories, each under its directory name whatever name its manifest

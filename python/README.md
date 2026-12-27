@@ -20,7 +20,7 @@ It scans INT8 codes in RAM and rescores the few candidates they cannot decide on
 
 ## Features
 
-- `VerifiedStore` (ids, payloads, persistence; cosine, dot product, or L2) and `VerifiedIndex` (cosine-only raw index).
+- `VerifiedStore`: ids, payloads, persistence; cosine, dot product, or L2.
 - Pre-filtered top-k with payload indexes, exact at any selectivity; `cluster_by(field)` stores the rows of a tenant contiguously.
 - Exact sparse search (SPLADE, BM25 weights), reciprocal-rank fusion (`rrf_fuse`), weighted hybrid scoring (`search_hybrid`), and MMR (`search_mmr`).
 - Write-ahead log with selectable fsync policy, crash recovery, snapshots, and backups; `store.view()` for several reads of one version.
@@ -79,14 +79,13 @@ Full API, sparse/hybrid search, and adapter documentation: [`PYTHON_LIBRARY.md`]
 
 ## Format stability (`0.x`)
 
-During `0.x`, on-disk store formats may change between minor releases. A build refuses a version it does not read with `UnsupportedFormatError`, leaving the directory unchanged. `0.5.0` writes version 3 and also opens version 2 (`0.4.x`); its first checkpoint or compaction makes the store version 3, which `0.4.x` does not open. Stores written by `0.3.x` or earlier are not opened. Saved `VerifiedIndex` directories from `0.3.x` are refused as well (`CorruptIndexError`). A migration tool, `ultrafine-migrate` (`uvx ultrafine-migrate SRC DST` or `pip install ultrafine-migrate`), converts `0.2.x` and `0.3.x` stores, but not saved `VerifiedIndex` directories. `list_page` and `upsert_exact` provide logical export and import.
+During `0.x`, on-disk store formats may change between minor releases. A build refuses a version it does not read with `UnsupportedFormatError`, leaving the directory unchanged. `0.5.0` writes version 3 and also opens version 2 (`0.4.x`); its first checkpoint or compaction makes the store version 3, which `0.4.x` does not open. Stores written by `0.3.x` or earlier are not opened. A migration tool, `ultrafine-migrate` (`uvx ultrafine-migrate SRC DST` or `pip install ultrafine-migrate`), converts `0.2.x` and `0.3.x` stores, and directories that `VerifiedIndex.save` wrote in `0.4.x` or earlier. `list_page` and `upsert_exact` provide logical export and import.
 
 ## Limits
 
 - Single node, single writer, local filesystems only (advisory file lock).
 - Exact scan: search cost grows linearly with the corpus. From about 100k vectors, HNSW indexes are faster, but approximate and dependent on insertion history.
 - Results are exact relative to the `INT16` reference vectors, not the original floats.
-- `VerifiedIndex` has no ids and breaks ties by row, so there insertion order matters.
 - Give records your own ids: with random ids, equal scores can come back in another order after a rebuild.
 
 ## Links

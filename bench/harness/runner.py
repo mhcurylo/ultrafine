@@ -63,8 +63,8 @@ class Reference:
 
 
 def reference(ds: Dataset, qs: QuerySet, k: int, filters: Iterable[Filter] = (NO_FILTER,)) -> Reference:
-    """f64 and INT16 top-k of the distinct queries for each filter. The only INT16 engine timed on a
-    "dot" dataset is `VerifiedIndex`, which ranks by cosine, so "dot" is graded by the cosine reference."""
+    """f64 and INT16 top-k of the distinct queries for each filter. A "dot"
+    dataset has unit vectors, so it is graded by the cosine reference."""
     kind = "l2" if ds.metric == "l2" else "ip"
     fp: dict[str, I64] = {}
     ref: dict[str, I64] = {}

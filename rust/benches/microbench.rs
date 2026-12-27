@@ -10,7 +10,7 @@
 use divan::{Bencher, black_box};
 use tempfile::TempDir;
 use ultrafine_vec::Durability;
-use ultrafine_vec::VerifiedIndex;
+use ultrafine_vec::engine::VerifiedIndex;
 use ultrafine_vec::engine::{certify_topk_scores, partition_with_thresholds};
 use ultrafine_vec::payload;
 use ultrafine_vec::simd::{SimdTier, dot_i16_i16, dot_i16_i16_scalar};

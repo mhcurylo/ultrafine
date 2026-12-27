@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping, Sequence
 import numpy as np
 from numpy.typing import ArrayLike
 
-from ._native import VerifiedStore
+from ._native import UltrafineValueError, VerifiedStore
 from .types import RecordIdLike
 
 
@@ -24,27 +24,27 @@ def store_from_texts(
 ) -> VerifiedStore:
     """Embed `texts` in chunks of `batch_size` and upsert them into `store`.
 
-    `embed` maps a list of texts to a `(len, dim)` float array. Each record's payload is its
-    metadata plus `{text_key: text}`. `store` defaults to a new in-memory cosine store; pass a
-    `VerifiedStore` for another metric or persistence. Returns the store; query it with
-    `store.search(query_vector, ...)` or `store.search_batch(query_vectors, ...)`.
+    `embed` maps a list of texts to a `(len, dim)` array, which is converted to `float32`. Each
+    record's payload is its metadata plus `{text_key: text}`. `store` defaults to a new in-memory
+    cosine store; pass a `VerifiedStore` for another metric or persistence. Returns the store;
+    query it with `store.search(query_vector, ...)` or `store.search_batch(query_vectors, ...)`.
 
-    Raises `ValueError` if `metadatas` or `ids` differ in length from `texts`, a metadata
+    Raises `UltrafineValueError` if `metadatas` or `ids` differ in length from `texts`, a metadata
     mapping already has `text_key`, `batch_size < 1`, or `embed` returns a row count other than
     its input's length. Errors from `upsert` propagate; chunks upserted before them stay.
     """
     n = len(texts)
     if batch_size < 1:
-        raise ValueError(f"batch_size must be >= 1, got {batch_size}")
+        raise UltrafineValueError(f"batch_size must be >= 1, got {batch_size}")
     if metadatas is not None and len(metadatas) != n:
-        raise ValueError(f"metadatas length ({len(metadatas)}) != texts length ({n})")
+        raise UltrafineValueError(f"metadatas length ({len(metadatas)}) != texts length ({n})")
     if ids is not None and len(ids) != n:
-        raise ValueError(f"ids length ({len(ids)}) != texts length ({n})")
+        raise UltrafineValueError(f"ids length ({len(ids)}) != texts length ({n})")
     metas: Sequence[Mapping[str, object]] = metadatas if metadatas is not None else [{}] * n
     payloads: list[dict[str, object]] = []
     for i, (text, meta) in enumerate(zip(texts, metas)):
         if text_key in meta:
-            raise ValueError(f"metadatas[{i}] already has the text key {text_key!r}")
+            raise UltrafineValueError(f"metadatas[{i}] already has the text key {text_key!r}")
         payloads.append({**meta, text_key: text})
 
     out = store if store is not None else VerifiedStore(name="texts")
@@ -52,7 +52,7 @@ def store_from_texts(
         chunk = list(texts[lo : lo + batch_size])
         vecs = np.ascontiguousarray(embed(chunk), dtype=np.float32)
         if vecs.ndim != 2 or vecs.shape[0] != len(chunk):
-            raise ValueError(
+            raise UltrafineValueError(
                 f"embed returned shape {vecs.shape} for {len(chunk)} texts; expected (len, dim)"
             )
         out.upsert(

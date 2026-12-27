@@ -10,12 +10,11 @@
   corpus has 100) and after all calls. An engine's files are read into the page cache before each
   run and `cached_pct` is the resident share measured then (lowest over the runs); the row says
   "warm page cache" only at >= 99.9%. `--cold` runs `sudo purge` instead (macOS).
-  `ultrafine_index_mmap` ranks by cosine on every corpus, `1M_128d_sift` (L2) included.
 - `churn_compact`: per ultrafine fsync policy (`batched`, `every_op`), 10k mixed ops on 50k x 384d
   (more 2k-op waves until `--churn-min-s` seconds), then `compact()` under an open-loop reader
   (1T every 2 ms, latency from the scheduled time); competitor single-row deletes.
 - `reader_stalls`: open-loop reader latency while writes sync and while `compact()` runs.
-- `certificate_histogram`: certificate counters of `VerifiedIndex.search_batch` per corpus.
+- `certificate_histogram`: certificate counters of `VerifiedStore.search_batch` per corpus.
 - `dimensions_and_mmr`: latency and RAM over dims 6..3072 (50k random unit rows), native MMR vs
   NumPy post-hoc MMR.
 
@@ -172,11 +171,6 @@ def _open(engine: str, path: str, cores: int) -> Callable[[np.ndarray], object]:
 
         st = VerifiedStore.load(path, mmap=True, durability="manual")
         return lambda q: st.search(q, k=K, threads=None)
-    if engine == "ultrafine_index_mmap":
-        from ultrafine_vec import VerifiedIndex
-
-        ix = VerifiedIndex.load(path, mmap=True)
-        return lambda q: ix.search(q, k=K, threads=None)
     if engine in ("faiss_mmap", "faiss_ram"):
         import faiss
 
@@ -250,7 +244,7 @@ def cold_start(a: Any, cores: int, tmp: Path) -> list[dict[str, Any]]:
         work.mkdir(parents=True, exist_ok=True)
         q_npy = work / "queries.npy"
         np.save(q_npy, ds.Q)
-        from ultrafine_vec import VerifiedIndex, VerifiedStore
+        from ultrafine_vec import VerifiedStore
 
         st = VerifiedStore(name=label, dim=ds.dim, metric=ds.metric)
         for s in range(0, ds.n, 50_000):
@@ -258,8 +252,6 @@ def cold_start(a: Any, cores: int, tmp: Path) -> list[dict[str, Any]]:
         st.save(str(work / "uf_store"))
         del st
         engines: list[tuple[str, Path]] = [("ultrafine_store_mmap", work / "uf_store")]
-        VerifiedIndex.from_numpy(ds.D).save(str(work / "uf_index"))
-        engines.append(("ultrafine_index_mmap", work / "uf_index"))
         if comp:
             index = faiss_file(ds, label, cores)
             engines += [("faiss_mmap", index), ("faiss_ram", index)]
@@ -545,16 +537,21 @@ def reader_stalls(tmp: Path, interval_ms: float = 2.0, write_interval_ms: float 
 # --- certificates, dimensions, MMR --------------------------------------------------------------
 
 
+def padded_dim(dim: int) -> int:
+    """Stored coordinates per row: `dim` rounded up to a multiple of 128."""
+    return (dim + 127) // 128 * 128
+
+
 def certificate_histogram(tmp: Path) -> list[dict[str, Any]]:
-    from ultrafine_vec import VerifiedIndex
+    from harness.adapters import uf
 
     rows = []
     for name, npz, q in (("scifact_384d", data.SCIFACT, 300), ("nfcorpus_384d", "nfcorpus__BAAI__bge-small-en-v1.5", 323),
                          ("arxiv_100k_768d", "arxiv768_100k", 100), ("dbpedia_100k_1536d", "dbpedia1536_100k", 100)):
         ds = data.npz(npz, q)
-        pad = (ds.dim + 31) // 32 * 32
-        ix = VerifiedIndex.from_numpy(ds.D, mmap_path=str(tmp / f"hist_{name}.bin"))
-        _, _, certs = ix.search_batch(ds.Q, k=K, threads=None)
+        pad = padded_dim(ds.dim)
+        st, _ = uf.build_store(ds, tmp / f"hist_{name}")
+        certs = [c for _, c in st.search_batch(ds.Q, k=K, threads=None, with_payload=False)]
         reads = np.array([c.exact_reads_performed for c in certs])
         r = {"dataset": name, "n_docs": ds.n, "dim": ds.dim, "n_queries": len(ds.Q), "ordered": True,
              "sure_winners_mean": float(np.mean([c.sure_winners_count for c in certs])),
@@ -568,12 +565,12 @@ def certificate_histogram(tmp: Path) -> list[dict[str, Any]]:
         rows.append(r)
         print(f"  {name:18s} | reads mean {r['exact_reads_mean']:6.2f} p95 {r['exact_reads_p95']:6.1f} | "
               f"boundary empty {r['boundary_empty_pct']:5.1f}%", flush=True)
-        del ix
+        st.close()
     return rows
 
 
 def dims_and_mmr() -> dict[str, Any]:
-    from ultrafine_vec import VerifiedIndex, VerifiedStore
+    from ultrafine_vec import VerifiedStore
 
     rng = np.random.default_rng(123)
     dim_rows = []
@@ -582,12 +579,13 @@ def dims_and_mmr() -> dict[str, Any]:
         raw /= np.linalg.norm(raw, axis=1, keepdims=True)
         D, Q = np.ascontiguousarray(raw[:50_000]), np.ascontiguousarray(raw[50_000:])
         t0 = time.perf_counter()
-        ix = VerifiedIndex.from_numpy(D)
+        ds = VerifiedStore(name=f"dim_{dim}", dim=dim, metric="cosine")
+        ds.upsert(D, ids=range(len(D)))
         build_ms = (time.perf_counter() - t0) * 1e3
-        s = lat_stats(lambda i: ix.search(Q[i], k=K, threads=None), len(Q))
-        dim_rows.append({"dim": dim, "padded_dim": ix.padded_dim, "ram_mb": ix.quantized_ram_bytes / 1e6,
+        s = lat_stats(lambda i: ds.search(Q[i], k=K, threads=None, with_payload=False), len(Q))
+        dim_rows.append({"dim": dim, "padded_dim": padded_dim(dim), "ram_mb": ds.stats()["quantized_ram_bytes"] / 1e6,
                          "fp32_ram_mb": D.nbytes / 1e6, "build_ms": build_ms, **s})
-        print(f"  dim={dim:4d} pad={ix.padded_dim:4d} | p50 {s['p50_ms']:.3f} p99 {s['p99_ms']:.3f} ms", flush=True)
+        print(f"  dim={dim:4d} pad={padded_dim(dim):4d} | p50 {s['p50_ms']:.3f} p99 {s['p99_ms']:.3f} ms", flush=True)
     ax = data.npz("arxiv768_100k")
     D50 = np.ascontiguousarray(ax.D[:50_000])
     st = VerifiedStore(name="mmr_50k", dim=ax.dim, metric="cosine")

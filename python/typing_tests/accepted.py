@@ -20,11 +20,9 @@ from ultrafine_vec import (
     SearchCertificate,
     SearchHit,
     SearchResult,
-    SearchTimings,
     SparseHit,
     StoredRecord,
     StoreView,
-    VerifiedIndex,
     VerifiedStore,
     rrf_fuse,
 )
@@ -136,11 +134,3 @@ store.upsert_exact(
 flag = bool(values)
 assert_type(store.list_page(with_vectors=flag)["codes"], NDArray[np.int16] | None)
 store.scrub(cursor=store.scrub()["next"])
-
-index = VerifiedIndex.from_numpy(matrix)
-ids, scores, _ = index.search(row)
-assert_type(ids, NDArray[np.int64])
-assert_type(scores, NDArray[np.float32])
-assert_type(index.search_timed(row)[3], SearchTimings)
-assert_type(index.search_timed(row)[3]["scan_ns"], int)
-VerifiedIndex.from_numpy(np.ones((2, 3))).search(np.ones(3))

@@ -534,7 +534,7 @@ fn wheel_e2e(root: &Path) {
     let smoke = r#"
 import numpy as np
 from fastembed import TextEmbedding
-from ultrafine_vec import VerifiedIndex, VerifiedStore
+from ultrafine_vec import VerifiedStore
 from ultrafine_vec.integrations.langchain import UltrafineVectorStore
 from langchain_core.embeddings import Embeddings
 
@@ -548,10 +548,11 @@ class FastEmbedAdapter(Embeddings):
 
 emb = FastEmbedAdapter()
 vecs = np.ascontiguousarray(emb.embed_documents(["alpha vaccine trial", "beta genomic study"]), dtype=np.float32)
-idx = VerifiedIndex.from_numpy(vecs)
+store = VerifiedStore()
+store.upsert(vecs, ids=range(len(vecs)))
 q = np.ascontiguousarray(emb.embed_query("vaccine clinical"), dtype=np.float32)
-ids, scores, cert = idx.search(q, k=1)
-assert int(ids[0]) == 0 and cert.total_docs == 2
+hits, cert = store.search(q, k=1)
+assert hits[0]["id"] == 0 and cert.total_docs == 2
 
 vs = UltrafineVectorStore.from_texts(["alpha vaccine trial", "beta genomic study"], embedding=emb)
 docs = vs.similarity_search("vaccine clinical", k=1)

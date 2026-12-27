@@ -6,9 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [0.5.0] - unreleased
 
-Filtered search is several times faster. Searches return the same hits, scores, certificates and `state_hash` values as in `0.4.1`, and the API is compatible.
+Filtered search is several times faster. Searches return the same hits, scores, certificates and `state_hash` values as in `0.4.1`. The API is compatible, except that `VerifiedIndex` is no longer public.
 
-**Before you upgrade:** `0.5.0` opens stores of `0.4.0` and `0.4.1` directly, but `0.4.1` cannot open a store once `0.5.0` has saved to it. Keep a copy if you may need to go back; see **How to upgrade**.
+**Before you upgrade:** `0.5.0` opens stores of `0.4.0` and `0.4.1` directly, but `0.4.1` cannot open a store once `0.5.0` has saved to it. Keep a copy if you may need to go back; see **How to upgrade**. If you use `VerifiedIndex`, read **Removed**.
 
 Speed relative to `0.4.1` (2.0x: half the time), cosine, `k = 10`, all cores:
 
@@ -24,9 +24,9 @@ Speed relative to `0.4.1` (2.0x: half the time), cosine, `k = 10`, all cores:
 | Batch of 8, 1M rows | **0.98x** | 1.17x | 1.08x |
 | Batch of 8, 128 dimensions, L2 | 1.4x | 1.9x | 1.7x |
 | **Other** | | | |
-| Building an index from an array | 6.0x | 1.9x | 2.3x |
+| Adding 1M rows to a store | 1.9x | 1.2x | not measured |
 
-Rows have 768 dimensions unless the table says otherwise, and the tenants' rows are scattered over the store (no `cluster_by`). The last two rows of the table use 1M rows, on the Mac 500k. Measured on commit `db25efb`; the release candidate will be measured again, with Intel.
+Rows have 768 dimensions unless the table says otherwise, and the tenants' rows are scattered over the store (no `cluster_by`). The row with 128 dimensions uses 1M rows, on the Mac 500k. Measured on commit `db25efb`; the release candidate will be measured again, with Intel.
 
 ### Faster
 - **Filters that match scattered rows** gain most, because the compressed vector of each row now lies in one piece in memory. Before, 16 rows were interleaved, and reading one meant loading parts of its neighbours. This helps most when you filter by tenant or category in a store that is not clustered by that field.
@@ -56,7 +56,38 @@ Rows have 768 dimensions unless the table says otherwise, and the tenants' rows 
 - **`cluster_by` matters less,** because searches in stores without it are so much faster. It still helps: one query over a tenant of 4,000 or 65,000 rows is 1.9x to 3.3x faster with it, before 6x to 9x.
 - **File formats:** stores are written as format version 3, with `index.ufv` version 5. `UnsupportedFormat.supported` is the newest version that can be read.
 
+### Added
+- **Python:** a `SearchCertificate` can be pickled and copied, and so can a whole search result. Certificates with equal fields are equal; before, only the same object was.
+- **Rust:** `VerifiedStore`, `StoreView` and `StoreManager` implement `Debug`.
+- **`ultrafine-migrate`** also converts a directory written by `VerifiedIndex.save`, of any release up to `0.4.1`, to a store. See **Removed**.
+- **Guide:** `PYTHON_LIBRARY.md` has notes for users of FAISS and Qdrant, and for `asyncio`.
+
+### Removed
+- **`VerifiedIndex` is no longer public,** in Python and in Rust. It is still the engine inside every `VerifiedStore`. A cosine store with row numbers as ids gives the same hits in the same order:
+
+  ```python
+  store = VerifiedStore(dim=matrix.shape[1], metric="cosine")
+  store.upsert(matrix, ids=range(len(matrix)))
+  hits, certificate = store.search(query, k=10)             # was index.search
+  hits, certificate = store.search(query, k=10, allowed_ids=rows)  # was index.search_filtered
+  rows = [hit["id"] for hit in hits]
+  cosines = [hit["raw_score"] for hit in hits]
+  ```
+
+  A directory written by `VerifiedIndex.save` cannot be opened any more. Convert it with `uvx ultrafine-migrate SRC DST`:
+
+  - The result is a cosine store. The ids are the row numbers, the payloads are empty, and searches return the same rows in the same order.
+  - The index did not keep the lengths of the vectors, so every record gets norm 1 (a zero vector 0).
+  - An index with rows that are not unit vectors is refused, because its scores were not cosines. `0.3.0` and earlier stored vectors as they were given. Build a store from the original vectors instead.
+- **What belonged to it:** in Python `SearchTimings` and `UltrafineIndexError`; in Rust `VerifiedIndexBuilder`, `PassTimings` and `SearchResult`. The Rust error variants `BufferLengthMismatch`, `MaskLengthMismatch`, `OutOfBoundsId` and `DuplicateAllowedId` still exist but are hidden from the documentation, because no store call returns them.
+
 ### Fixed
+- **Documentation of `save()` and `snapshot()`:** they replace a store that is already in the target directory, and the documentation did not say so. `backup()` refuses a directory that is not empty.
+- **Documentation of `SearchCertificate.k` in Python:** it is the size of the set the scan decided, which is more than the requested `k` with `dedup_by_doc_id` or `score_threshold`.
+- Opening a directory that holds no store names the directory in the error. In Python it is still a `FileNotFoundError`, but without an `errno`, as for a missing directory.
+- `store_from_texts` raises `UltrafineValueError` for its own checks. It is a `ValueError`, as before.
+- The Python classes `VerifiedStore` and `SearchCertificate` name `ultrafine_vec` as their module, not `builtins`.
+- `BLOCK_SIZE` and `S_REF` are typed `Final`, so mypy refuses to assign to them.
 - A damaged sparse `index.ufv` that claims more rows than fit in memory now gives an error when it is loaded. Before, it could end the process.
 
 ### How to upgrade
@@ -64,9 +95,11 @@ Rows have 768 dimensions unless the table says otherwise, and the tenants' rows 
 2. **Install `0.5.0` and open your stores.** Nothing needs to be converted.
 3. **Optional: call `compact()`.** Until then the old files are converted in memory every time the store is opened, which takes 0.2 to 0.4 s for 1M rows of 768 dimensions.
 
-When does a store become unreadable for `0.4.1`? At its first checkpoint or compaction. Checkpoints also run on their own, by default after 4,096 operations or 16 MiB of changes, and whenever you create or drop a payload index. `0.4.1` then reports `UnsupportedFormatError` and leaves the store as it is. For a `VerifiedIndex` saved by `0.5.0` it reports `CorruptIndexError` ("index.ufv has version 5").
+When does a store become unreadable for `0.4.1`? At its first checkpoint or compaction. Checkpoints also run on their own, by default after 4,096 operations or 16 MiB of changes, and whenever you create or drop a payload index. `0.4.1` then reports `UnsupportedFormatError` and leaves the store as it is.
 
 Coming from `0.2.x` or `0.3.x`? Run `ultrafine-migrate` first, as before. It refuses stores of `0.4.0` and later, because they need no conversion.
+
+Do you have directories written by `VerifiedIndex.save`? Convert them with `ultrafine-migrate`, also those of `0.4.x`; see **Removed**.
 
 ## [0.4.1] - 2026-12-24
 

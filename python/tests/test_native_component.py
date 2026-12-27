@@ -1,11 +1,13 @@
-"""Component tests for the native `VerifiedIndex`, `VerifiedStore` and `SearchCertificate`."""
+"""Component tests for the native `_VerifiedIndex`, `VerifiedStore` and `SearchCertificate`."""
 
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import copy
 import json
 import os
 from pathlib import Path
+import pickle
 import subprocess
 import sys
 import threading
@@ -36,10 +38,8 @@ from ultrafine_vec import (
     StoreView,
     StoredRecord,
     UltrafineError,
-    UltrafineIndexError,
     UltrafineValueError,
     UnsupportedFormatError,
-    VerifiedIndex,
     VerifiedStore,
     fsync_enabled,
     record_id_from_name,
@@ -47,6 +47,7 @@ from ultrafine_vec import (
     set_fsync_enabled,
     store_from_texts,
 )
+from ultrafine_vec._native import UltrafineIndexError, _VerifiedIndex as VerifiedIndex
 
 FIXTURES_DIR = Path(__file__).resolve().parents[2] / "rust" / "tests" / "fixtures"
 
@@ -865,6 +866,56 @@ def test_in_memory_constructor() -> None:
     assert (named.info()["name"], named.dim, named.metric) == ("n", 3, "l2")
 
 
+def test_certificates_compare_hash_and_pickle() -> None:
+    store = VerifiedStore(dim=4)
+    store.upsert(np.eye(4, dtype=np.float32), ids=[1, 2, 3, 4], doc_ids=["a", "a", "b", "b"])
+    q = np.array([4.0, 3.0, 2.0, 1.0], dtype=np.float32)
+    result = store.search(q, k=2)
+    cert = result.certificate
+    again, other = store.search(q, k=2).certificate, store.search(q, k=3).certificate
+    assert cert == again and hash(cert) == hash(again) and cert is not again
+    assert cert != other and cert != "certificate"
+    assert copy.deepcopy(cert) == cert
+    assert pickle.loads(pickle.dumps(result)) == result
+    hybrid = store.search_hybrid(q, ([1], [1.0])).certificate
+    assert pickle.loads(pickle.dumps(hybrid)) == hybrid
+    assert SearchCertificate.__module__ == VerifiedStore.__module__ == "ultrafine_vec"
+    assert store.search(q, k=1, dedup_by_doc_id=True).certificate.k > 1
+
+
+def test_save_and_snapshot_replace_the_store_in_the_target(tmp_path: Path) -> None:
+    eye = np.eye(4, dtype=np.float32)
+    source = VerifiedStore(dim=4)
+    source.upsert(eye[:1], ids=[99])
+    for name, write in (("save", source.save), ("snapshot", source.snapshot)):
+        d = tmp_path / name
+        with VerifiedStore(path=d, dim=4) as old:
+            old.upsert(eye[:2], ids=[1, 2])
+        (d / "mine.txt").write_text("kept")
+        write(d)
+        with VerifiedStore.load(d) as replaced:
+            assert [r["id"] for r in replaced.list()] == [99]
+        assert (d / "mine.txt").read_text() == "kept"
+
+
+def test_a_closed_store_still_reads_and_copies(tmp_path: Path) -> None:
+    store = VerifiedStore(path=tmp_path / "s", dim=4)
+    store.upsert(np.eye(4, dtype=np.float32)[:2], ids=[1, 2])
+    store.close()
+    assert [r["id"] for r in store.get_many([2, 7, 1])] == [2, 1]
+    store.save(tmp_path / "saved")
+    store.snapshot(tmp_path / "snapshot")
+    refused: list[Callable[[], object]] = [
+        lambda: store.delete([1]),
+        store.verify,
+        store.scrub,
+        lambda: store.backup(tmp_path / "backup"),
+    ]
+    for call in refused:
+        with pytest.raises(StoreClosedError):
+            call()
+
+
 def test_constructor_durability_and_reopen_checks(tmp_path: Path) -> None:
     d = tmp_path / "s"
     eye = np.eye(4, dtype=np.float32)
@@ -874,6 +925,9 @@ def test_constructor_durability_and_reopen_checks(tmp_path: Path) -> None:
         VerifiedStore(path=d, name="s", dim=4)
     with pytest.raises(FileNotFoundError):
         VerifiedStore.load(tmp_path / "missing")
+    (tmp_path / "empty").mkdir()
+    with pytest.raises(FileNotFoundError, match="empty' holds no store"):
+        VerifiedStore.load(tmp_path / "empty")
     with pytest.raises(UltrafineValueError):
         VerifiedStore.load(d, durability="fsync")  # type: ignore[arg-type]
 
@@ -2197,7 +2251,8 @@ def test_from_numpy_chunked_errors_preserve_global_lowest_index_and_mmap_atomici
 _FORK_SCRIPT = """
 import os, signal, sys
 import numpy as np
-from ultrafine_vec import VerifiedIndex, VerifiedStore
+from ultrafine_vec import VerifiedStore
+from ultrafine_vec._native import _VerifiedIndex as VerifiedIndex
 
 case = sys.argv[1]
 threads = 2 if case == "own_pool" else None

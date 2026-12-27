@@ -438,7 +438,7 @@ impl HybridSearchOptions {
 pub struct MmrSearchOptions {
     /// Number of hits the re-rank picks (default `10`).
     pub k: usize,
-    /// Number of nearest candidates to re-rank (default `20`), at least `k`.
+    /// Number of nearest candidates to re-rank (default `20`); a value below `k` counts as `k`.
     pub fetch_k: usize,
     /// Weight of relevance against redundancy, in `[0, 1]` (default `0.5`): `1` ranks by
     /// relevance alone.
@@ -512,7 +512,7 @@ pub struct SparseSearchOptions {
     /// cap of [`TiePolicy::IncludeUpTo`] must be `> k`.
     pub ties: TiePolicy,
     /// Read each hit's payload (default `true`). `false` skips the reads and leaves
-    /// `payload` `None`; ids, scores and certificate are the same.
+    /// `payload` `None`; ids, scores and [`SparseSearchResult`]'s counts are the same.
     pub with_payload: bool,
 }
 

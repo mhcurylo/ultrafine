@@ -35,7 +35,7 @@ from pdxearch import (
     IndexPDXIVFTreeSQ8,
 )
 
-from ultrafine_vec import VerifiedIndex, VerifiedStore
+from ultrafine_vec import VerifiedStore
 
 from harness import metrics
 from harness.adapters import pdx_
@@ -104,19 +104,6 @@ def eval_predictions(
     }
 
 
-def compute_gt_cosine(
-    D: np.ndarray, Q: np.ndarray, uf: VerifiedIndex, k: int
-) -> tuple[list[list[int]], list[set[int]]]:
-    n_q = Q.shape[0]
-    gt_fp_ranked = [[int(x) for x in row] for row in metrics.topk_f64(D, Q, k)]
-
-    gt_ref_sets: list[set[int]] = []
-    for qi in range(n_q):
-        ids_r, _ = uf.exact_brute_force(Q[qi], k=k)
-        gt_ref_sets.append({int(x) for x in ids_r.tolist()})
-    return gt_fp_ranked, gt_ref_sets
-
-
 def run_suite(
     name: str,
     D: np.ndarray,
@@ -131,18 +118,10 @@ def run_suite(
     print(f"\n==================== {name} ({n_d:,} x {dim}d, metric={metric}, Q={n_q}, k={k}) ====================")
 
     # Prepare ground truth
-    if metric == "cosine":
-        uf_mmap_path = tmp_dir / f"{name}_uf.bin"
-        t0 = time.perf_counter()
-        uf = VerifiedIndex.from_numpy(D, mmap_path=str(uf_mmap_path))
-        uf_build = time.perf_counter() - t0
-        gt_fp_ranked, gt_ref_sets = compute_gt_cosine(D, Q, uf, k)
-    else:
-        # Not the HDF5 file's neighbours: those break distance ties arbitrarily, `topk_f64` by row.
-        gt_fp_ranked = metrics.topk_f64(D, Q, k, metric="l2").tolist()
-        gt_ref_sets = [set(r) for r in metrics.int16_ref(D, Q, k, metric="l2").tolist()]
-        uf = None
-        uf_build = 0.0
+    # Not the HDF5 file's neighbours: those break distance ties arbitrarily, `topk_f64` by row.
+    ref_metric = "l2" if metric == "l2" else "ip"
+    gt_fp_ranked = metrics.topk_f64(D, Q, k, metric=ref_metric).tolist()
+    gt_ref_sets = [set(r) for r in metrics.int16_ref(D, Q, k, metric=ref_metric).tolist()]
 
     def record(
         engine: str,
@@ -191,81 +170,47 @@ def run_suite(
         )
 
     # --- 1. ultrafine-vec ---
-    if metric == "cosine":
-        assert uf is not None
-        uf_ram = uf.quantized_ram_bytes / 1e6
-        rss_uf = uf_ram
-        for par, thr_lbl in ([(False, "1T")] if (n_d < 8192 or MT_THREADS == 1) else [(False, "1T"), (True, MT_LABEL)]):
-            for ordered in (True,):
-                _ = uf.search(Q[0], k=k, threads=None if par else 1)
-                lats, preds, rds = [], [], []
-                for qi in range(n_q):
-                    t0 = time.perf_counter()
-                    ids_u, _, cert = uf.search(Q[qi], k=k, threads=None if par else 1)
-                    lats.append((time.perf_counter() - t0) * 1000.0)
-                    preds.append([int(x) for x in ids_u.tolist()])
-                    rds.append(cert.exact_reads_performed)
-                mode_lbl = "ord" if ordered else "set"
-                record(
-                    f"ultrafine VerifiedIndex ({mode_lbl}, mmap)",
-                    thr_lbl,
-                    uf_ram,
-                    "RAM",
-                    rss_uf,
-                    uf_build,
-                    lats,
-                    preds,
-                    float(np.mean(rds)),
-                    GUARANTEE,
-                    build_threads=MT_THREADS,
-                )
-        del uf
-        uf_mmap_path.unlink(missing_ok=True)
-        gc.collect()
-    else:
-        uf_store_dir = tmp_dir / f"{name}_uf_store"
-        rss_before = rss_mb()
-        t0 = time.perf_counter()
-        st = VerifiedStore(name=name, dim=dim, metric="l2")
-        for start in range(0, n_d, 50_000):
-            end = min(n_d, start + 50_000)
-            st.upsert(D[start:end], ids=range(start, end))
-        st.save(str(uf_store_dir))
-        st.close()
-        del st
-        gc.collect()
-        st = VerifiedStore.load(str(uf_store_dir), mmap=True, durability="manual")
-        uf_build = time.perf_counter() - t0
-        padded_dim = ((dim + 31) // 32) * 32
-        n_blocks = padded_dim // 32
-        uf_ram = n_d * (padded_dim + 4 * n_blocks + 4 + 4 + 8) / 1e6
-        rss_uf = max(0.0, rss_mb() - rss_before)
-        for par, thr_lbl in ([(False, "1T")] if (n_d < 8192 or MT_THREADS == 1) else [(False, "1T"), (True, MT_LABEL)]):
-            for ordered in (True,):
-                _ = st.search(Q[0], k=k, threads=None if par else 1)
-                lats, preds, rds = [], [], []
-                for qi in range(n_q):
-                    t0 = time.perf_counter()
-                    hits, cert = st.search(Q[qi], k=k, threads=None if par else 1)
-                    lats.append((time.perf_counter() - t0) * 1000.0)
-                    preds.append([h["id"] for h in hits])
-                    rds.append(cert.exact_reads_performed)
-                record(
-                    "ultrafine VerifiedStore (l2, mmap)",
-                    thr_lbl,
-                    uf_ram,
-                    "RAM",
-                    rss_uf,
-                    uf_build,
-                    lats,
-                    preds,
-                    float(np.mean(rds)),
-                    GUARANTEE,
-                    build_threads=MT_THREADS,
-                )
-        st.close()
-        del st
-        gc.collect()
+    uf_store_dir = tmp_dir / f"{name}_uf_store"
+    rss_before = rss_mb()
+    t0 = time.perf_counter()
+    st = VerifiedStore(name=name, dim=dim, metric=metric)
+    for start in range(0, n_d, 50_000):
+        end = min(n_d, start + 50_000)
+        st.upsert(D[start:end], ids=range(start, end))
+    st.save(str(uf_store_dir))
+    st.close()
+    del st
+    gc.collect()
+    st = VerifiedStore.load(str(uf_store_dir), mmap=True, durability="manual")
+    uf_build = time.perf_counter() - t0
+    uf_ram = st.stats()["quantized_ram_bytes"] / 1e6
+    rss_uf = max(0.0, rss_mb() - rss_before)
+    for par, thr_lbl in ([(False, "1T")] if (n_d < 8192 or MT_THREADS == 1) else [(False, "1T"), (True, MT_LABEL)]):
+        for ordered in (True,):
+            _ = st.search(Q[0], k=k, threads=None if par else 1)
+            lats, preds, rds = [], [], []
+            for qi in range(n_q):
+                t0 = time.perf_counter()
+                hits, cert = st.search(Q[qi], k=k, threads=None if par else 1)
+                lats.append((time.perf_counter() - t0) * 1000.0)
+                preds.append([h["id"] for h in hits])
+                rds.append(cert.exact_reads_performed)
+            record(
+                f"ultrafine VerifiedStore ({metric}, mmap)",
+                thr_lbl,
+                uf_ram,
+                "RAM",
+                rss_uf,
+                uf_build,
+                lats,
+                preds,
+                float(np.mean(rds)),
+                GUARANTEE,
+                build_threads=MT_THREADS,
+            )
+    st.close()
+    del st
+    gc.collect()
 
     # --- 2. cwida/PDX (pdxearch) ---
     # Note: PDXIndex::Search executes on 1 thread per query; builds use the core budget.

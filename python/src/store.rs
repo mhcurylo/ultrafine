@@ -52,8 +52,11 @@ fn upsert_records<T: Copy>(
         .collect()
 }
 
+// The signatures below spell these out: `help()` shows a constant's default as `...`.
+const _: () = assert!(DEFAULT_WAL_MAX_BYTES == 16_777_216 && DEFAULT_WAL_MAX_OPS == 4096);
+
 #[doc = stub_doc!("VerifiedStore")]
-#[pyclass(name = "VerifiedStore")]
+#[pyclass(name = "VerifiedStore", module = "ultrafine_vec")]
 pub struct PyVerifiedStore {
     inner: Arc<RustStore>,
 }
@@ -330,8 +333,8 @@ impl PyVerifiedStore {
         fsync_policy="every_op",
         fsync_batch_size=None,
         fsync_batch_ms=None,
-        wal_max_bytes=DEFAULT_WAL_MAX_BYTES,
-        wal_max_ops=DEFAULT_WAL_MAX_OPS,
+        wal_max_bytes=16777216,
+        wal_max_ops=4096,
         auto_compact_tombstone_ratio=None,
         sparse_scale=None,
         threads=None
@@ -416,8 +419,8 @@ impl PyVerifiedStore {
         fsync_policy="every_op",
         fsync_batch_size=None,
         fsync_batch_ms=None,
-        wal_max_bytes=DEFAULT_WAL_MAX_BYTES,
-        wal_max_ops=DEFAULT_WAL_MAX_OPS,
+        wal_max_bytes=16777216,
+        wal_max_ops=4096,
         auto_compact_tombstone_ratio=None,
         sparse_scale=None,
         threads=None
@@ -714,7 +717,7 @@ impl PyVerifiedStore {
     }
 
     #[doc = stub_doc!("VerifiedStore.scrub")]
-    #[pyo3(signature = (*, cursor=None, max_bytes=64 * 1024 * 1024))]
+    #[pyo3(signature = (*, cursor=None, max_bytes=67108864))]
     fn scrub(
         &self,
         py: Python<'_>,

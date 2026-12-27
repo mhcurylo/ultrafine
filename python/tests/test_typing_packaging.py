@@ -50,6 +50,11 @@ def test_every_public_type_is_importable_at_runtime() -> None:
         assert getattr(ultrafine_vec, name) is getattr(types, name)
 
 
+def test_the_engine_is_not_public() -> None:
+    for name in ("VerifiedIndex", "SearchTimings", "UltrafineIndexError"):
+        assert name not in ultrafine_vec.__all__ and not hasattr(ultrafine_vec, name)
+
+
 def test_runtime_docs_equal_the_stub() -> None:
     """Every public class, method, property and function shows its stub docstring in `help()`."""
     checked = 0
@@ -66,10 +71,10 @@ def test_runtime_docs_equal_the_stub() -> None:
         checked += 1
 
     # Built at runtime: exceptions and NamedTuples carry their own short docstrings.
-    native_classes = {"SearchCertificate", "StoreView", "VerifiedIndex", "VerifiedStore"}
+    native_classes = {"SearchCertificate", "StoreView", "_VerifiedIndex", "VerifiedStore"}
     for node in ast.parse(STUB.read_text()).body:
         if isinstance(node, ast.ClassDef) and node.name in native_classes:
-            cls = getattr(ultrafine_vec, node.name)
+            cls = getattr(ultrafine_vec._native, node.name)
             check(node, cls, node.name)
             for member in node.body:
                 if isinstance(member, ast.FunctionDef) and not member.name.startswith("__"):

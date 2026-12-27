@@ -4,40 +4,13 @@ A deterministic embedded vector search library with a SIMD Rust core. A `Verifie
 
 ---
 
-## 1. How `ultrafine-vec` Works
-
-1. **Reference fixed-point integer bridge (`S_REF = 32767`):** Widens `float32` / `float64` vectors of any dimension `dim >= 1` (zero-padded to a multiple of `32`) to exact 15-bit `i16` integers stored in `exact_i16.bin` (`mmap` or memory).
-2. **Compressed RAM layout:**
-   - Asymmetric blockwise `INT8` (`32` dims/block): `u8` codes + `i16` zero-point + `u16` step per block.
-   - The codes of a row are contiguous and padded to a multiple of `128` dimensions.
-   - Whole-vector integer `L2` residual norm per document: `R_i = ceil(‖d_i - d̂_i‖₂)`.
-3. **Pure-integer SIMD scan + Cauchy–Schwarz interval bounds:**
-   - Computes midpoint integer dot products using `NEON` / `SDOT` / `i8mm` on `aarch64` and `AVX2` / `AVX-512 VNNI` on `x86_64`, plus a single integer multiply `err_i = Q_l2 · R_i + Q_res_l2 · d̂_l2` for `[val_i - err_i, val_i + err_i]`.
-4. **Pruning and exact rescoring:**
-   - Computes `tau` (`k`-th largest lower bound) and `sigma` (`(k+1)`-th largest upper bound).
-   - Documents with `hi_i < tau` are pruned; boundary documents straddling the cutoff are rescored in exact `i16` arithmetic.
-5. **Formal verification chain (zero axioms):**
-   - Core interval arithmetic, metric reductions, sparse/RRF ordering, and WAL algebra are proved in Lean 4 with zero axioms (`AxiomCheck.lean`, `>= 199` clean symbols) and differential-tested against `ultrafine-guard`.
-
----
-
-## 2. Supported Platforms & Limits
-
-- **Supported platforms:** Linux (`x86_64`, `aarch64`) and macOS (`arm64`, `x86_64`), Python `>= 3.11`, Rust `>= 1.89`. Windows is not supported.
-- **Format stability (`0.x`):** During `0.x`, on-disk store formats may change between minor releases. A build refuses a version it does not read with `UnsupportedFormatError`, leaving the directory unchanged. `0.5.0` writes version 3 and also opens version 2 (`0.4.x`); its first checkpoint or compaction makes the store version 3, which `0.4.x` does not open. Stores written by `0.3.x` or earlier are not opened. Saved `VerifiedIndex` directories from `0.3.x` are refused as well (`CorruptIndexError`). A migration tool, `ultrafine-migrate` (`uvx ultrafine-migrate SRC DST` or `pip install ultrafine-migrate`), converts `0.2.x` and `0.3.x` stores, but not saved `VerifiedIndex` directories. `list_page` and `upsert_exact` provide logical export and import.
-- **Single-node embedded library:** Single-writer advisory `.lock` (`File::try_lock`), checksummed `UFW1` WAL crash recovery, atomic `manifest.json` generation swaps, `UFP1` disk-backed payloads, streaming compaction, and `roaring` + sorted-array payload indexes. No distributed sharding or replication.
-- **Reference precision:** The top-`k` ids and their order equal an `INT16` brute-force search (`S_REF = 32767`); exact-score ties break by `id` ascending.
-- **Linear scan scaling:** Unfiltered exact scan is `O(n)`. Above ~100k–1M vectors, HNSW indexes are faster, but approximate and dependent on insertion history (see [`bench/results.md`](https://github.com/mhcurylo/ultrafine/blob/main/bench/results.md)).
-
----
-
-## 3. Quickstart Usage
+## 1. Quickstart Usage
 
 ### Mutable `VerifiedStore` (WAL + `UFP1` Disk Payloads + Payload Indexes + `FilterExpr`)
 
 ```python
 import numpy as np
-from ultrafine_vec import VerifiedStore
+from ultrafine_vec import FilterDict, VerifiedStore
 
 with VerifiedStore.open_or_create(
     "./db",
@@ -60,7 +33,7 @@ with VerifiedStore.open_or_create(
     store.create_payload_index("rank", "integer")
     assert store.patch_payload(0, {"rank": 99}) is True
 
-    flt = {"op": "eq", "key": "tenant", "value": "acme"}  # or the same as a JSON string
+    flt: FilterDict = {"op": "eq", "key": "tenant", "value": "acme"}  # or the same as a JSON string
     assert store.count(filter=flt) >= 1
     hits, cert = store.search(vecs[0], k=2, filter=flt, dedup_by_doc_id=True)
     # Ties at the k-th exact score: cert.ties_beyond_k says how many were left out;
@@ -75,13 +48,15 @@ with VerifiedStore.open_or_create(
 
 **Ids.** A record id is 16 bytes: an integer in `0..2**64` or a `uuid.UUID`. Arguments take either one or its exact text (`"7"`, `"550e8400-e29b-41d4-a716-446655440000"`); results return an `int` or a `UUID`, equal to what was passed in, except that the nil UUID is the id `0`. `ids=None` gives each record a random UUID. For any other name use `record_id_from_name(name)`, the name's version 5 UUID under a fixed namespace, and keep the name in the payload if it is needed back: the store holds only the id. `bool` raises `TypeError`; a string that is no id raises `UltrafineValueError`. Exact-score ties sort by the id's 128-bit value, so numbers sort numerically and before UUIDs. `doc_id` is a separate, optional string that groups the records of one source document.
 
-**Signatures.** What a method acts on is positional-only, and every option, `k` included, is keyword-only: `store.search(query, k=5)`, `store.list(filter=...)`. Paths are `str` or `os.PathLike`. `ids`, `payloads` and the other per-record columns take any `Sequence`; a NumPy array of ids needs `.tolist()`.
+**Signatures.** What a method acts on is positional-only, and every option, `k` included, is keyword-only: `store.search(query, k=5)`, `store.list(filter=...)`. Paths are `str` or `os.PathLike`. `ids`, `payloads` and the other per-record columns take any `Sequence`; type checkers refuse a NumPy array of ids, so pass `ids.tolist()`.
 
 **Types.** Every type in the signatures (`RecordId`, `RecordIdLike`, `SearchHit`, `StoredRecord`, `FilterLike`, `Metric`, ...) can be imported from `ultrafine_vec` at runtime. A filter built outside the call needs an annotation to type-check: `f: FilterDict = {"op": "eq", "key": "tenant", "value": "acme"}`. Payloads are mappings, and a filter key that its `op` does not define raises `UltrafineValueError`.
 
 **Results.** Every `VerifiedStore` search returns a NamedTuple that unpacks as a 2-tuple: `SearchResult(hits, certificate)` from `search`, `search_mmr` and each row of `search_batch`; `SparseSearchResult(hits, stats)` from `search_sparse`; `HybridSearchResult(hits, certificate)` from `search_hybrid`, with `certificate.postings_scored` set. `search_batch` takes the same options as `search`, plus `filters` (one filter per query).
 
 **Persistence.** A writable directory store logs every write to its WAL before the call returns (`durability="wal"`, the default; synced per `fsync_policy`). With `durability="manual"` writes reach the directory only through `checkpoint()` or `save()`; a crash or `close()` loses the rest. `mmap=True` (the default) maps the `INT16` exact rows instead of reading them into memory. `VerifiedStore(path=...)` creates a store and raises `FileExistsError` if the directory already holds one; `load` opens an existing store; `open_or_create` does either, and raises `UltrafineValueError` when a given `dim` or `metric` differs from the stored one. `fsync_batch_size` and `fsync_batch_ms` need `fsync_policy="batched"`.
+
+**Copies.** `save(path)` and `snapshot(path)` replace a store that is already in `path`, whatever it holds. `backup(path)` refuses a directory that is not empty.
 
 **Clustering.** `store.cluster_by("tenant")` sets a cluster key and compacts. Every later compaction (`compact()`, or the one `auto_compact_tombstone_ratio` triggers) orders records by that field's key, so `tenant == X` scans one contiguous run instead of scattered rows. On arXiv 1M x 768 with tenants of about 4,000 and 65,000 rows, one query at a time on all cores of Google Cloud `c4d`, `c4` and `c4a` machines, the p50 of a tenant filter is 1.2x to 2.3x lower than in insertion order. Records written after a compaction stay in write order until the next one. Search results, `state_hash` and filter counts do not change. The field needs a payload index (`ValueError` otherwise); `store.cluster_key` reads the key back and `cluster_by(None)` clears it. A filter on any other field gains nothing, and one that matched contiguous rows before (an insertion-time range) may scan more scattered rows after.
 
@@ -97,6 +72,12 @@ hits, cert = store.search(embed(["query"])[0], k=5)
 **Threads.** `threads=` on every constructor sets the store's budget: `None` (default) uses rayon's global pool, `1` runs every scan on the calling thread and spawns no threads (`fork`-safe), `n > 1` starts one pool of `n` threads once. `threads=` on `search` / `search_batch` / `search_hybrid` / `search_mmr` caps a single call's share (`1`: inline). Results are bit-identical across all thread settings, and the GIL is released during every search.
 
 The default is for one caller at a time. When several Python threads search one store at once, pass `threads=1` to each `search`: by default a scan of 8,192 or more candidates fans out over the pool that all callers share, and a query can wait for the scans of others. `threads=1` on the constructor does the same for every search, but `search_batch` then runs on one thread too. When the queries are available together, use `search_batch` with the default threads.
+
+**asyncio.** There is no async API. Run a call on a thread, with `threads=1` when several run at once:
+
+```python
+hits, cert = await asyncio.to_thread(store.search, query, k=5, threads=1)
+```
 
 ### Sparse & Exact Hybrid Search (`search_sparse`, `search_hybrid`, `rrf_fuse`)
 
@@ -138,21 +119,6 @@ with store.view() as view:
 
 Writers do not wait for a view. An open view keeps its version in memory: usually the parts written since, but after a compaction a full copy of the old index. Close it (`with`, or `close()`) when the reads are done.
 
-### Low-Level NumPy API (`VerifiedIndex`)
-
-```python
-from ultrafine_vec import VerifiedIndex
-
-index = VerifiedIndex.from_numpy(embeddings, mmap_path="/path/to/corpus_exact.bin")
-indices, scores, cert = index.search(query_vec, k=10, threads=None)
-
-allowed = np.array([0, 42, 107, 999], dtype=np.int64)
-f_ids, f_scores, f_cert = index.search_filtered(query_vec, allowed, k=10)
-
-index.save("/path/to/saved_index")
-reloaded = VerifiedIndex.load("/path/to/saved_index", mmap=True)
-```
-
 ### CLI Inspection
 
 ```sh
@@ -168,6 +134,42 @@ The adapters take and return any string id. One that is not itself a record id i
 - **LlamaIndex:** `ultrafine_vec.integrations.llamaindex.UltrafineLlamaIndexVectorStore` (`pip install "ultrafine-vec[llamaindex]"`) — `BasePydanticVectorStore` with `stores_text=True`, all 14 `FilterOperator`s, MMR, 1:N `ref_doc_id` delete cascade, and `VectorStoreIndex.as_retriever()`. `aquery` runs each search on its own thread, so for concurrent queries pass a store opened with `threads=1` as `verified_store`.
 - **Mem0:** `ultrafine_vec.integrations.mem0.UltrafineMem0VectorStore` (`pip install "ultrafine-vec[mem0]"`) — 11-method `VectorStoreBase` + `search_batch`, strict no-upsert `update`, WAL-logged writes, enhanced filter dict, and `[0, 1]` score normalization.
 - **Rig (Rust):** `rig-ultrafine` (`cargo add rig-ultrafine`) — `InsertDocuments`, `VectorStoreIndex`, blanket `Tool` / `DynamicSearchFilter` / `RetrieveAdapter`.
+
+### Coming from FAISS or Qdrant
+
+- **Order of results.** `search` returns `(hits, certificate)`, the best hit first; FAISS returns `(distances, labels)`. With fewer than `k` candidates the list is shorter, not padded with `-1`.
+- **Row numbers.** FAISS numbers the rows itself. For the same, pass `ids=range(len(matrix))` to `upsert`; `allowed_ids` then takes the place of an `IDSelector`.
+- **Cosine.** Cosine stores normalize vectors themselves. `faiss.IndexFlatIP` gives cosine only for vectors that you normalize first.
+- **Scores and thresholds.** `score` is higher for better hits on every metric: on a cosine store a negative cosine gives `0`, on an L2 store it is `1 / (1 + distance)`. `raw_score` is the cosine or the distance itself. For a threshold on the cosine or the L2 distance, as in Qdrant, pass `threshold_on_raw=True`; on an L2 store it then keeps hits with `raw_score <= score_threshold`.
+- **Filters.** Qdrant's `must`, `should` and `must_not` are `and`, `or` and `not` of a list of filters: `{"op": "not", "filter": {"op": "or", "filters": [...]}}` for `must_not`.
+- **Payloads.** `with_payload` is `True` or `False`; it does not select fields.
+
+---
+
+## 2. Supported Platforms & Limits
+
+- **Supported platforms:** Linux (`x86_64`, `aarch64`) and macOS (`arm64`, `x86_64`), Python `>= 3.11`, Rust `>= 1.89`. Windows is not supported.
+- **Format stability (`0.x`):** During `0.x`, on-disk store formats may change between minor releases. A build refuses a version it does not read with `UnsupportedFormatError`, leaving the directory unchanged. `0.5.0` writes version 3 and also opens version 2 (`0.4.x`); its first checkpoint or compaction makes the store version 3, which `0.4.x` does not open. Stores written by `0.3.x` or earlier are not opened. A migration tool, `ultrafine-migrate` (`uvx ultrafine-migrate SRC DST` or `pip install ultrafine-migrate`), converts `0.2.x` and `0.3.x` stores, and directories that `VerifiedIndex.save` wrote in `0.4.x` or earlier. `list_page` and `upsert_exact` provide logical export and import.
+- **Single-node embedded library:** Single-writer advisory `.lock` (`File::try_lock`), checksummed `UFW1` WAL crash recovery, atomic `manifest.json` generation swaps, `UFP1` disk-backed payloads, streaming compaction, and `roaring` + sorted-array payload indexes. No distributed sharding or replication.
+- **Reference precision:** The top-`k` ids and their order equal an `INT16` brute-force search (`S_REF = 32767`); exact-score ties break by `id` ascending.
+- **Linear scan scaling:** Unfiltered exact scan is `O(n)`. Above ~100k–1M vectors, HNSW indexes are faster, but approximate and dependent on insertion history (see [`bench/results.md`](https://github.com/mhcurylo/ultrafine/blob/main/bench/results.md)).
+
+---
+
+## 3. How `ultrafine-vec` Works
+
+1. **Reference fixed-point integer bridge (`S_REF = 32767`):** Widens `float32` / `float64` vectors of any dimension `dim >= 1` (zero-padded to a multiple of `32`) to exact 15-bit `i16` integers stored in `exact_i16.bin` (`mmap` or memory).
+2. **Compressed RAM layout:**
+   - Asymmetric blockwise `INT8` (`32` dims/block): `u8` codes + `i16` zero-point + `u16` step per block.
+   - The codes of a row are contiguous and padded to a multiple of `128` dimensions.
+   - Whole-vector integer `L2` residual norm per document: `R_i = ceil(‖d_i - d̂_i‖₂)`.
+3. **Pure-integer SIMD scan + Cauchy–Schwarz interval bounds:**
+   - Computes midpoint integer dot products using `NEON` / `SDOT` / `i8mm` on `aarch64` and `AVX2` / `AVX-512 VNNI` on `x86_64`, plus a single integer multiply `err_i = Q_l2 · R_i + Q_res_l2 · d̂_l2` for `[val_i - err_i, val_i + err_i]`.
+4. **Pruning and exact rescoring:**
+   - Computes `tau` (`k`-th largest lower bound) and `sigma` (`(k+1)`-th largest upper bound).
+   - Documents with `hi_i < tau` are pruned; boundary documents straddling the cutoff are rescored in exact `i16` arithmetic.
+5. **Formal verification chain (zero axioms):**
+   - Core interval arithmetic, metric reductions, sparse/RRF ordering, and WAL algebra are proved in Lean 4 with zero axioms (`AxiomCheck.lean`, `>= 199` clean symbols) and differential-tested against `ultrafine-guard`.
 
 ---
 

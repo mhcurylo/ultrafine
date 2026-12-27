@@ -92,7 +92,7 @@ macro_rules! read_api {
         /// Live records matching `filter` (all if `None`), in slot order, at most `limit`.
         ///
         /// # Errors
-        /// Those of [`Self::get`].
+        /// `FilterError` for an operand that is not finite; those of [`Self::get`].
         pub fn list(
             &self,
             filter: Option<&FilterExpr>,
@@ -112,7 +112,7 @@ macro_rules! read_api {
         ///
         /// # Errors
         /// `InvalidParameter` for `limit == 0` or a stale cursor (see [`ListCursor`]); those of
-        /// [`Self::get`].
+        /// [`Self::list`].
         pub fn list_page(
             &self,
             filter: Option<&FilterExpr>,
@@ -127,7 +127,7 @@ macro_rules! read_api {
         /// covered by opt-in metadata indexes).
         ///
         /// # Errors
-        /// Those of [`Self::get`].
+        /// Those of [`Self::list`].
         pub fn count(&self, filter: Option<&FilterExpr>) -> Result<usize> {
             Reads::count(self, filter)
         }
@@ -163,8 +163,9 @@ macro_rules! read_api {
         ///
         /// # Errors
         /// `DimMismatch`, `NonFiniteVector`, `NormOutOfRange` for the query; `InvalidParameter` for
-        /// a tie cap `<= k`; `StorePoisoned`; `Io` / `CorruptIndex` when a
-        /// payload cannot be read.
+        /// a tie cap `<= k` or a `score_threshold` that is not finite; `FilterError` for a filter
+        /// operand that is not finite; `StorePoisoned`; `Io` / `CorruptIndex` when a payload cannot
+        /// be read.
         pub fn search<T: FloatElem>(
             &self,
             query: &[T],
@@ -178,8 +179,8 @@ macro_rules! read_api {
         /// and equal to brute force. Expired records are skipped.
         ///
         /// # Errors
-        /// `InvalidParameter` for a tie cap `<= k`; `StorePoisoned`; `Io` /
-        /// `CorruptIndex` when a payload cannot be read.
+        /// `InvalidParameter` for a tie cap `<= k`; `FilterError` for a filter operand that is not
+        /// finite; `StorePoisoned`; `Io` / `CorruptIndex` when a payload cannot be read.
         pub fn search_sparse(
             &self,
             query: &SparseVector,
@@ -196,10 +197,10 @@ macro_rules! read_api {
         /// `w_sparse` come from `opts`; expired records are skipped.
         ///
         /// # Errors
-        /// `InvalidParameter` for a non-cosine store or a tie cap `<= k`;
-        /// `DimMismatch`, `NonFiniteVector`, `NormOutOfRange` for `query`; `StorePoisoned`; `Io` /
-        /// `CorruptIndex` when a payload cannot be read. Every weight pair is valid: the exact key
-        /// stays below `2^127`.
+        /// `InvalidParameter` for a non-cosine store or a tie cap `<= k`; `FilterError` for a filter
+        /// operand that is not finite; `DimMismatch`, `NonFiniteVector`, `NormOutOfRange` for
+        /// `query`; `StorePoisoned`; `Io` / `CorruptIndex` when a payload cannot be read. Every
+        /// weight pair is valid: the exact key stays below `2^127`.
         pub fn search_hybrid<T: FloatElem>(
             &self,
             query: &[T],
@@ -272,8 +273,9 @@ macro_rules! read_api {
         ///
         /// # Errors
         /// `InvalidParameter` on a Dot or L2 store, for `lambda_mult` outside `[0, 1]` or a
-        /// `score_threshold` that is not finite; `FilterError`; `DimMismatch`, `NonFiniteVector`, `NormOutOfRange` for
-        /// `query`; `StorePoisoned`; `Io` / `CorruptIndex` when a payload cannot be read.
+        /// `score_threshold` that is not finite; `FilterError` for a filter operand that is not
+        /// finite; `DimMismatch`, `NonFiniteVector`, `NormOutOfRange` for `query`; `StorePoisoned`;
+        /// `Io` / `CorruptIndex` when a payload cannot be read.
         pub fn search_mmr<T: FloatElem>(
             &self,
             query: &[T],
@@ -334,6 +336,19 @@ pub struct StoreView {
     version: Mutex<Arc<StoreInner>>,
     telemetry: Arc<SearchTelemetry>,
     threads: ThreadBudget,
+}
+
+impl std::fmt::Debug for StoreView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let version = self.current();
+        f.debug_struct("StoreView")
+            .field("name", &version.name)
+            .field("len", &version.visible_count())
+            .field("dim", &version.dim)
+            .field("metric", &version.metric)
+            .field("last_seq", &version.last_seq)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Versioned for StoreView {

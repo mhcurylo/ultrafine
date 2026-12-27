@@ -26,7 +26,8 @@ pub enum UltrafineError {
         got: usize,
     },
 
-    /// A flat `VerifiedIndex` buffer is not a whole number of rows.
+    /// A flat buffer given to the engine is not a whole number of rows. No store call returns it.
+    #[doc(hidden)]
     #[error("vector buffer length {len} is not a multiple of dim {dim}")]
     BufferLengthMismatch {
         /// Values in the buffer.
@@ -35,7 +36,8 @@ pub enum UltrafineError {
         dim: usize,
     },
 
-    /// A `VerifiedIndex` candidate mask whose length is not the document count.
+    /// An engine candidate mask whose length is not the document count. No store call returns it.
+    #[doc(hidden)]
     #[error("mask length {got} does not match document count {expected}")]
     MaskLengthMismatch {
         /// Documents in the index.
@@ -44,7 +46,8 @@ pub enum UltrafineError {
         got: usize,
     },
 
-    /// A `VerifiedIndex` document index at or past the document count.
+    /// An engine row index at or past the document count. No store call returns it.
+    #[doc(hidden)]
     #[error("allowed_id {id} out of range [0, {n_docs})")]
     OutOfBoundsId {
         /// The rejected index.
@@ -53,7 +56,8 @@ pub enum UltrafineError {
         n_docs: usize,
     },
 
-    /// A `VerifiedIndex` allowed-document list names one document twice.
+    /// An engine allowed-row list names one row twice. No store call returns it.
+    #[doc(hidden)]
     #[error("duplicate allowed_id {id} in filtered search")]
     DuplicateAllowedId {
         /// The repeated index.

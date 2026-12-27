@@ -5,9 +5,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::json;
+use ultrafine_vec::engine::VerifiedIndex;
 use ultrafine_vec::{
-    Clock, FieldIndexType, FilterExpr, Metric, SearchOptions, UpsertRecord, VerifiedIndex,
-    VerifiedStore, payload,
+    Clock, FieldIndexType, FilterExpr, Metric, SearchOptions, UpsertRecord, VerifiedStore, payload,
 };
 
 const BAD_TZ: &str = "2024-01-01T00:00+a\u{e9}b";

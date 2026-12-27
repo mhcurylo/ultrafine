@@ -340,6 +340,15 @@ fn open_leaves_directory_untouched() {
         Err(UltrafineError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound
     ));
     assert!(!missing.exists());
+
+    // a directory without a store -> NotFound naming it
+    let empty = tmp.path().join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    let Err(UltrafineError::Io(e)) = VerifiedStore::options().open_readonly(&empty) else {
+        panic!("an empty directory opened")
+    };
+    assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+    assert!(e.to_string().contains(&*empty.to_string_lossy()), "{e}");
 }
 
 #[test]

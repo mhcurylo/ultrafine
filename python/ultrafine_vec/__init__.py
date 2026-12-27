@@ -3,7 +3,6 @@
 A `VerifiedStore` returns the same ids, in the same order, with the same score bits, for the same
 records (ids included) and query. Write history, compaction, thread count, batch size and CPU do
 not change them. The top-k is exact relative to `INT16` brute force, not to the original floats.
-`VerifiedIndex` has no ids: it breaks ties by row, so its row order matters.
 """
 
 from importlib.metadata import PackageNotFoundError, version as _dist_version
@@ -22,10 +21,8 @@ from ._native import (
     StoreLockedError,
     StoreView,
     UltrafineError,
-    UltrafineIndexError,
     UltrafineValueError,
     UnsupportedFormatError,
-    VerifiedIndex,
     VerifiedStore,
     fsync_enabled,
     record_id_from_name,
@@ -64,7 +61,6 @@ from .types import (
     ScrubIssue,
     ScrubProgress,
     SearchHit,
-    SearchTimings,
     SparseHit,
     SparseInput,
     SparseRow,
@@ -90,7 +86,6 @@ __all__ = [
     "SearchResult",
     "SparseSearchResult",
     "HybridSearchResult",
-    "VerifiedIndex",
     "VerifiedStore",
     "StoreView",
     "fsync_enabled",
@@ -100,7 +95,6 @@ __all__ = [
     "store_from_texts",
     "UltrafineError",
     "UltrafineValueError",
-    "UltrafineIndexError",
     "ReadOnlyStoreError",
     "StoreClosedError",
     "StorePoisonedError",
@@ -137,7 +131,6 @@ __all__ = [
     "ScrubIssue",
     "ScrubProgress",
     "SearchHit",
-    "SearchTimings",
     "SparseHit",
     "SparseInput",
     "SparseRow",

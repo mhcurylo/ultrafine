@@ -129,7 +129,15 @@ impl VerifiedStore {
         read_only: bool,
         at_seq: Option<u64>,
     ) -> Result<Self> {
-        let manifest = read_manifest(dir_path)?;
+        let manifest = read_manifest(dir_path).map_err(|e| match e {
+            UltrafineError::Io(e) if e.kind() == io::ErrorKind::NotFound => {
+                UltrafineError::Io(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("'{}' holds no store (no manifest.json)", dir_path.display()),
+                ))
+            }
+            e => e,
+        })?;
         // Before anything is written: a store refused for its WAL keeps every file as it is.
         let wal_path = dir_path.join(&manifest.wal_file);
         let mut replay = scan_wal(&wal_path, manifest.gen_id, manifest.last_seq)?;

@@ -1,4 +1,5 @@
-//! `VerifiedIndex` Python class.
+//! `_native._VerifiedIndex`: the engine without a store, for this project's tests and benchmarks.
+//! Not part of the Python API.
 
 use std::path::{Path, PathBuf};
 
@@ -8,13 +9,13 @@ use crate::errors::{DetachChecked, raise, to_py_err, ultrafine_index_error, valu
 use numpy::ndarray::{Ix1, Ix2};
 use numpy::{IntoPyArray, PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray, PyReadonlyArray1};
 use pyo3::prelude::*;
+use ultrafine_vec::__engine::{VerifiedIndex as RustIndex, VerifiedIndexBuilder};
 use ultrafine_vec::threads_from;
 use ultrafine_vec::{
-    MAX_DIM, S_REF, UltrafineError, VerifiedIndex as RustIndex, VerifiedIndexBuilder,
-    quantize_f32_to_i16_padded, quantize_f64_to_i16_padded,
+    MAX_DIM, S_REF, UltrafineError, quantize_f32_to_i16_padded, quantize_f64_to_i16_padded,
 };
 
-/// Target byte budget for the reusable float staging buffer in `VerifiedIndex.from_numpy`.
+/// Target byte budget for the reusable float staging buffer in `_VerifiedIndex.from_numpy`.
 /// At 768d `f32`, this gives 4096 rows (256 tiles) per chunk — ~12 MiB peak copy overhead.
 const FROM_NUMPY_SCRATCH_BUDGET_BYTES: usize = 12 * 1024 * 1024;
 
@@ -123,15 +124,15 @@ macro_rules! by_dtype_owned {
     };
 }
 
-#[doc = stub_doc!("VerifiedIndex")]
-#[pyclass(name = "VerifiedIndex")]
+#[doc = stub_doc!("_VerifiedIndex")]
+#[pyclass(name = "_VerifiedIndex", module = "ultrafine_vec._native")]
 pub struct PyVerifiedIndex {
     inner: RustIndex,
 }
 
 #[pymethods]
 impl PyVerifiedIndex {
-    #[doc = stub_doc!("VerifiedIndex.from_numpy")]
+    #[doc = stub_doc!("_VerifiedIndex.from_numpy")]
     #[staticmethod]
     #[pyo3(signature = (embeddings, /, *, mmap_path=None))]
     fn from_numpy(
@@ -165,14 +166,14 @@ impl PyVerifiedIndex {
         Ok(Self { inner })
     }
 
-    #[doc = stub_doc!("VerifiedIndex.save")]
+    #[doc = stub_doc!("_VerifiedIndex.save")]
     #[pyo3(signature = (path, /))]
     fn save(&self, py: Python<'_>, path: PathBuf) -> PyResult<()> {
         py.detach_checked(|| self.inner.save(&path))
             .map_err(to_py_err)
     }
 
-    #[doc = stub_doc!("VerifiedIndex.load")]
+    #[doc = stub_doc!("_VerifiedIndex.load")]
     #[staticmethod]
     #[pyo3(signature = (path, /, *, mmap=true))]
     fn load(py: Python<'_>, path: PathBuf, mmap: bool) -> PyResult<Self> {
@@ -182,31 +183,31 @@ impl PyVerifiedIndex {
         Ok(Self { inner })
     }
 
-    #[doc = stub_doc!("VerifiedIndex.dim")]
+    #[doc = stub_doc!("_VerifiedIndex.dim")]
     #[getter]
     fn dim(&self) -> usize {
         self.inner.dim()
     }
 
-    #[doc = stub_doc!("VerifiedIndex.padded_dim")]
+    #[doc = stub_doc!("_VerifiedIndex.padded_dim")]
     #[getter]
     fn padded_dim(&self) -> usize {
         self.inner.padded_dim()
     }
 
-    #[doc = stub_doc!("VerifiedIndex.quantized_ram_bytes")]
+    #[doc = stub_doc!("_VerifiedIndex.quantized_ram_bytes")]
     #[getter]
     fn quantized_ram_bytes(&self) -> usize {
         self.inner.quantized_ram_bytes()
     }
 
-    #[doc = stub_doc!("VerifiedIndex.exact_store_bytes")]
+    #[doc = stub_doc!("_VerifiedIndex.exact_store_bytes")]
     #[getter]
     fn exact_store_bytes(&self) -> usize {
         self.inner.exact_store_bytes()
     }
 
-    #[doc = stub_doc!("VerifiedIndex.is_mmap_backed")]
+    #[doc = stub_doc!("_VerifiedIndex.is_mmap_backed")]
     #[getter]
     fn is_mmap_backed(&self) -> bool {
         self.inner.is_mmap_backed()
@@ -216,7 +217,7 @@ impl PyVerifiedIndex {
         self.inner.len()
     }
 
-    #[doc = stub_doc!("VerifiedIndex.search")]
+    #[doc = stub_doc!("_VerifiedIndex.search")]
     #[pyo3(signature = (query, /, *, k=10, threads=None))]
     fn search<'py>(
         &self,
@@ -241,7 +242,7 @@ impl PyVerifiedIndex {
         ))
     }
 
-    #[doc = stub_doc!("VerifiedIndex.search_timed")]
+    #[doc = stub_doc!("_VerifiedIndex.search_timed")]
     #[pyo3(signature = (query, /, *, k=10, threads=None))]
     fn search_timed<'py>(
         &self,
@@ -274,7 +275,7 @@ impl PyVerifiedIndex {
         ))
     }
 
-    #[doc = stub_doc!("VerifiedIndex.search_batch")]
+    #[doc = stub_doc!("_VerifiedIndex.search_batch")]
     #[pyo3(signature = (queries, /, *, k=10, threads=None))]
     fn search_batch<'py>(
         &self,
@@ -321,7 +322,7 @@ impl PyVerifiedIndex {
         Ok((idx_arr, sc_arr, certs))
     }
 
-    #[doc = stub_doc!("VerifiedIndex.search_batch_filtered")]
+    #[doc = stub_doc!("_VerifiedIndex.search_batch_filtered")]
     #[pyo3(signature = (queries, allowed_ids, /, *, k=10, threads=None))]
     fn search_batch_filtered<'py>(
         &self,
@@ -383,7 +384,7 @@ impl PyVerifiedIndex {
         Ok((idx_arr, sc_arr, certs))
     }
 
-    #[doc = stub_doc!("VerifiedIndex.search_filtered")]
+    #[doc = stub_doc!("_VerifiedIndex.search_filtered")]
     #[pyo3(signature = (query, allowed_ids, /, *, k=10, threads=None))]
     fn search_filtered<'py>(
         &self,
@@ -423,7 +424,7 @@ impl PyVerifiedIndex {
         ))
     }
 
-    #[doc = stub_doc!("VerifiedIndex.search_filtered_mask")]
+    #[doc = stub_doc!("_VerifiedIndex.search_filtered_mask")]
     #[pyo3(signature = (query, mask, /, *, k=10, threads=None))]
     fn search_filtered_mask<'py>(
         &self,
@@ -460,7 +461,7 @@ impl PyVerifiedIndex {
         ))
     }
 
-    #[doc = stub_doc!("VerifiedIndex.exact_brute_force")]
+    #[doc = stub_doc!("_VerifiedIndex.exact_brute_force")]
     #[pyo3(signature = (query, /, *, k=10))]
     fn exact_brute_force<'py>(
         &self,

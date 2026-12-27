@@ -1,8 +1,8 @@
-"""ultrafine `VerifiedIndex` and `VerifiedStore`, reopened memory-mapped from a saved directory.
+"""ultrafine `VerifiedStore`, reopened memory-mapped from a saved directory.
 
 `threads=1` runs every scan on the calling thread ("1T"); `threads=None` uses the budget's
-rayon pool (`RAYON_NUM_THREADS = cores`). Q > 1 goes through the native `search_batch` /
-`search_batch_filtered`. Exact reads come from each query's certificate. Store ids are the row
+rayon pool (`RAYON_NUM_THREADS = cores`). Q > 1 goes through the native `search_batch`.
+Exact reads come from each query's certificate. Store ids are the row
 numbers, so the store breaks score ties in the INT16 reference's row order.
 """
 
@@ -15,10 +15,9 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal
 
-import numpy as np
-from ultrafine_vec import VerifiedIndex, VerifiedStore
+from ultrafine_vec import VerifiedStore
 
-from ..types import F32, I64, BuildInfo, Capabilities, Cond, Dataset, Filter
+from ..types import F32, BuildInfo, Capabilities, Cond, Dataset, Filter
 from . import Engine
 
 PayloadKind = Literal["integer", "float", "keyword", "datetime", "bool"]
@@ -66,33 +65,11 @@ class Store(Engine[tuple[F32, str | None, int]]):
         return [[int(h["id"]) for h in hits] for hits, _ in res]
 
 
-class Index(Engine[tuple[F32, I64 | None, int]]):
-    def __init__(self, ix: VerifiedIndex, label: str, build: BuildInfo, cores: int, threads: int | None) -> None:
-        super().__init__(label, _caps(threads, cores), build, family="ultrafine")
-        self.ix, self.threads = ix, threads
-
-    def prepare(self, Qb: F32, flt: Filter, k: int) -> tuple[F32, I64 | None, int]:
-        return Qb, flt.allowed, k
-
-    def run(self, req: tuple[F32, I64 | None, int]) -> list[list[int]]:
-        Qb, allowed, k = req
-        th = self.threads
-        if len(Qb) == 1:
-            ids, _, cert = (self.ix.search(Qb[0], k=k, threads=th) if allowed is None
-                            else self.ix.search_filtered(Qb[0], allowed, k=k, threads=th))
-            self.reads.append(cert.exact_reads_performed)
-            return [ids.tolist()]
-        I, _, certs = (self.ix.search_batch(Qb, k=k, threads=th) if allowed is None
-                       else self.ix.search_batch_filtered(Qb, allowed, k=k, threads=th))
-        self.reads += [c.exact_reads_performed for c in certs]
-        return [[int(x) for x in r if x >= 0] for r in I]
-
-
 def build_store(ds: Dataset, d: Path, indexes: Mapping[str, PayloadKind] | None = None,
                 chunk: int = 25_000, cluster: str | None = None) -> tuple[VerifiedStore, BuildInfo]:
     """Upsert `ds` (ids = row numbers) with payload indexes, `cluster_by(cluster)` when set, save
     to `d`, reopen mmap. `build_s` covers upsert + index + cluster + save + reopen (`cluster_by_s`
-    alone in `extra`); `ram_mb` is the quantized index size."""
+    alone in `extra`); `ram_mb` is the store's `quantized_ram_bytes`."""
     t0 = time.perf_counter()
     st = VerifiedStore(name=ds.name, dim=ds.dim, metric=ds.metric)
     for f, kind in (indexes or {}).items():
@@ -115,35 +92,12 @@ def build_store(ds: Dataset, d: Path, indexes: Mapping[str, PayloadKind] | None 
         raise RuntimeError(f"payload indexes after reload: {st.list_payload_indexes()} != {dict(indexes)}")
     if cluster is not None and st.cluster_key != cluster:
         raise RuntimeError(f"cluster key after reload: {st.cluster_key} != {cluster}")
-    return st, BuildInfo(build_s, None, quantized_mb(ds), "EST", extra)
+    return st, BuildInfo(build_s, None, st.stats()["quantized_ram_bytes"] / 1e6, "RAM", extra)
 
 
-def quantized_mb(ds: Dataset) -> float:
-    """INT8 codes, per-block zero points and steps (2 + 2 B), and per-row `r_l2`, `d_hat_l2`, `u_sq`
-    (4 + 4 + 8 B) of the quantized index: `n (pad + 4 blocks + 16)`."""
-    pad = (ds.dim + 31) // 32 * 32
-    return ds.n * (pad + 4 * (pad // 32) + 16) / 1e6
-
-
-def build_index(ds: Dataset, path: Path) -> tuple[VerifiedIndex, BuildInfo]:
-    """`VerifiedIndex.from_numpy` with its exact store memory-mapped at `path` (cosine only)."""
-    t0 = time.perf_counter()
-    ix = VerifiedIndex.from_numpy(np.ascontiguousarray(ds.D), mmap_path=str(path))
-    return ix, BuildInfo(time.perf_counter() - t0, None, ix.quantized_ram_bytes / 1e6, "RAM")
-
-
-def engines(ds: Dataset, cores: int, tmp: Path, kind: Literal["index", "store"] = "store",
-            indexes: Mapping[str, PayloadKind] | None = None) -> list[Engine[Any]]:
-    """One engine over one built index, on the calling thread at `cores == 1` and on the
-    budget's pool otherwise."""
-    ths = [1 if cores == 1 else None]
-    out: list[Engine[Any]] = []
-    if kind == "index":
-        ix, b = build_index(ds, tmp / f"{ds.name}_uf.bin")
-        b = replace(b, build_threads=cores)
-        out += [Index(ix, "ultrafine VerifiedIndex (ord, mmap)", b, cores, t) for t in ths]
-    else:
-        st, b = build_store(ds, tmp / f"{ds.name}_uf_store", indexes)
-        b = replace(b, build_threads=cores)
-        out += [Store(st, f"ultrafine VerifiedStore ({ds.metric}, mmap)", b, cores, t) for t in ths]
-    return out
+def engines(ds: Dataset, cores: int, tmp: Path, indexes: Mapping[str, PayloadKind] | None = None) -> list[Engine[Any]]:
+    """One engine over one store, on the calling thread at `cores == 1` and on the budget's pool
+    otherwise."""
+    st, b = build_store(ds, tmp / f"{ds.name}_uf_store", indexes)
+    return [Store(st, f"ultrafine VerifiedStore ({ds.metric}, mmap)", replace(b, build_threads=cores), cores,
+                  1 if cores == 1 else None)]

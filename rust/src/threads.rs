@@ -108,8 +108,7 @@ pub enum ThreadBudget {
     /// If the program itself starts the global pool and forks before this crate has used it, a
     /// parallel scan in the child waits forever for threads that the child does not have. Such a
     /// child must open its stores with [`Self::Inline`] or with a pool of its own from
-    /// [`Self::new`], and call [`VerifiedIndex`](crate::VerifiedIndex) inside a pool that it
-    /// started.
+    /// [`Self::new`].
     #[default]
     Global,
     /// Every scan runs on the calling thread; no thread is ever spawned.

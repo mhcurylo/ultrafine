@@ -5,7 +5,7 @@ from datetime import datetime
 
 import numpy as np
 
-from ultrafine_vec import VerifiedIndex, VerifiedStore
+from ultrafine_vec import VerifiedStore
 
 row = np.ones(3, dtype=np.float32)
 store = VerifiedStore(dim=3)
@@ -49,6 +49,4 @@ store.search(row, filter={"op": "eq", "key": "a", "value": datetime(2026, 1, 1)}
 store.search(row, filter={"op": "in", "key": "a", "values": [{"a", "b"}]})
 VerifiedStore(metric="ip")
 VerifiedStore(fsync_policy="batched:8")
-VerifiedIndex.from_numpy(np.ones((2, 3), dtype=np.int32))
-VerifiedIndex.from_numpy(np.ones((2, 3), dtype=np.float16))
-print(VerifiedIndex.from_numpy(np.ones((2, 3))).search_timed(row)[3]["scan"])
+store.search(row).certificate.k = 1

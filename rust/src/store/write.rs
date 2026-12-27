@@ -647,8 +647,8 @@ impl VerifiedStore {
     /// Delete all live records matching `filter`. Returns count deleted.
     ///
     /// # Errors
-    /// `Io` / `CorruptIndex` when `filter` needs a payload that cannot be read; the write errors
-    /// listed on [`Self::upsert`].
+    /// `FilterError` for an operand that is not finite; `Io` / `CorruptIndex` when `filter` needs a
+    /// payload that cannot be read; the write errors listed on [`Self::upsert`].
     pub fn delete_by_filter(&self, filter: &FilterExpr) -> Result<usize> {
         filter.check_operands()?;
         let writer = self.lock_writer();

@@ -465,8 +465,7 @@ fn expiries_survive_checkpoint_and_compaction() {
     ultrafine_vec::disk::segment::write(&gen_path, &state).unwrap();
     let err = VerifiedStore::options()
         .open_readonly(tmp.path())
-        .err()
-        .expect("dead-slot expiry must fail to load");
+        .expect_err("dead-slot expiry must fail to load");
     assert!(matches!(err, UltrafineError::CorruptIndex(_)), "{err}");
 }
 

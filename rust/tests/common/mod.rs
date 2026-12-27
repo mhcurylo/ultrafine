@@ -8,10 +8,11 @@ pub mod threads;
 pub mod ufv4;
 
 use proptest::prelude::ProptestConfig;
+use ultrafine_vec::engine::VerifiedIndex;
 use ultrafine_vec::engine::lean_bridge;
 use ultrafine_vec::{
     FilterExpr, FloatElem, HybridSearchOptions, Metric, MmrSearchOptions, Result, SearchOptions,
-    SparseSearchOptions, StoreSearchResult, VerifiedIndex, VerifiedStore,
+    SparseSearchOptions, StoreSearchResult, VerifiedStore,
 };
 
 /// `n` proptest cases, or `PROPTEST_CASES`.

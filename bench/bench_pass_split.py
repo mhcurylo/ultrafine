@@ -33,7 +33,10 @@ if __name__ == "__main__":
 else:
     CORES = int(os.environ.get("RAYON_NUM_THREADS", "4"))
 
-from ultrafine_vec import CorruptIndexError, VerifiedIndex  # noqa: E402
+from ultrafine_vec import CorruptIndexError  # noqa: E402
+
+# The engine under a store; the public API has no per-pass timings.
+from ultrafine_vec._native import _VerifiedIndex as VerifiedIndex  # noqa: E402
 
 CACHE = Path("bench/cache")
 PASSES = ("prepare_ns", "scan_ns", "refine_ns", "exact_ns", "total_ns")

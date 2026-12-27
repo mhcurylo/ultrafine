@@ -123,8 +123,7 @@ fn open_readonly_at_reproduces_every_prefix() {
     let batch_end = seen[6].0;
     let err = VerifiedStore::options()
         .open_readonly_at(tmp.path(), batch_end - 1)
-        .err()
-        .expect("mid-call seq must fail");
+        .expect_err("mid-call seq must fail");
     assert!(
         matches!(err, UltrafineError::InvalidParameter(ref m) if m.contains("multi-record call")),
         "{err}"
@@ -136,8 +135,7 @@ fn open_readonly_at_reproduces_every_prefix() {
     for bad in [base - 1, last + 1, u64::MAX] {
         let err = VerifiedStore::options()
             .open_readonly_at(tmp.path(), bad)
-            .err()
-            .expect("unreachable seq must fail");
+            .expect_err("unreachable seq must fail");
         assert!(
             matches!(err, UltrafineError::InvalidParameter(ref m) if m.contains("not reachable")),
             "{err}"

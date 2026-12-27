@@ -11,9 +11,10 @@ use ultrafine_vec::Durability;
 use ultrafine_vec::disk::checksum::{
     BLOCK_BYTES, CHECKSUMS_FILE, COVERED_FILES, read_checksums, write_checksums,
 };
+use ultrafine_vec::engine::VerifiedIndex;
 use ultrafine_vec::{
-    CheckStatus, Metric, ScrubCursor, SparseVector, UltrafineError, UpsertRecord, VerifiedIndex,
-    VerifiedStore, VerifyReport, payload,
+    CheckStatus, Metric, ScrubCursor, SparseVector, UltrafineError, UpsertRecord, VerifiedStore,
+    VerifyReport, payload,
 };
 
 fn vec_for(seed: u64, dim: usize) -> Vec<f32> {

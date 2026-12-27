@@ -16,10 +16,11 @@ use ultrafine_vec::disk::manifest::{
 };
 use ultrafine_vec::disk::wal::{WalOp, WalVector, WalWriter, replay_wal};
 use ultrafine_vec::engine::ExactStore;
+use ultrafine_vec::engine::VerifiedIndex;
 use ultrafine_vec::{
     CheckStatus, ExactRecord, FieldIndexType, FilterExpr, FsyncPolicy, HybridSearchOptions, INLINE,
     MAX_PAYLOAD_DEPTH, Metric, Payload, ScrubCursor, SearchOptions, SparseSearchOptions,
-    SparseVector, UltrafineError, UpsertRecord, VerifiedIndex, VerifiedStore, payload,
+    SparseVector, UltrafineError, UpsertRecord, VerifiedStore, payload,
 };
 
 const DIM: usize = 4;

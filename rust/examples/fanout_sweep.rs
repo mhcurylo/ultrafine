@@ -27,7 +27,8 @@ use ultrafine_vec::engine::{
     BATCH_SPLIT_MIN_DOCS_OVERRIDE, BATCH_SPLIT_MIN_WORK_OVERRIDE, CLUSTERED_RULE_OVERRIDE,
     FINISH_PAR_MIN_DOCS_OVERRIDE, SCAN_PAR_MIN_DOCS_OVERRIDE,
 };
-use ultrafine_vec::{INLINE, SearchResult, Threads, VerifiedIndex};
+use ultrafine_vec::engine::{SearchResult, VerifiedIndex};
+use ultrafine_vec::{INLINE, Threads};
 
 const K: usize = 10;
 /// Candidate sets per filtered cell, used in turn, so that no call finds its docs in cache.

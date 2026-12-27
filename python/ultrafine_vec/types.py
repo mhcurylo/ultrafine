@@ -40,7 +40,6 @@ __all__ = [
     "ScrubIssue",
     "ScrubProgress",
     "SearchHit",
-    "SearchTimings",
     "SparseHit",
     "SparseInput",
     "SparseRow",
@@ -188,21 +187,6 @@ class SearchHit(TypedDict):
     ``raw_score >= t``, on L2 stores when ``raw_score <= t``."""
     payload: dict[str, JsonValue] | None
     """``None`` when the search ran with ``with_payload=False``."""
-
-
-class SearchTimings(TypedDict):
-    """Wall time of each pass of ``VerifiedIndex.search_timed``, in nanoseconds."""
-
-    prepare_ns: int
-    """Query quantization."""
-    scan_ns: int
-    """INT8 scan of the codes."""
-    refine_ns: int
-    """Tighter bounds for the documents the scan left undecided."""
-    exact_ns: int
-    """Exact INT16 reads."""
-    total_ns: int
-    """The whole call."""
 
 
 class SparseHit(TypedDict):

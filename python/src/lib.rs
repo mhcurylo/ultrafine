@@ -13,7 +13,7 @@ mod results;
 mod store;
 mod to_py;
 
-use crate::certificate::PySearchCertificate;
+use crate::certificate::{_restore_certificate, PySearchCertificate};
 use crate::convert::arg;
 use crate::errors::{
     corrupt_index_error, exc, read_only_store_error, store_closed_error, store_locked_error,
@@ -116,5 +116,6 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(fsync_enabled, m)?)?;
     m.add_function(wrap_pyfunction!(rrf_fuse, m)?)?;
     m.add_function(wrap_pyfunction!(record_id_from_name, m)?)?;
+    m.add_function(wrap_pyfunction!(_restore_certificate, m)?)?;
     Ok(())
 }

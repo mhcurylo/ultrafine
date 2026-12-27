@@ -11,10 +11,10 @@ use std::path::{Path, PathBuf};
 
 use tempfile::TempDir;
 use ultrafine_vec::Durability;
-use ultrafine_vec::VerifiedIndex;
 use ultrafine_vec::disk::checksum::write_checksums;
 use ultrafine_vec::disk::manifest::{Manifest, read_manifest, write_manifest_atomic};
 use ultrafine_vec::disk::segment::{self, Segment};
+use ultrafine_vec::engine::VerifiedIndex;
 use ultrafine_vec::{
     FieldIndexType, FilterExpr, Metric, Payload, SearchOptions, SparseVector, UltrafineError,
     UpsertRecord, VerifiedStore, payload,

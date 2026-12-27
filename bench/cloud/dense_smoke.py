@@ -1,5 +1,5 @@
 """Dense smoke rows for a new machine: per corpus in <data_dir> (whichever of CORPORA exist),
-VerifiedIndex build time, single-query 1T / parallel p50, the batch API, filtered p50 at
+`VerifiedStore` build time, single-query 1T / parallel p50, the batch API, filtered p50 at
 1/10/50%, and exactness against an exact INT16 brute force on a few queries. Writes
 <out_dir>/dense.json. Usage: dense_smoke.py --cores 4 <data_dir> <out_dir>
 """
@@ -15,7 +15,7 @@ from harness.cores import cores_from_argv  # noqa: E402
 CORES, CORES_DESC = cores_from_argv()
 print(CORES_DESC, flush=True)
 import numpy as np  # noqa: E402
-from ultrafine_vec import VerifiedIndex  # noqa: E402
+from ultrafine_vec import VerifiedStore  # noqa: E402
 
 data, out = sys.argv[1], sys.argv[2]
 # (file stem, queries timed): small first, so a partial run still says something.
@@ -54,28 +54,33 @@ for name, nq in CORPORA:
     n = D.shape[0]
     with tempfile.TemporaryDirectory() as tmp:
         t0 = time.perf_counter()
-        idx = VerifiedIndex.from_numpy(D, mmap_path=os.path.join(tmp, "exact.bin"))
+        st = VerifiedStore(name=name, dim=D.shape[1], metric="cosine")
+        for s in range(0, n, 25_000):
+            st.upsert(D[s : s + 25_000], ids=range(s, min(n, s + 25_000)))
+        st.save(tmp)
+        st.close()
+        st = VerifiedStore.load(tmp, mmap=True, durability="manual")
         build = time.perf_counter() - t0
         for q in Q[:5]:
-            idx.search(q, k=K, threads=None)
+            st.search(q, k=K, threads=None)
         row = {
             "corpus": name,
             "n": n,
             "dim": D.shape[1],
             "build_s": build,
-            "ram_mb": idx.quantized_ram_bytes / 1e6,
-            "p50_1t_ms": p50(lambda i: idx.search(Q[i], k=K, threads=1), nq),
-            "p50_par_ms": p50(lambda i: idx.search(Q[i], k=K, threads=None), nq),
+            "ram_mb": st.stats()["quantized_ram_bytes"] / 1e6,
+            "p50_1t_ms": p50(lambda i: st.search(Q[i], k=K, threads=1), nq),
+            "p50_par_ms": p50(lambda i: st.search(Q[i], k=K, threads=None), nq),
         }
         t0 = time.perf_counter()
         for _ in range(3):
-            idx.search_batch(Q, k=K, threads=None)
+            st.search_batch(Q, k=K, threads=None)
         row["batch_ms_per_q"] = (time.perf_counter() - t0) / 3 / nq * 1e3
         rng = np.random.default_rng(7)
         for f in (0.01, 0.10, 0.50):
             ids = np.sort(rng.choice(n, max(1, int(n * f)), replace=False)).astype(np.int64)
             row[f"filtered{int(f * 100)}_p50_ms"] = p50(
-                lambda i: idx.search_filtered(Q[i], ids, k=K, threads=1), min(nq, 50), 2)
+                lambda i: st.search(Q[i], k=K, allowed_ids=ids, threads=1), min(nq, 50), 2)
         # Exactness on this CPU: the certified top-k must equal an INT16 brute force (the
         # engine's own exact reference, independent of the SIMD tier that ran the search).
         # Same rule as the engine: round_ties_even(x / |x| * 32767) in f64.
@@ -86,17 +91,18 @@ for name, nq in CORPORA:
         Di = i16(D)
         bad = 0
         for q in Q[:5]:
-            got = idx.search(q, k=K, threads=None)
+            got = [h["id"] for h in st.search(q, k=K, threads=None)[0]]
             qi = i16(q)
             s = Di @ qi
             kth = np.sort(s)[-K]
             want = set(np.flatnonzero(s > kth).tolist())
-            bad += not (want <= set(got[0].tolist()) and all(s[i] >= kth for i in got[0]))
+            bad += not (want <= set(got) and all(s[i] >= kth for i in got))
         row["exactness_failures"] = bad
         del Di
+        st.close()
     rows.append(row)
     print(json.dumps(row), flush=True)
-    del idx, D
+    del D
 
 with open(os.path.join(out, "dense.json"), "w") as f:
     json.dump({"cores": CORES_DESC, "rows": rows}, f, indent=1)

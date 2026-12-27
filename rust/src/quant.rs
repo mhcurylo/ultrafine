@@ -30,10 +30,8 @@ pub fn validate_finite_f64(src: &[f64]) -> Result<()> {
 /// Quantize `src` (`logical_dim`) into `dst` (`padded_dim >= logical_dim`) by the unit rule:
 /// each value widened exactly to `f64`, values with `|x| < 2^-511` count as `0`,
 /// `unit = x / ‖x‖` in `f64` clamped to `[-1, 1]`, `code = round_ties_even(unit · 32767)`;
-/// trailing elements are zero, as is every code of the zero vector. `VerifiedIndex` and
-/// `VerifiedStore` quantize documents and queries with this rule, so both are exact relative to
-/// the same `INT16` reference. Rejects any
-/// `NaN`/`Inf` coordinate (`NonFiniteVector`) and `‖x‖ >= 2^20` (`NormOutOfRange`).
+/// trailing elements are zero, as is every code of the zero vector. [`VerifiedStore`](crate::VerifiedStore)
+/// quantizes documents and queries with this rule. Rejects any `NaN`/`Inf` coordinate (`NonFiniteVector`) and `‖x‖ >= 2^20` (`NormOutOfRange`).
 ///
 /// # Errors
 /// `DimMismatch` when `dst.len() < src.len()`; `NonFiniteVector`, `NormOutOfRange`.

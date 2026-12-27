@@ -1418,7 +1418,8 @@ fn d090_bulk_upsert_matches_serial_across_types_alignment_and_threads() {
 #[test]
 fn d090_tile_parallel_compact_matches_inline_and_aligned_fast_path() {
     use std::num::NonZeroUsize;
-    use ultrafine_vec::{ThreadBudget, VerifiedIndex};
+    use ultrafine_vec::ThreadBudget;
+    use ultrafine_vec::engine::VerifiedIndex;
 
     let tmp = TempDir::new().unwrap();
     let dim = 48usize;

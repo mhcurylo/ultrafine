@@ -93,6 +93,21 @@ impl Drop for VerifiedStore {
     }
 }
 
+impl std::fmt::Debug for VerifiedStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let inner = self.read_inner();
+        f.debug_struct("VerifiedStore")
+            .field("name", &inner.name)
+            .field("dir", &inner.persist_dir)
+            .field("len", &inner.visible_count())
+            .field("dim", &inner.dim)
+            .field("metric", &inner.metric)
+            .field("read_only", &inner.read_only)
+            .field("closed", &inner.closed)
+            .finish_non_exhaustive()
+    }
+}
+
 impl VerifiedStore {
     /// The store's thread budget.
     #[must_use]

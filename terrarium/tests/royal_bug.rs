@@ -21,7 +21,7 @@ use ultrafine_vec::{
     Durability, FieldIndexType, FilterExpr, FilterValue, FsyncPolicy, HybridSearchOptions, INLINE,
     ManualClock, Metric, MmrSearchOptions, RecordId, SearchOptions, SparseSearchOptions,
     SparseVector, StoreManager, StoreOptions, ThreadBudget, Threads, TiePolicy, UltrafineError,
-    UpsertRecord, Uuid, VerifiedIndex, VerifiedStore, payload,
+    UpsertRecord, Uuid, VerifiedStore, payload,
 };
 
 // Internal modules: not a stable API.
