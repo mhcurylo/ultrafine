@@ -6,46 +6,67 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [0.5.0] - unreleased
 
-First candidate: `0.5.0-rc.1`. The `INT8` codes of a row now lie next to each other in memory and in `index.ufv`. Before, 16 rows were interleaved. A filter that matches scattered rows reads far less memory. Hits, scores, certificates and `state_hash` values are the same as in `0.4.1`. Read **How to upgrade** before you open a store with this version.
+Filtered search is several times faster. Searches return the same hits, scores, certificates and `state_hash` values as in `0.4.1`, and the API is compatible.
 
-Speed of the new layout relative to the old one, with the other code the same, on Google Cloud with all cores (4 on AMD and Intel, 8 on arm), cosine, `k = 10`. The speed relative to `0.4.1` will be measured on the candidate.
+**Before you upgrade:** `0.5.0` opens stores of `0.4.0` and `0.4.1` directly, but `0.4.1` cannot open a store once `0.5.0` has saved to it. Keep a copy if you may need to go back; see **How to upgrade**.
 
-| Search | AMD (`c4d`) | Intel (`c4`) | arm (`c4a`) |
+Speed relative to `0.4.1` (2.0x: half the time), cosine, `k = 10`, all cores:
+
+| | AMD (`c4d`, 4 cores) | arm (`c4a`, 8 cores) | Mac (M5, 4 threads) |
 |---|---|---|---|
-| One query, random 1% filter, 1M x 768 | 7.3x | 3.4x | 3.6x |
-| One query, 1% filter, 500k x 1536 | 12.2x | 6.2x | 6.5x |
-| Batch of 8, 1% filter, 1M x 768 | 4.4x | 2.7x | 2.0x |
-| Batch of 256, 1% filter, 1M x 768 | 1.34x | 1.24x | 1.14x |
-| One query, no filter, 1M x 768 | 1.00x | 1.03x | 0.98x |
-| Batch of 8, no filter, 1M x 768 | **0.94x** | 1.02x | 1.05x |
-| Batch of 8, no filter, 500k x 1536 | **0.96x** | **0.88x** | 1.12x |
+| **With a filter** | | | |
+| One query, 1% of 1M rows | 8.4x | 3.7x | 6.5x |
+| Batch of 8, 1% of 1M rows | 4.8x | 2.7x | 4.9x |
+| One query, a tenant with about 4,000 of 1M rows | 6.8x | 3.7x | 3.9x |
+| One query, a tenant with about 65,000 of 1M rows | 5.4x | 3.2x | 4.6x |
+| **Without a filter** | | | |
+| One query, 1M rows | 1.03x | 1.27x | 1.05x |
+| Batch of 8, 1M rows | **0.98x** | 1.17x | 1.08x |
+| Batch of 8, 128 dimensions, L2 | 1.4x | 1.9x | 1.7x |
+| **Other** | | | |
+| Building an index from an array | 6.0x | 1.9x | 2.3x |
+
+Rows have 768 dimensions unless the table says otherwise, and the tenants' rows are scattered over the store (no `cluster_by`). The last two rows of the table use 1M rows, on the Mac 500k. Measured on commit `db25efb`; the release candidate will be measured again, with Intel.
 
 ### Faster
-- **Filters that match scattered rows:** see the table. A tenant of about 4,000 rows in a store that is not clustered is searched 4.4x to 9.7x faster.
-- **Unfiltered search:** a scan skips 16 rows at once when none of them can reach the top `k`: in batches for all metrics, and for one cosine query, which `0.4.1` did only for one L2 or Dot query. Vectors with few dimensions gain most.
-- **Filters that match scattered rows, again:** batches of cosine queries, and single L2 and Dot queries, skip 16 matching rows at once when none of them can reach the top `k`. Filters that match 1% and 10% of the rows are searched 1.11x to 1.13x faster in cosine batches and 1.03x to 1.31x faster with one L2 or Dot query, on average per machine. The gain is smallest when the lengths of the vectors differ much.
-- **`in`, `nin` and `any` filters with many values on an indexed field:** from 16 matching values on, the rows of all values are merged in one pass. The time grew with the square of the number of values before.
-- **Searches over few rows:** query preparation is compiled for each CPU level, and Python results are built with shared key strings. A batch of 8 over about 26 matching rows takes 56 instead of 80 µs on AMD (`with_payload=False`).
-- **Large batches with a selective filter on Linux:** a memory-mapped store asks the kernel once per 4 KiB page, not once per query, to read exact rows ahead.
-- **Quantizing `f32` and `f64` vectors:** one row of 768 values takes 1.2 instead of 7.5 µs on AMD, 1.9 instead of 10.9 µs on Intel and 1.9 instead of 2.9 µs on arm. The codes are the same.
-- **Loading a cached index:** 1.1x (AMD, Intel) to 1.4x (arm) faster at 1M x 768.
+- **Filters that match scattered rows** gain most, because the compressed vector of each row now lies in one piece in memory. Before, 16 rows were interleaved, and reading one meant loading parts of its neighbours. This helps most when you filter by tenant or category in a store that is not clustered by that field.
+- **Filters with many values** (`in`, `nin`, `any` on an indexed field): evaluating 500 values over 1M rows takes 0.2 instead of 5.4 ms on text and 1.1 instead of 6.1 ms on numbers (Apple M5).
+- **Batches without a filter, and single cosine queries,** skip 16 rows at once when none of them can reach the top `k`. Vectors with few dimensions gain most.
+- **Building an index and adding rows:** converting vectors to the compressed form is faster. Adding 1M rows of 768 dimensions to a store takes 2.6 instead of 4.9 s on AMD and 2.4 instead of 2.9 s on arm. One vector of 768 values takes 1.2 instead of 7.5 µs on AMD, 1.9 instead of 10.9 µs on Intel and 1.9 instead of 2.9 µs on arm.
+- **Hybrid search:** 1.1x to 1.4x faster on the servers over 5,000 and 58,000 records.
+- **Loading a saved index:** when the file is in the page cache, 1M rows of 768 dimensions load 1.1x faster on AMD and 1.3x to 1.4x faster on arm.
+- **Large filtered batches on Linux:** a memory-mapped store sends the kernel fewer read-ahead requests.
 
 ### Slower in some cases
-Old layout against this version:
-- **One query without a filter over 100k rows of 200 dimensions:** 0.35 to 0.45 ms on AMD with 1 thread, 0.70 to 0.78 ms on Intel with 1 thread, 0.18 to 0.23 ms on arm with 8 threads.
-- **Batches of 8 without a filter:** see the table.
+- **Loading an index that is not in the page cache:** 2.0 instead of 1.6 s on AMD and 2.1 instead of 1.7 s on arm, for 1M rows of 768 dimensions.
+- **200 dimensions, no filter, 100k rows on arm:** one query on 8 threads takes 0.26 instead of 0.20 ms, a batch of 2 on one thread 1.20 instead of 1.07 ms. One query on one thread is faster.
+- **One query without a filter on one thread of an M5:** 8% slower at 100k rows of 1536 dimensions and 12% slower at 500k rows of 128 dimensions with L2. The two servers are faster in these searches.
+- **Batches of 8 without a filter at 1536 dimensions on Intel:** 12% slower with 500k rows. This compares only the old and the new memory layout, not the two releases.
 
 ### Changed
-- **Memory for some dimensions:** codes are padded to a multiple of 128 dimensions, not 32. Nothing changes for 128, 256, 384, 512, 768, 1024, 1536 and 3072. Others take more memory and a larger `index.ufv`: per row 160 instead of 88 bytes at 64 dimensions, 304 instead of 268 at 200, 448 instead of 376 at 300.
-- **`cluster_by` gains less**, because searches over scattered rows are faster. Clustered tenants of 4,000 and 65,000 rows are 1.2x to 2.3x faster than unclustered ones. It was 6x to 12x with the old layout.
-- **Stores are format version 3, and `index.ufv` is version 5.** Store version 2 and `index.ufv` version 4, written by `0.4.0` and `0.4.1`, are still read. `UnsupportedFormat.supported` is the newest version read.
+- **Memory at some vector sizes:** compressed vectors are padded to a multiple of 128 dimensions, before to a multiple of 32. Nothing changes at 128, 256, 384, 512, 768, 1024, 1536 and 3072 dimensions. Other sizes take more memory and disk space:
+
+  | Dimensions | Bytes per row in `0.4.1` | Bytes per row in `0.5.0` |
+  |---|---|---|
+  | 64 | 88 | 160 |
+  | 200 | 268 | 304 |
+  | 300 | 376 | 448 |
+  | 960 | 1,096 | 1,168 |
+
+- **`cluster_by` matters less,** because searches in stores without it are so much faster. It still helps: one query over a tenant of 4,000 or 65,000 rows is 1.9x to 3.3x faster with it, before 6x to 9x.
+- **File formats:** stores are written as format version 3, with `index.ufv` version 5. `UnsupportedFormat.supported` is the newest version that can be read.
+
+### Fixed
+- A damaged sparse `index.ufv` that claims more rows than fit in memory now gives an error when it is loaded. Before, it could end the process.
 
 ### How to upgrade
-- Stores and saved indexes of `0.4.0` and `0.4.1` open without a conversion step. Loading 1M x 768 from an old file takes 0.2 to 0.4 s at every open. A checkpoint can leave the large file as it is; `compact()` rewrites all of them.
-- **There is no way back.** The first checkpoint or compaction makes the store version 3. `0.4.1` then refuses it with `UnsupportedFormatError` and leaves it unchanged. Checkpoints also run on their own, by default once the log holds 4,096 operations or 16 MiB, and `create_payload_index` and `drop_payload_index` each run one.
-- **Keep a copy if you may need to go back.** Copy the directory of the closed store, or call `backup()` before the first checkpoint: it copies the files as they are. `snapshot()` and `save()` to another directory write version 3.
-- A saved `VerifiedIndex` has no store version: `0.4.1` refuses one saved by this version with `CorruptIndexError` ("index.ufv has version 5").
-- Stores of `0.2.x` and `0.3.x` still need `ultrafine-migrate`, which writes version 3. It refuses stores of `0.4.0` and later: they need no conversion.
+1. **Make a copy if you may need to go back.** Close the store and copy its directory, or call `backup()` right after you open it with `0.5.0`: it copies the files as they are. `snapshot()` and `save()` to another directory write the new format.
+2. **Install `0.5.0` and open your stores.** Nothing needs to be converted.
+3. **Optional: call `compact()`.** Until then the old files are converted in memory every time the store is opened, which takes 0.2 to 0.4 s for 1M rows of 768 dimensions.
+
+When does a store become unreadable for `0.4.1`? At its first checkpoint or compaction. Checkpoints also run on their own, by default after 4,096 operations or 16 MiB of changes, and whenever you create or drop a payload index. `0.4.1` then reports `UnsupportedFormatError` and leaves the store as it is. For a `VerifiedIndex` saved by `0.5.0` it reports `CorruptIndexError` ("index.ufv has version 5").
+
+Coming from `0.2.x` or `0.3.x`? Run `ultrafine-migrate` first, as before. It refuses stores of `0.4.0` and later, because they need no conversion.
 
 ## [0.4.1] - 2026-12-24
 
