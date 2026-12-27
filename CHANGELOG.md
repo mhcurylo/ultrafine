@@ -12,35 +12,35 @@ Filtered search is several times faster. Searches return the same hits, scores, 
 
 Speed relative to `0.4.1` (2.0x: half the time), cosine, `k = 10`, all cores:
 
-| | AMD (`c4d`, 4 cores) | arm (`c4a`, 8 cores) | Mac (M5, 4 threads) |
-|---|---|---|---|
-| **With a filter** | | | |
-| One query, 1% of 1M rows | 8.4x | 3.7x | 6.5x |
-| Batch of 8, 1% of 1M rows | 4.8x | 2.7x | 4.9x |
-| One query, a tenant with about 4,000 of 1M rows | 6.8x | 3.7x | 3.9x |
-| One query, a tenant with about 65,000 of 1M rows | 5.4x | 3.2x | 4.6x |
-| **Without a filter** | | | |
-| One query, 1M rows | 1.03x | 1.27x | 1.05x |
-| Batch of 8, 1M rows | **0.98x** | 1.17x | 1.08x |
-| Batch of 8, 128 dimensions, L2 | 1.4x | 1.9x | 1.7x |
-| **Other** | | | |
-| Adding 1M rows to a store | 1.9x | 1.2x | not measured |
+| | Zen 5 (`c4d`, 4 cores) | Zen 3 (`c2d`, 4 cores) | Intel (`c4`, 4 cores) | arm (`c4a`, 8 cores) | Mac (M5, 4 threads) |
+|---|---|---|---|---|---|
+| **With a filter** | | | | | |
+| One query, 1% of 1M rows | 8.4x | 9.7x | 3.6x | 3.7x | 6.5x |
+| Batch of 8, 1% of 1M rows | 4.8x | 3.5x | 3.4x | 2.7x | 4.9x |
+| One query, a tenant with about 4,000 of 1M rows | 6.8x | 5.2x | 11x | 3.7x | 3.9x |
+| One query, a tenant with about 65,000 of 1M rows | 5.4x | 4.3x | 9.3x | 3.2x | 4.6x |
+| **Without a filter** | | | | | |
+| One query, 1M rows | 1.03x | 1.02x | **0.98x** | 1.27x | 1.05x |
+| Batch of 8, 1M rows | **0.98x** | **0.89x** | 1.1x | 1.17x | 1.08x |
+| Batch of 8, 128 dimensions, L2 | 1.4x | 1.15x | 2.3x | 1.9x | 1.7x |
+| **Other** | | | | | |
+| Adding 1M rows to a store | 1.9x | 1.8x | 1.6x | 1.2x | not measured |
 
-Rows have 768 dimensions unless the table says otherwise, and the tenants' rows are scattered over the store (no `cluster_by`). The row with 128 dimensions uses 1M rows, on the Mac 500k. Measured on commit `db25efb`; the release candidate will be measured again, with Intel.
+Rows have 768 dimensions unless the table says otherwise, and the tenants' rows are scattered over the store (no `cluster_by`). The row with 128 dimensions uses 1M rows, on the Mac 500k. Measured on commit `db25efb`, loading from disk on a later one; the release candidate will be measured again.
 
 ### Faster
 - **Filters that match scattered rows** gain most, because the compressed vector of each row now lies in one piece in memory. Before, 16 rows were interleaved, and reading one meant loading parts of its neighbours. This helps most when you filter by tenant or category in a store that is not clustered by that field.
 - **Filters with many values** (`in`, `nin`, `any` on an indexed field): evaluating 500 values over 1M rows takes 0.2 instead of 5.4 ms on text and 1.1 instead of 6.1 ms on numbers (Apple M5).
 - **Batches without a filter, and single cosine queries,** skip 16 rows at once when none of them can reach the top `k`. Vectors with few dimensions gain most.
-- **Building an index and adding rows:** converting vectors to the compressed form is faster. Adding 1M rows of 768 dimensions to a store takes 2.6 instead of 4.9 s on AMD and 2.4 instead of 2.9 s on arm. One vector of 768 values takes 1.2 instead of 7.5 µs on AMD, 1.9 instead of 10.9 µs on Intel and 1.9 instead of 2.9 µs on arm.
+- **Building an index and adding rows:** converting vectors to the compressed form is faster. Adding 1M rows of 768 dimensions to a store takes 2.6 instead of 4.9 s on Zen 5, 4.4 instead of 6.9 s on Intel and 2.4 instead of 2.9 s on arm. One vector of 768 values takes 1.2 instead of 7.5 µs on AMD, 1.9 instead of 10.9 µs on Intel and 1.9 instead of 2.9 µs on arm.
 - **Hybrid search:** 1.1x to 1.4x faster on the servers over 5,000 and 58,000 records.
-- **Loading a saved index:** when the file is in the page cache, 1M rows of 768 dimensions load 1.1x faster on AMD and 1.3x to 1.4x faster on arm.
+- **Loading a saved index:** when the file is in the page cache, 1M rows of 768 dimensions load 1.1x faster on AMD, 1.2x on Intel and 1.4x on arm. From disk the time is the same as before.
 - **Large filtered batches on Linux:** a memory-mapped store sends the kernel fewer read-ahead requests.
 
 ### Slower in some cases
-- **Loading an index that is not in the page cache:** 2.0 instead of 1.6 s on AMD and 2.1 instead of 1.7 s on arm, for 1M rows of 768 dimensions.
-- **200 dimensions, no filter, 100k rows on arm:** one query on 8 threads takes 0.26 instead of 0.20 ms, a batch of 2 on one thread 1.20 instead of 1.07 ms. One query on one thread is faster.
-- **One query without a filter on one thread of an M5:** 8% slower at 100k rows of 1536 dimensions and 12% slower at 500k rows of 128 dimensions with L2. The two servers are faster in these searches.
+- **Batches without a filter on Zen 3,** which has no AVX-512: 11% slower at 1M rows of 768 dimensions, 6% with L2.
+- **200 dimensions, no filter, 100k rows:** on Zen 3 all searches take 15% to 22% longer, for example 0.42 instead of 0.36 ms for one query on 4 threads. On arm one query on 8 threads takes 0.25 instead of 0.20 ms, and on Intel one query on one thread 0.99 instead of 0.77 ms. One reason is the padding described in **Changed**.
+- **One query without a filter on one thread of an M5:** 8% slower at 100k rows of 1536 dimensions and 12% slower at 500k rows of 128 dimensions with L2. The servers are faster in these searches.
 - **Batches of 8 without a filter at 1536 dimensions on Intel:** 12% slower with 500k rows. This compares only the old and the new memory layout, not the two releases.
 
 ### Changed
@@ -53,7 +53,7 @@ Rows have 768 dimensions unless the table says otherwise, and the tenants' rows 
   | 300 | 376 | 448 |
   | 960 | 1,096 | 1,168 |
 
-- **`cluster_by` matters less,** because searches in stores without it are so much faster. It still helps: one query over a tenant of 4,000 or 65,000 rows is 1.9x to 3.3x faster with it, before 6x to 9x.
+- **`cluster_by` matters less,** because searches in stores without it are so much faster. It still helps: one query over a tenant of 4,000 or 65,000 rows is 1.6x to 3.9x faster with it, before 6x to 14x.
 - **File formats:** stores are written as format version 3, with `index.ufv` version 5. `UnsupportedFormat.supported` is the newest version that can be read.
 
 ### Added

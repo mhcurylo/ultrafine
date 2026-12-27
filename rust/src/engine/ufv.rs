@@ -1,7 +1,7 @@
 //! `UFV3` index file format (version 5): header, layout and (de)serialization.
 //!
 //! Little-endian: the 44-byte header (magic, version, logical and padded dimension, row count,
-//! block size, codes per group, `S_REF`), then the columns codes, block metadata, `r_l2`,
+//! block size, codes per group, `S_REF`), 20 zero bytes, then the columns codes, block metadata, `r_l2`,
 //! `d_hat_l2`, `u_sq` as they are in RAM ([`QuantRows`], [`crate::simd::rows`]), then a trailer:
 //! the CRC32 of every preceding byte.
 //!
@@ -31,6 +31,13 @@ const UFV3_VERSION: u32 = 5;
 const TILED_VERSION: u32 = 4;
 
 const UFV3_HEADER_LEN: usize = 44;
+
+/// Zeros after the header, so that the codes start at a multiple of 64 bytes in the file as they do
+/// in RAM: Zen 3 copies from the page cache at a quarter of the speed when the target is a few
+/// bytes further into its page than the source. Version 4 has none.
+const UFV3_HEADER_PAD: usize = 20;
+
+const _: () = assert!((UFV3_HEADER_LEN + UFV3_HEADER_PAD).is_multiple_of(64));
 
 const UFV3_TRAILER_LEN: usize = 4;
 
@@ -77,16 +84,18 @@ fn checked_ufv3_layout(version: u32, n_docs_u64: u64, padded_dim: usize) -> Resu
         .ok()
         .filter(|&n| n <= max_docs)
         .ok_or_else(|| UltrafineError::CorruptIndex("index size overflow".to_string()))?;
-    let rows_len = if version == TILED_VERSION {
-        n_docs.div_ceil(TILE_DOCS) * n_blocks * (TILE_BLOCK_BYTES + TILE_DOCS * 4)
+    let (pad, rows_len) = if version == TILED_VERSION {
+        let tile = n_blocks * (TILE_BLOCK_BYTES + TILE_DOCS * 4);
+        (0, n_docs.div_ceil(TILE_DOCS) * tile)
     } else {
-        n_docs * row_len
-    } as u64;
+        (UFV3_HEADER_PAD, n_docs * row_len)
+    };
+    let rows_len = rows_len as u64;
     Ok(Ufv3Layout {
         n_docs,
         n_blocks,
         rows_len,
-        expected_ufv_len: (UFV3_HEADER_LEN + UFV3_TRAILER_LEN) as u64
+        expected_ufv_len: (UFV3_HEADER_LEN + pad + UFV3_TRAILER_LEN) as u64
             + rows_len
             + n_docs as u64 * 16,
         expected_exact_bytes: n_docs * padded_dim * 2,
@@ -350,6 +359,7 @@ pub(super) fn write_ufv_file(
         w.write_all(&(BLOCK_SIZE as u32).to_le_bytes())?;
         w.write_all(&(GROUP_CODES as u32).to_le_bytes())?;
         w.write_all(&S_REF.to_le_bytes())?;
+        w.write_all(&[0; UFV3_HEADER_PAD])?;
 
         let (codes, metas) = rows.cells();
         for piece in codes.chunks(PIECE_BYTES) {
@@ -463,6 +473,15 @@ impl VerifiedIndex {
             )));
         }
 
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            // Reads of `PIECE_BYTES` alone get disk requests of half the size, and a slower load.
+            // SAFETY: the descriptor is open; the call is a hint and touches no memory.
+            unsafe {
+                libc::posix_fadvise(ufv_file.as_raw_fd(), 0, 0, libc::POSIX_FADV_SEQUENTIAL);
+            }
+        }
         let mut reader = CrcReader {
             inner: VerifyingReader::new(
                 ufv_file,
@@ -530,6 +549,7 @@ impl VerifiedIndex {
                 let mut tiles = BufReader::with_capacity(PIECE_BYTES, tiles);
                 read_tiles(&mut tiles, layout.n_blocks, &mut rows)?
             } else {
+                reader.read_exact(&mut [0; UFV3_HEADER_PAD])?;
                 read_rows(&mut reader, layout.n_blocks, &mut rows)?
             };
             read_le_slice(&mut reader, &mut rows.r_l2)?;

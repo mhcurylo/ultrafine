@@ -107,11 +107,14 @@ fn reseal_ufv(mut b: Vec<u8>) -> Vec<u8> {
     b
 }
 
+/// Where the codes start in `index.ufv`: a 44-byte header and 20 zeros.
+const UFV_CODES: usize = 64;
+
 /// Byte offsets of the block metadata, `r_l2`, `d_hat_l2` and `u_sq` columns of an index of
 /// `n` rows of `padded_dim`. The first steps are 8 bytes into the metadata.
 fn ufv_columns(n: usize, padded_dim: usize) -> [usize; 4] {
     let groups = n * padded_dim.div_ceil(128);
-    let metas = 44 + groups * 128;
+    let metas = UFV_CODES + groups * 128;
     let r = metas + groups * 16;
     [metas, r, r + 4 * n, r + 8 * n]
 }
@@ -139,7 +142,8 @@ fn index_load_rejects_flipped_bytes() {
     assert_eq!(cols[3] + 8 * n + 4, good.len());
 
     for at in [
-        44,
+        UFV_CODES - 1,
+        UFV_CODES,
         5000,
         cols[0],
         cols[0] + 8,
@@ -235,7 +239,7 @@ fn index_load_reads_version_4() {
     );
 
     // 3 tiles of 7 blocks: 512 code bytes, 16 zero points and 16 steps each.
-    let steps = 44 + 3 * 7 * (512 + 32);
+    let steps = 44 + 3 * 7 * (512 + 32); // version 4 has no zeros after the header
     let mut damaged = old.to_vec();
     damaged[steps..steps + 2].copy_from_slice(&258u16.to_le_bytes());
     std::fs::write(dir.join("index.ufv"), &damaged).unwrap();
@@ -315,13 +319,16 @@ fn index_load_refuses_more_rows_than_fit_in_memory() {
     let ufv = tmp.path().join("index.ufv");
     let v5 = std::fs::read(&ufv).unwrap();
     // 144 bytes of codes and metadata and 16 of norms per row, or 36 and 16.
-    for (header, row) in [(ufv4::to_version_4(&v5), 52), (v5, 160)] {
+    for (header, codes, row) in [
+        (ufv4::to_version_4(&v5), 44, 52),
+        (v5, UFV_CODES as u64, 160),
+    ] {
         let n = (1u64 << 54) / row / 16 * 16;
         let mut b = header[..44].to_vec();
         b[20..28].copy_from_slice(&n.to_le_bytes());
         std::fs::write(&ufv, &b).unwrap();
         let file = std::fs::OpenOptions::new().write(true).open(&ufv).unwrap();
-        file.set_len(48 + n * row).unwrap();
+        file.set_len(codes + n * row + 4).unwrap();
         let Err(UltrafineError::Io(e)) = VerifiedIndex::load(tmp.path(), true) else {
             panic!("expected an I/O error");
         };

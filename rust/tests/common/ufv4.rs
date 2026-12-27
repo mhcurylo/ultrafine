@@ -10,6 +10,8 @@ use ultrafine_vec::disk::manifest::{
 use ultrafine_vec::simd::rows::{GROUP_BLOCKS, GROUP_CODES, GROUP_METAS, code_offset, zp_offset};
 
 const HEADER: usize = 44;
+/// Zeros after the header of version 5.
+const PAD: usize = 20;
 const TILE: usize = 16;
 
 /// The version of an `index.ufv`.
@@ -25,7 +27,7 @@ pub fn to_version_4(v5: &[u8]) -> Vec<u8> {
     let n_blocks = u32::from_le_bytes(v5[16..20].try_into().unwrap()) as usize / 32;
     let n = u64::from_le_bytes(v5[20..28].try_into().unwrap()) as usize;
     let ng = n_blocks.div_ceil(GROUP_BLOCKS);
-    let (codes, rest) = v5[HEADER..].split_at(n * ng * GROUP_CODES);
+    let (codes, rest) = v5[HEADER + PAD..].split_at(n * ng * GROUP_CODES);
     let (metas, rest) = rest.split_at(n * ng * GROUP_METAS * 2);
     let tiles = n.div_ceil(TILE);
     let mut out = v5[..HEADER].to_vec();
