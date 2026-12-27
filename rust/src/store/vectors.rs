@@ -445,7 +445,7 @@ impl Vectors {
         &'a self,
         mask: ScanMask<'_>,
         spec_of: impl Fn(&'a VectorPart, usize) -> S,
-        queries: &[Vec<i16>],
+        queries: &[&[i16]],
         n_q: &[u64],
         k: usize,
         threads: Threads,
@@ -663,7 +663,8 @@ mod tests {
                 let want = flat.search_padded_mapped(&q, 0, mask, k, None, &Identity, &BySlot);
                 assert_eq!(got.indices, want.indices, "k {k}");
                 assert_eq!(got.raw_scores_i64, want.raw_scores_i64);
-                let qs = vec![q.clone(), rows(1, pd, 78)];
+                let q2 = rows(1, pd, 78);
+                let qs = [q.as_slice(), q2.as_slice()];
                 let got = v.search_batch(mask, |_, _| Identity, &qs, &[0, 0], k, None, &BySlot);
                 let want =
                     flat.search_batch_mapped(&qs, &[0, 0], mask, k, None, &Identity, &BySlot);
@@ -925,7 +926,12 @@ mod tests {
                                         .zip(&n_q)
                                         .map(|(q, &m)| v.search(*mask, $spec, q, m, k, t, &BySlot))
                                         .collect();
-                                    (one, v.search_batch(*mask, $spec, &qs, &n_q, k, t, &BySlot))
+                                    let q_slices: Vec<&[i16]> =
+                                        qs.iter().map(Vec::as_slice).collect();
+                                    (
+                                        one,
+                                        v.search_batch(*mask, $spec, &q_slices, &n_q, k, t, &BySlot),
+                                    )
                                 }};
                             }
                             let (one, batch) = match metric {

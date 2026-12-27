@@ -205,9 +205,14 @@ impl VerifiedIndex {
         let prepared = self.prepare_query(&q_padded);
         let mut out = vec![(0i64, 0u64); allowed_ids.len()];
         let tier = SimdTier::detect();
-        self.rows
-            .view()
-            .score_ids(tier, &prepared.codes, i64::MIN, allowed_ids, &mut out);
+        self.rows.view().score_ids(
+            tier,
+            &prepared.codes,
+            u32::MAX,
+            i64::MIN,
+            allowed_ids,
+            &mut out,
+        );
         Ok(out)
     }
 
@@ -247,17 +252,22 @@ impl VerifiedIndex {
         }
     }
 
-    pub(super) fn pad_float_batch<T: FloatElem>(&self, queries: &[T]) -> Result<Vec<Vec<i16>>> {
+    pub(super) fn pad_float_batch<T: FloatElem>(&self, queries: &[T]) -> Result<Vec<i16>> {
         if self.logical_dim == 0 || !queries.len().is_multiple_of(self.logical_dim) {
             return Err(UltrafineError::DimMismatch {
                 expected: self.logical_dim,
                 got: queries.len(),
             });
         }
-        queries
+        let n = queries.len() / self.logical_dim;
+        let mut padded = vec![0i16; n * self.padded_dim];
+        for (q, dst) in queries
             .chunks_exact(self.logical_dim)
-            .map(|q| self.pad_float_query(q))
-            .collect()
+            .zip(padded.chunks_exact_mut(self.padded_dim))
+        {
+            T::prepare_unit_into(q, dst)?;
+        }
+        Ok(padded)
     }
 }
 

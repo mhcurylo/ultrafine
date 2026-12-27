@@ -660,7 +660,7 @@ mod scan_kernels {
             for base in (0..ids.len()).step_by(SLICE) {
                 let out = &mut out[..(ids.len() - base).min(SLICE)];
                 let ids = black_box(&ids[base..]);
-                c.view().score_ids(t, &q.row, i64::MIN, ids, out);
+                c.view().score_ids(t, &q.row, 0, i64::MIN, ids, out);
                 black_box(&out);
             }
         });

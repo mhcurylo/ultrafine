@@ -24,8 +24,10 @@ mod tests;
 mod topk;
 mod vector;
 
-pub use index::{SlotScores, SparseIndex, SparseSearchStats};
-pub(crate) use layers::SparseLayers;
+#[cfg(feature = "__internals")]
+pub use index::SlotScores;
+pub use index::{SparseIndex, SparseSearchStats};
+pub(crate) use layers::{HybridScores, SparseLayers};
 pub use vector::{SparseVector, quantize_weights};
 
 /// Generation file holding the per-slot rows.

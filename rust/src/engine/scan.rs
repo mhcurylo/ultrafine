@@ -393,7 +393,14 @@ impl VerifiedIndex {
                             *dst = s as usize;
                         }
                         let v_skip = lazy_v_skip::<M>(acc, e_max);
-                        rows.score_ids(tier, &prepared.codes, v_skip, ids, buf);
+                        rows.score_ids(
+                            tier,
+                            &prepared.codes,
+                            seg.index.max_rd().1,
+                            v_skip,
+                            ids,
+                            buf,
+                        );
                         map.push_range(acc, |j| seg.pos_base + ids[j], |j| ids[j], buf);
                         pos += count;
                     }
@@ -401,7 +408,14 @@ impl VerifiedIndex {
                         let count = (end - pos).min(STREAM_BATCH_DOCS);
                         let buf = &mut batch[..count];
                         let v_skip = lazy_v_skip::<M>(acc, e_max);
-                        rows.score_ids(tier, &prepared.codes, v_skip, &ids[pos..end], buf);
+                        rows.score_ids(
+                            tier,
+                            &prepared.codes,
+                            seg.index.max_rd().1,
+                            v_skip,
+                            &ids[pos..end],
+                            buf,
+                        );
                         let at = seg.pos_base + pos;
                         map.push_range(acc, |j| at + j, |j| ids[pos + j], buf);
                         pos += count;
@@ -505,10 +519,14 @@ impl VerifiedIndex {
                         let v_skip = lazy_v_skip::<M>(&acc, e_max);
                         let ids = &id_buf[..buffered];
                         let buf = &mut batch[..n];
-                        seg.index
-                            .rows
-                            .view()
-                            .score_ids(tier, &prepared.codes, v_skip, ids, buf);
+                        seg.index.rows.view().score_ids(
+                            tier,
+                            &prepared.codes,
+                            seg.index.max_rd().1,
+                            v_skip,
+                            ids,
+                            buf,
+                        );
                         map.push_range(&mut acc, |j| seg.pos_base + ids[j], |j| ids[j], buf);
                         let rem = buffered - n;
                         id_buf.copy_within(n..buffered, 0);

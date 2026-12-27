@@ -547,12 +547,109 @@ impl<const L2: bool> IntMap<'_, L2> {
     }
 }
 
+/// Sparse score lookup per segment-local doc for [`HybridMap`].
+pub(crate) trait SparseScores: Copy + Sync {
+    fn score(&self, doc: usize) -> u64;
+}
+
+#[cfg(any(test, feature = "__internals"))]
+impl SparseScores for &[u32] {
+    #[inline(always)]
+    fn score(&self, doc: usize) -> u64 {
+        u64::from(self[doc])
+    }
+}
+
+#[cfg(any(test, feature = "__internals"))]
+impl SparseScores for &[u64] {
+    #[inline(always)]
+    fn score(&self, doc: usize) -> u64 {
+        self[doc]
+    }
+}
+
+/// Dense sparse scores covering a contiguous subrange of a segment (`0` outside).
+#[derive(Clone, Copy)]
+pub(crate) struct OffsetScores<'a, A> {
+    slice: &'a [A],
+    offset: usize,
+}
+
+impl<'a, A> OffsetScores<'a, A> {
+    /// View of a global dense score array `scores` starting at `dense_base` restricted to the
+    /// segment `seg_base..seg_base + seg_len`.
+    #[inline]
+    pub(crate) fn for_segment(
+        scores: &'a [A],
+        dense_base: usize,
+        seg_base: usize,
+        seg_len: usize,
+    ) -> Self {
+        let dense_end = dense_base + scores.len();
+        let lo = seg_base.max(dense_base);
+        let hi = (seg_base + seg_len).min(dense_end);
+        if lo >= hi {
+            Self {
+                slice: &[],
+                offset: 0,
+            }
+        } else {
+            Self {
+                slice: &scores[lo - dense_base..hi - dense_base],
+                offset: lo - seg_base,
+            }
+        }
+    }
+}
+
+impl<A: Copy + Into<u64> + Sync> SparseScores for OffsetScores<'_, A> {
+    #[inline(always)]
+    fn score(&self, doc: usize) -> u64 {
+        doc.checked_sub(self.offset)
+            .and_then(|i| self.slice.get(i))
+            .map_or(0, |&x| x.into())
+    }
+}
+
+/// Strictly ascending positive `(global_slot, score)` pairs restricted to one segment.
+#[derive(Clone, Copy)]
+pub(crate) struct SparsePairs<'a> {
+    pairs: &'a [(u32, u64)],
+    doc_base: usize,
+}
+
+impl<'a> SparsePairs<'a> {
+    /// Sub-slice of sorted `pairs` falling inside `seg_base..seg_base + seg_len`.
+    #[inline]
+    pub(crate) fn for_segment(pairs: &'a [(u32, u64)], seg_base: usize, seg_len: usize) -> Self {
+        let lo = pairs.partition_point(|&(s, _)| (s as usize) < seg_base);
+        let hi = lo + pairs[lo..].partition_point(|&(s, _)| (s as usize) < seg_base + seg_len);
+        Self {
+            pairs: &pairs[lo..hi],
+            doc_base: seg_base,
+        }
+    }
+}
+
+impl SparseScores for SparsePairs<'_> {
+    #[inline(always)]
+    fn score(&self, doc: usize) -> u64 {
+        if self.pairs.is_empty() {
+            return 0;
+        }
+        let slot = (self.doc_base + doc) as u32;
+        self.pairs
+            .binary_search_by_key(&slot, |&(s, _)| s)
+            .map_or(0, |i| self.pairs[i].1)
+    }
+}
+
 /// Exact linear hybrid key `K = w_d D + c S_d` with `c = w_s S_REF^2` (cosine only): the
 /// presented `w_d cos + w_s S` times `S_REF^2`. `S_d >= 0` is doc `d`'s exact sparse score.
 /// Stage 1 maps `D in [v - e, v + e]` to `[w_d v + c S_d -+ w_d e]` and shifts it into `i64`
 /// exactly as [`IntMap`] does (`|centre| + radius <= M < 2^s 2^61`).
-pub(crate) struct HybridMap<'a, A> {
-    sparse: &'a [A],
+pub(crate) struct HybridMap<S> {
+    sparse: S,
     w_d: i128,
     c: i128,
     shift: u32,
@@ -560,18 +657,18 @@ pub(crate) struct HybridMap<'a, A> {
 
 /// What a store passes to build a per-query [`HybridMap`].
 #[derive(Clone, Copy)]
-pub(crate) struct HybridMapSpec<'a, A> {
-    /// `S_d` for every doc of the index (`u32` when every score fits, else `u64`).
-    pub(crate) sparse: &'a [A],
+pub(crate) struct HybridMapSpec<S> {
+    /// `S_d` lookup for every doc of the index.
+    pub(crate) sparse: S,
     /// `max_d S_d`.
     pub(crate) sparse_max: u64,
     pub(crate) w_dense: u32,
     pub(crate) w_sparse: u32,
 }
 
-impl<'a, A: Copy + Into<u64> + Sync> MapSpec for HybridMapSpec<'a, A> {
-    type Map = HybridMap<'a, A>;
-    fn build(&self, bounds: MapBounds, p: &PreparedQuery, _n_q: u64) -> HybridMap<'a, A> {
+impl<S: SparseScores> MapSpec for HybridMapSpec<S> {
+    type Map = HybridMap<S>;
+    fn build(&self, bounds: MapBounds, p: &PreparedQuery, _n_q: u64) -> HybridMap<S> {
         // `|v| + e <= B` as in `IntMapSpec::build`.
         let (max_r, max_dh) = bounds.max_rd;
         let u = u128::from(u_sq_bound(bounds.logical_dim));
@@ -592,11 +689,11 @@ impl<'a, A: Copy + Into<u64> + Sync> MapSpec for HybridMapSpec<'a, A> {
     }
 }
 
-impl<A: Copy + Into<u64> + Sync> ScoreMap for HybridMap<'_, A> {
+impl<S: SparseScores> ScoreMap for HybridMap<S> {
     const IDENTITY: bool = false;
     #[inline(always)]
     fn stage(&self, doc: usize, v: i64, e: u64) -> (i64, u64) {
-        let c = self.w_d * i128::from(v) + self.c * i128::from(self.sparse[doc].into());
+        let c = self.w_d * i128::from(v) + self.c * i128::from(self.sparse.score(doc));
         let r = self.w_d * i128::from(e);
         ((c >> self.shift) as i64, ((r >> self.shift) as u64) + 2)
     }
@@ -656,11 +753,11 @@ impl<A: Copy + Into<u64> + Sync> ScoreMap for HybridMap<'_, A> {
     }
     #[inline(always)]
     fn exact(&self, doc: usize, dot: i64) -> i128 {
-        self.w_d * i128::from(dot) + self.c * i128::from(self.sparse[doc].into())
+        self.w_d * i128::from(dot) + self.c * i128::from(self.sparse.score(doc))
     }
 }
 
-impl<A: Copy + Into<u64> + Sync> HybridMap<'_, A> {
+impl<S: SparseScores> HybridMap<S> {
     /// Lazy-prune test at `tau` from [`skip_threshold`]: the key at the upper end `v + e`.
     #[inline(always)]
     fn skips(&self, doc: usize, v: i64, e: u64, tau: i128) -> bool {
@@ -741,7 +838,7 @@ pub mod lean_bridge {
     ) -> (i64, u64, bool) {
         let sparse = [s_d];
         let m = HybridMap {
-            sparse: &sparse,
+            sparse: &sparse[..],
             w_d: i128::from(w_d),
             c: c as i128,
             shift,
@@ -1110,7 +1207,7 @@ mod tests {
                 shift,
             };
             let hybrid = HybridMap {
-                sparse: &sparse,
+                sparse: sparse.as_slice(),
                 w_d: 3,
                 c: 2,
                 shift,

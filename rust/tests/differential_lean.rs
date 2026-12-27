@@ -1185,7 +1185,7 @@ fn differential_rust_vs_lean_wrapped_scores() {
             let mut out = [(0i64, 0u64); KERNEL_DOCS];
             rows.score(tier, q, max_dh, 0, &mut out);
             let mut some = vec![(0i64, 0u64); ids.len()];
-            rows.score_ids(tier, q, i64::MIN, &ids, &mut some);
+            rows.score_ids(tier, q, max_dh, i64::MIN, &ids, &mut some);
             let single = out.iter().enumerate().chain(ids.iter().copied().zip(&some));
             let mut scored: Vec<(usize, i64, bool)> = single.map(|(d, o)| (d, o.0, true)).collect();
             // A norm bound of 0 selects `I32`, the largest one `I64`.

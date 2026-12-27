@@ -124,7 +124,8 @@ impl VerifiedIndex {
         threads: Threads,
     ) -> Result<Vec<SearchResult>> {
         let padded = self.pad_float_batch(queries)?;
-        Ok(self.search_batch_indexed_i16(&padded, None, k, threads))
+        let q_slices: Vec<&[i16]> = padded.chunks_exact(self.padded_dim).collect();
+        Ok(self.search_batch_indexed_i16(&q_slices, None, k, threads))
     }
 
     /// [`Self::search_batch_f32`] restricted to `allowed_ids` (shared by every query); identical to
@@ -165,7 +166,8 @@ impl VerifiedIndex {
     ) -> Result<Vec<SearchResult>> {
         let padded = self.pad_float_batch(queries)?;
         self.validate_allowed_ids(allowed_ids)?;
-        Ok(self.search_batch_indexed_i16(&padded, Some(allowed_ids), k, threads))
+        let q_slices: Vec<&[i16]> = padded.chunks_exact(self.padded_dim).collect();
+        Ok(self.search_batch_indexed_i16(&q_slices, Some(allowed_ids), k, threads))
     }
 
     /// [`Self::search_f32`] for an `i16` query (`len == logical_dim`).

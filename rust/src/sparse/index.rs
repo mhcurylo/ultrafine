@@ -22,9 +22,9 @@ const VERSION: u32 = 1;
 #[derive(Debug, Clone, Default)]
 pub(super) struct Postings {
     pub(super) slots: Vec<u32>,
-    weights: Vec<u16>,
+    pub(super) weights: Vec<u16>,
     /// An upper bound on `weights` (exact until a compaction drops rows).
-    max_w: u16,
+    pub(super) max_w: u16,
 }
 
 impl Postings {
@@ -36,7 +36,7 @@ impl Postings {
 
     /// Postings with slot in `lo..=hi` (slots are strictly ascending).
     #[inline]
-    fn range(&self, lo: u32, hi: u32) -> (&[u32], &[u16]) {
+    pub(super) fn range(&self, lo: u32, hi: u32) -> (&[u32], &[u16]) {
         let a = self.slots.partition_point(|&s| s < lo);
         let b = a + self.slots[a..].partition_point(|&s| s <= hi);
         (&self.slots[a..b], &self.weights[a..b])
@@ -96,6 +96,7 @@ pub enum SlotScores {
     U64(Vec<u64>),
 }
 
+#[cfg(any(test, feature = "__internals"))]
 impl SlotScores {
     /// The score of `slot`.
     #[must_use]
@@ -543,7 +544,7 @@ impl SparseIndex {
 
 /// Open-addressed query weight table (`vals[i] == 0` marks empty; canonical sparse weights are
 /// strictly positive).
-struct QueryTable {
+pub(super) struct QueryTable {
     keys: Vec<u32>,
     vals: Vec<u16>,
     mask: usize,
@@ -552,7 +553,7 @@ struct QueryTable {
 }
 
 impl QueryTable {
-    fn new(indices: &[u32], weights: &[u16]) -> Self {
+    pub(super) fn new(indices: &[u32], weights: &[u16]) -> Self {
         // At most 1/8 full: most document terms are not in the query, and an empty first entry
         // ends their lookup without a mispredicted branch.
         let cap = (indices.len() * 8).next_power_of_two();
@@ -603,7 +604,13 @@ impl QueryTable {
     /// Exact dot product against canonical row `(di, dw)`: O(1) range reject, binary search for
     /// short queries against long rows, otherwise O(row_nnz) table probes.
     #[inline]
-    fn dot_row(&self, q_indices: &[u32], q_weights: &[u16], di: &[u32], dw: &[u16]) -> u64 {
+    pub(super) fn dot_row(
+        &self,
+        q_indices: &[u32],
+        q_weights: &[u16],
+        di: &[u32],
+        dw: &[u16],
+    ) -> u64 {
         if di.is_empty() || di[di.len() - 1] < self.min_dim || di[0] > self.max_dim {
             return 0;
         }

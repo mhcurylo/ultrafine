@@ -95,7 +95,7 @@ pub(crate) fn search_segments<S: MapSpec, T: TieOrder>(
 /// Batched [`search_segments`]: each result is identical to `search_segments` on that query.
 pub(crate) fn search_segments_batch<S: MapSpec, T: TieOrder>(
     parts: &[Segment<'_, S>],
-    queries: &[Vec<i16>],
+    queries: &[&[i16]],
     n_q: &[u64],
     k: usize,
     threads: Threads,
@@ -104,7 +104,7 @@ pub(crate) fn search_segments_batch<S: MapSpec, T: TieOrder>(
     debug_assert!(queries.iter().all(|q| q.len() == parts[0].index.padded_dim));
     debug_assert_eq!(queries.len(), n_q.len());
     let (bounds, m, pos_bases) = seg_layout(parts);
-    let single = |q: &Vec<i16>, n: u64| {
+    let single = |q: &[i16], n: u64| {
         if let [p] = parts {
             p.index
                 .search_indexed_i16_timed(q, p.mask, k, threads, None, p.spec, n, tie)
@@ -204,7 +204,7 @@ pub(crate) fn search_segments_batch<S: MapSpec, T: TieOrder>(
         VerifiedIndex::scan_segments_batch(&segs, &prepared, tier, eff_k, m, threads);
     let finish = |(i, part): (usize, StreamingPartition)| {
         VerifiedIndex::finish_segments(
-            &queries[i],
+            queries[i],
             &prepared[i],
             &segs,
             i,
@@ -267,6 +267,7 @@ pub fn search_segments_f32(
         ));
     }
     let padded = first.pad_float_batch(queries)?;
+    let q_slices: Vec<&[i16]> = padded.chunks_exact(first.padded_dim).collect();
     let mut parts = Vec::with_capacity(indexes.len());
     let mut doc_base = 0usize;
     for (i, ix) in indexes.iter().enumerate() {
@@ -285,9 +286,9 @@ pub fn search_segments_f32(
         });
         doc_base += ix.n_docs;
     }
-    let n_q = vec![0u64; padded.len()];
+    let n_q = vec![0u64; q_slices.len()];
     Ok(search_segments_batch(
-        &parts, &padded, &n_q, k, threads, &BySlot,
+        &parts, &q_slices, &n_q, k, threads, &BySlot,
     ))
 }
 
@@ -374,7 +375,7 @@ impl VerifiedIndex {
 
     pub(super) fn search_batch_indexed_i16(
         &self,
-        queries: &[Vec<i16>],
+        queries: &[&[i16]],
         allowed_ids: Option<&[usize]>,
         k: usize,
         threads: Threads,
@@ -396,7 +397,7 @@ impl VerifiedIndex {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn search_batch_mapped<S: MapSpec, T: TieOrder>(
         &self,
-        queries: &[Vec<i16>],
+        queries: &[&[i16]],
         n_q: &[u64],
         mask: ScanMask<'_>,
         k: usize,

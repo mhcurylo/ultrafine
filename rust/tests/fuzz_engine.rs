@@ -713,7 +713,7 @@ fn kernels_match_the_reference_on_extreme_inputs() {
                 assert!(out == w[start..], "seed {seed} {tier:?} range");
                 let mut out = vec![(0i64, 0u64); count];
                 rows.view()
-                    .score_ids(tier, &q.row, i64::MIN, &ids, &mut out);
+                    .score_ids(tier, &q.row, u32::MAX, i64::MIN, &ids, &mut out);
                 assert!(out == picked(w), "seed {seed} {tier:?} ids");
             }
             // For docs of norm 0 the kernels may keep the score modulo 2^32, whatever wraps on

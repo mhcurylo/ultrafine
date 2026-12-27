@@ -725,3 +725,172 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn scores_for_bitmap_and_filtered_hybrid_cover_all_paths() {
+    use super::layers::HybridScores;
+    use crate::{
+        FieldIndexType, FilterExpr, HybridSearchOptions, Metric, UpsertRecord, VerifiedStore,
+        payload,
+    };
+
+    // Build Main + tail layers: 120 slots in Main, then a shared reader forces a tail chunk.
+    let mut layers = SparseLayers::default();
+    for s in 0..120u32 {
+        let mut terms = vec![(1, ((s % 7) + 1) as u16)];
+        if s % 3 == 0 {
+            terms.push((2, 5));
+        }
+        layers.push_row(Some(&sv(&terms)));
+    }
+    let _shared = layers.clone();
+    for s in 120..180u32 {
+        layers.push_row(Some(&sv(&[(1, 3), (3, (s % 5 + 1) as u16)])));
+    }
+    let q = sv(&[(1, 4), (2, 2), (3, 1)]);
+    let (all, _, _) = layers.scores_all(&q);
+
+    // Empty query, empty bitmap, and disjoint query term all return empty Sparse with 0 work.
+    let bm_small: RoaringBitmap = [10u32, 110].into_iter().collect();
+    let (sc, max, work) = layers.scores_for_bitmap(&SparseVector::default(), &bm_small);
+    assert!(matches!(sc, HybridScores::Sparse(ref v) if v.is_empty()) && max == 0 && work == 0);
+    let (sc, max, work) = layers.scores_for_bitmap(&q, &RoaringBitmap::new());
+    assert!(matches!(sc, HybridScores::Sparse(ref v) if v.is_empty()) && max == 0 && work == 0);
+    let (sc, max, work) = layers.scores_for_bitmap(&sv(&[(999, 1)]), &bm_small);
+    assert!(matches!(sc, HybridScores::Sparse(ref v) if v.is_empty()) && max == 0 && work == 0);
+
+    // Sparse forward path: 2 candidates across 101-slot span with ~100 postings => 8*work < postings.
+    let (sc, max, work) = layers.scores_for_bitmap(&q, &bm_small);
+    assert!(matches!(sc, HybridScores::Sparse(_)));
+    assert!(work <= 4);
+    assert_eq!(
+        max,
+        bm_small.iter().map(|s| all.get(s as usize)).max().unwrap()
+    );
+    for s in &bm_small {
+        assert_eq!(sc.get(s as usize), all.get(s as usize));
+    }
+    assert_eq!(sc.get(0), 0);
+
+    // Bounded TAAT DenseU32 path: dense candidate slice spanning Main + tail (with base > 0).
+    let bm_dense: RoaringBitmap = (80u32..160).collect();
+    let (sc, max, work) = layers.scores_for_bitmap(&q, &bm_dense);
+    assert!(matches!(sc, HybridScores::DenseU32 { base: 80, .. }));
+    assert!(work > 0);
+    assert_eq!(
+        max,
+        bm_dense.iter().map(|s| all.get(s as usize)).max().unwrap()
+    );
+    for s in &bm_dense {
+        assert_eq!(sc.get(s as usize), all.get(s as usize));
+    }
+    assert_eq!(sc.get(10), 0);
+
+    // Bounded TAAT DenseU64 path: weights large enough that sum(q * max_w) overflows u32.
+    let mut wide = SparseLayers::default();
+    for i in 0..80u32 {
+        wide.push_row(Some(&sv(&[(1, 60_000), (2, 60_000 + (i % 5) as u16)])));
+    }
+    let q_wide = sv(&[(1, 60_000), (2, 60_000)]);
+    let bm_wide: RoaringBitmap = (20u32..70).collect();
+    let (sc, max, _) = wide.scores_for_bitmap(&q_wide, &bm_wide);
+    assert!(matches!(sc, HybridScores::DenseU64 { base: 20, .. }));
+    let (wide_all, _, _) = wide.scores_all(&q_wide);
+    assert_eq!(
+        max,
+        bm_wide
+            .iter()
+            .map(|s| wide_all.get(s as usize))
+            .max()
+            .unwrap()
+    );
+    for s in &bm_wide {
+        assert_eq!(sc.get(s as usize), wide_all.get(s as usize));
+    }
+    assert_eq!(sc.get(0), 0);
+
+    // Component check through VerifiedStore::search_hybrid across Main + Delta segments:
+    // covers SparsePairs (forward), OffsetScores<u32> (bounded TAAT), and OffsetScores<u64>.
+    let store = VerifiedStore::options()
+        .name("hybrid_filtered")
+        .dim(32)
+        .metric(Metric::Cosine)
+        .in_memory()
+        .unwrap();
+    store
+        .create_payload_index("g", FieldIndexType::Keyword)
+        .unwrap();
+    let make_vec = |i: usize| -> Vec<f32> {
+        let mut v = vec![0.0f32; 32];
+        v[i % 32] = 1.0;
+        v[(i + 1) % 32] = 0.25;
+        v
+    };
+    let batch1: Vec<UpsertRecord> = (0..120usize)
+        .map(|i| {
+            let tag = if i == 5 || i == 115 {
+                "tiny"
+            } else if (40..100).contains(&i) {
+                "mid"
+            } else {
+                "rest"
+            };
+            UpsertRecord::new(make_vec(i))
+                .with_id(i as u64)
+                .with_payload(payload!({ "g": tag }))
+                .with_sparse(sv(&[(1, 60_000), (2, 60_000 + (i % 11) as u16)]))
+        })
+        .collect();
+    store.upsert(batch1).unwrap();
+    // Second upsert creates a second segment (Delta) in memory so multi-segment offsets run.
+    let batch2: Vec<UpsertRecord> = (120..160usize)
+        .map(|i| {
+            let tag = if i == 150 { "tiny" } else { "tail" };
+            UpsertRecord::new(make_vec(i))
+                .with_id(i as u64)
+                .with_payload(payload!({ "g": tag }))
+                .with_sparse(sv(&[(1, 10), (3, (i % 7 + 1) as u16)]))
+        })
+        .collect();
+    store.upsert(batch2).unwrap();
+
+    let q_dense = make_vec(5);
+    for (tag, sp_q) in [
+        ("tiny", sv(&[(1, 4), (2, 2)])),          // forward -> SparsePairs
+        ("tiny", sv(&[(999, 1)])),                // disjoint -> empty SparsePairs
+        ("mid", sv(&[(1, 4), (2, 2)])),           // bounded TAAT -> OffsetScores<u32>
+        ("mid", sv(&[(1, 60_000), (2, 60_000)])), // wide bounded TAAT -> OffsetScores<u64>
+        ("tail", sv(&[(1, 4), (3, 5)])),          // tail-only segment -> OffsetScores<u32>
+    ] {
+        let all_res = store
+            .search_hybrid(&q_dense, &sp_q, &HybridSearchOptions::default().with_k(160))
+            .unwrap();
+        let filt_res = store
+            .search_hybrid(
+                &q_dense,
+                &sp_q,
+                &HybridSearchOptions::default()
+                    .with_k(10)
+                    .with_filter(FilterExpr::eq("g", serde_json::json!(tag))),
+            )
+            .unwrap();
+        let expected: Vec<_> = all_res
+            .hits
+            .iter()
+            .filter(|h| match tag {
+                "tiny" => [5u64, 115, 150].into_iter().any(|x| h.id == x.into()),
+                "mid" => (40u64..100).any(|x| h.id == x.into()),
+                "tail" => (120u64..160).any(|x| x != 150 && h.id == x.into()),
+                _ => unreachable!(),
+            })
+            .take(10)
+            .map(|h| (h.id, h.sparse_score, h.score.to_bits()))
+            .collect();
+        let got: Vec<_> = filt_res
+            .hits
+            .iter()
+            .map(|h| (h.id, h.sparse_score, h.score.to_bits()))
+            .collect();
+        assert_eq!(got, expected, "tag={tag}");
+    }
+}

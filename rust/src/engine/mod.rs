@@ -35,7 +35,9 @@ pub use exact::ExactStore;
 #[cfg(feature = "__internals")]
 pub use metric::lean_bridge;
 pub use metric::u_sq_bound;
-pub(crate) use metric::{BlockBound, DocRec, HybridMapSpec, Identity, IntMapSpec, MapSpec};
+pub(crate) use metric::{
+    BlockBound, DocRec, HybridMapSpec, Identity, IntMapSpec, MapSpec, OffsetScores, SparsePairs,
+};
 pub(crate) use mmr::mmr_select;
 pub(crate) use rows::BULK_PAR_MIN_DOCS;
 use rows::QuantRows;

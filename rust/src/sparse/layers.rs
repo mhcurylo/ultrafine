@@ -8,7 +8,7 @@ use crate::types::TiePolicy;
 
 use roaring::RoaringBitmap;
 
-use super::index::{SlotScores, SparseCands, SparseIndex, SparseSearchStats};
+use super::index::{Postings, QueryTable, SlotScores, SparseCands, SparseIndex, SparseSearchStats};
 use super::topk::top_k_with_ties;
 use super::vector::SparseVector;
 
@@ -30,6 +30,44 @@ pub(crate) struct SparseLayers {
     /// Leading tail chunks a fold has taken; they take no appends.
     pub(super) sealed: usize,
     n_slots: usize,
+}
+
+/// Sparse scores for hybrid search: dense over `base..base + len` or strictly ascending positive
+/// `(slot, score)` pairs when forward scoring over a filtered bitmap was cheaper than TAAT.
+pub(crate) enum HybridScores {
+    DenseU32 { base: usize, scores: Vec<u32> },
+    DenseU64 { base: usize, scores: Vec<u64> },
+    Sparse(Vec<(u32, u64)>),
+}
+
+impl HybridScores {
+    #[inline]
+    #[must_use]
+    pub(crate) fn get(&self, slot: usize) -> u64 {
+        match self {
+            Self::DenseU32 { base, scores } => slot
+                .checked_sub(*base)
+                .and_then(|i| scores.get(i))
+                .map_or(0, |&x| u64::from(x)),
+            Self::DenseU64 { base, scores } => slot
+                .checked_sub(*base)
+                .and_then(|i| scores.get(i))
+                .copied()
+                .unwrap_or(0),
+            Self::Sparse(pairs) => pairs
+                .binary_search_by_key(&(slot as u32), |&(s, _)| s)
+                .map_or(0, |i| pairs[i].1),
+        }
+    }
+}
+
+impl From<SlotScores> for HybridScores {
+    fn from(scores: SlotScores) -> Self {
+        match scores {
+            SlotScores::U32(scores) => Self::DenseU32 { base: 0, scores },
+            SlotScores::U64(scores) => Self::DenseU64 { base: 0, scores },
+        }
+    }
 }
 
 /// The next Main from [`SparseLayers::build_next_main`], with the layers it was built from.
@@ -264,6 +302,144 @@ impl SparseLayers {
             SlotScores::U32(acc)
         };
         (scores, max, postings)
+    }
+
+    /// Exact sparse scores for candidates in `bm`, returning the scores, the max score across `bm`,
+    /// and postings/row terms read. Uses forward scoring when cheaper than a bounded posting sweep,
+    /// avoiding a full-store dense allocation on selective filters.
+    #[must_use]
+    pub(crate) fn scores_for_bitmap(
+        &self,
+        query: &SparseVector,
+        bm: &RoaringBitmap,
+    ) -> (HybridScores, u64, usize) {
+        if query.nnz() == 0 || bm.is_empty() {
+            return (HybridScores::Sparse(Vec::new()), 0, 0);
+        }
+        struct ActiveLayer<'a> {
+            base: usize,
+            index: &'a SparseIndex,
+            cands: SparseCands<'a>,
+            lo: u32,
+            hi: u32,
+            terms: Vec<(u16, &'a Postings)>,
+        }
+        let cap = query.nnz().saturating_mul(4);
+        let mut active: Vec<ActiveLayer<'_>> = Vec::new();
+        let (mut total_postings, mut forward_work, mut max_bound) = (0usize, 0usize, 0u64);
+        let (mut global_lo, mut global_hi) = (usize::MAX, 0usize);
+        for (base, l) in self.layers() {
+            let cands = SparseCands::Bitmap {
+                bitmap: bm,
+                base: base as u32,
+                end: (base + l.n_slots) as u32,
+            };
+            let Some((lo, hi)) = cands.bounds() else {
+                continue;
+            };
+            let terms: Vec<(u16, &Postings)> = query
+                .indices
+                .iter()
+                .zip(&query.weights)
+                .filter_map(|(d, &q)| l.postings.get(d).map(|p| (q, p)))
+                .collect();
+            if terms.is_empty() {
+                continue;
+            }
+            let (lo32, hi32) = (lo as u32, hi as u32);
+            let layer_postings: usize =
+                terms.iter().map(|(_, p)| p.range(lo32, hi32).0.len()).sum();
+            if layer_postings == 0 {
+                continue;
+            }
+            total_postings += layer_postings;
+            let layer_bound: u64 = terms
+                .iter()
+                .map(|&(q, p)| u64::from(q) * u64::from(p.max_w))
+                .sum();
+            max_bound = max_bound.max(layer_bound);
+            global_lo = global_lo.min(base + lo);
+            global_hi = global_hi.max(base + hi);
+            cands.for_each(|s| forward_work += l.row_nnz(s).min(cap));
+            active.push(ActiveLayer {
+                base,
+                index: l,
+                cands,
+                lo: lo32,
+                hi: hi32,
+                terms,
+            });
+        }
+        if total_postings == 0 {
+            return (HybridScores::Sparse(Vec::new()), 0, 0);
+        }
+        if 8 * forward_work < total_postings {
+            let table = QueryTable::new(&query.indices, &query.weights);
+            let mut pairs = Vec::new();
+            let (mut max, mut rows_read) = (0u64, 0usize);
+            for layer in active {
+                layer.cands.for_each(|s| {
+                    rows_read += layer.index.row_nnz(s);
+                    let (d, w) = layer.index.row_parts(s);
+                    let sc = table.dot_row(&query.indices, &query.weights, d, w);
+                    if sc > 0 {
+                        max = max.max(sc);
+                        pairs.push(((layer.base + s) as u32, sc));
+                    }
+                });
+            }
+            return (HybridScores::Sparse(pairs), max, rows_read);
+        }
+        let span = global_hi - global_lo + 1;
+        if u32::try_from(max_bound).is_ok() {
+            let mut acc = vec![0u32; span];
+            for layer in active {
+                for (q, p) in layer.terms {
+                    let q = u32::from(q);
+                    let (slots, weights) = p.range(layer.lo, layer.hi);
+                    for (&s, &w) in slots.iter().zip(weights) {
+                        acc[layer.base + s as usize - global_lo] += q * u32::from(w);
+                    }
+                }
+            }
+            let max = bm
+                .range(global_lo as u32..=global_hi as u32)
+                .map(|s| u64::from(acc[s as usize - global_lo]))
+                .max()
+                .unwrap_or(0);
+            (
+                HybridScores::DenseU32 {
+                    base: global_lo,
+                    scores: acc,
+                },
+                max,
+                total_postings,
+            )
+        } else {
+            let mut acc = vec![0u64; span];
+            for layer in active {
+                for (q, p) in layer.terms {
+                    let q = u64::from(q);
+                    let (slots, weights) = p.range(layer.lo, layer.hi);
+                    for (&s, &w) in slots.iter().zip(weights) {
+                        acc[layer.base + s as usize - global_lo] += q * u64::from(w);
+                    }
+                }
+            }
+            let max = bm
+                .range(global_lo as u32..=global_hi as u32)
+                .map(|s| acc[s as usize - global_lo])
+                .max()
+                .unwrap_or(0);
+            (
+                HybridScores::DenseU64 {
+                    base: global_lo,
+                    scores: acc,
+                },
+                max,
+                total_postings,
+            )
+        }
     }
 
     /// Tail slots past Main.

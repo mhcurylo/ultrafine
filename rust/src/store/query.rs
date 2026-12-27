@@ -7,11 +7,13 @@ use super::types::{
 };
 use super::vectors::VectorPart;
 use super::view::Versioned;
-use crate::engine::{HybridMapSpec, SCAN_PAR_MIN_DOCS, SearchCertificate, mmr_select};
+use crate::engine::{
+    HybridMapSpec, OffsetScores, SCAN_PAR_MIN_DOCS, SearchCertificate, SparsePairs, mmr_select,
+};
 use crate::error::{Result, UltrafineError};
 use crate::filter::FilterExpr;
 use crate::quant::{FloatElem, in_row};
-use crate::sparse::{SlotScores, SparseVector};
+use crate::sparse::{HybridScores, SparseVector};
 use crate::threads::{INLINE, Threads, fan_out};
 use crate::types::{Metric, S_REF, TiePolicy};
 use std::collections::HashMap;
@@ -66,19 +68,25 @@ fn check_batch_dim(dim: usize, store_dim: usize) -> Result<()> {
     Ok(())
 }
 
-/// Each `dim`-wide row of `queries` as a unit query padded to `padded_dim`; a
+/// Each `dim`-wide row of `queries` as a unit query padded to `padded_dim` in one flat buffer; a
 /// `NonFiniteVector` index counts from the start of `queries`.
 fn prepare_batch_queries<T: FloatElem>(
     queries: &[T],
     dim: usize,
     padded_dim: usize,
-) -> Result<(Vec<Vec<i16>>, Vec<u64>)> {
-    queries
+) -> Result<(Vec<i16>, Vec<u64>)> {
+    let n = queries.len() / dim;
+    let mut padded = vec![0i16; n * padded_dim];
+    let mut norms = Vec::with_capacity(n);
+    for (row, (q, dst)) in queries
         .chunks_exact(dim)
+        .zip(padded.chunks_exact_mut(padded_dim))
         .enumerate()
-        .map(|(row, q)| T::prepare_unit_padded(q, padded_dim).map_err(|e| in_row(e, row, dim)))
-        .collect::<Result<Vec<_>>>()
-        .map(|pairs| pairs.into_iter().unzip())
+    {
+        let norm = T::prepare_unit_into(q, dst).map_err(|e| in_row(e, row, dim))?;
+        norms.push(norm);
+    }
+    Ok((padded, norms))
 }
 
 /// The bodies of the searches that [`read_api!`](super::view) puts on a store and a view.
@@ -211,23 +219,38 @@ pub(super) trait Searches: Versioned {
                 postings_scored: 0,
             });
         }
-        let (scores, sparse_max, postings_scored) = guard.sparse.scores_all(sparse);
+        let (scores, sparse_max, postings_scored) = match &cands {
+            OwnedCandidates::Bitmap(bm) => guard.sparse.scores_for_bitmap(sparse, bm),
+            OwnedCandidates::All | OwnedCandidates::DeadMask { .. } => {
+                let (s, max, p) = guard.sparse.scores_all(sparse);
+                (HybridScores::from(s), max, p)
+            }
+        };
         let tie = ById::new(&guard.slot_to_id, policy);
         let k = opts.k.min(total);
         let (q, mask) = (&q_padded, cands.as_mask(&guard.tombstones));
         let res = self.budget().run(opts.threads, |par| match &scores {
-            SlotScores::U32(v) => {
+            HybridScores::DenseU32 { base, scores: v } => {
                 let spec = |p, b| HybridMapSpec {
-                    sparse: &v[b..b + VectorPart::len(p)],
+                    sparse: OffsetScores::for_segment(v, *base, b, VectorPart::len(p)),
                     sparse_max,
                     w_dense,
                     w_sparse,
                 };
                 vectors.search(mask, spec, q, n_q, k, par, &tie)
             }
-            SlotScores::U64(v) => {
+            HybridScores::DenseU64 { base, scores: v } => {
                 let spec = |p, b| HybridMapSpec {
-                    sparse: &v[b..b + VectorPart::len(p)],
+                    sparse: OffsetScores::for_segment(v, *base, b, VectorPart::len(p)),
+                    sparse_max,
+                    w_dense,
+                    w_sparse,
+                };
+                vectors.search(mask, spec, q, n_q, k, par, &tie)
+            }
+            HybridScores::Sparse(pairs) => {
+                let spec = |p, b| HybridMapSpec {
+                    sparse: SparsePairs::for_segment(pairs, b, VectorPart::len(p)),
                     sparse_max,
                     w_dense,
                     w_sparse,
@@ -290,8 +313,9 @@ pub(super) trait Searches: Versioned {
         check_batch_dim(dim, store_dim)?;
         let padded_dim = guard.vectors.as_ref().unwrap().padded_dim();
         let (padded, q_norms) = prepare_batch_queries(queries, dim, padded_dim)?;
+        let q_slices: Vec<&[i16]> = padded.chunks_exact(padded_dim).collect();
         let results = self.budget().run(opts.threads, |t| {
-            guard.search_batch_padded(&padded, &q_norms, opts, t)
+            guard.search_batch_padded(&q_slices, &q_norms, opts, t)
         })?;
         for res in &results {
             self.telemetry().record(&res.cert);
@@ -360,11 +384,10 @@ pub(super) trait Searches: Versioned {
         check_batch_dim(dim, store_dim)?;
         let padded_dim = guard.vectors.as_ref().unwrap().padded_dim();
         let (padded, q_norms) = prepare_batch_queries(queries, dim, padded_dim)?;
-        let mut query_slots: Vec<Option<Vec<i16>>> = padded.into_iter().map(Some).collect();
 
-        struct PreparedGroup<'a> {
+        struct PreparedGroup<'a, 'q> {
             ix: Vec<usize>,
-            padded: Vec<Vec<i16>>,
+            padded: Vec<&'q [i16]>,
             q_norms: Vec<u64>,
             opts: SearchOptions,
             cands: OwnedCandidates<'a>,
@@ -387,7 +410,7 @@ pub(super) trait Searches: Versioned {
             let work = m.max(1) * ix.len();
             let group_padded = ix
                 .iter()
-                .map(|&i| query_slots[i].take().expect("every query is in one group"))
+                .map(|&i| &padded[i * padded_dim..(i + 1) * padded_dim])
                 .collect();
             let group_norms = ix.iter().map(|&i| q_norms[i]).collect();
             sized.push((
@@ -403,7 +426,7 @@ pub(super) trait Searches: Versioned {
             ));
         }
 
-        let run = |g: &PreparedGroup<'_>, threads: Threads| {
+        let run = |g: &PreparedGroup<'_, '_>, threads: Threads| {
             guard
                 .search_batch_padded_in(
                     &g.padded,
@@ -431,14 +454,14 @@ pub(super) trait Searches: Versioned {
 
             let wide_done = large.iter().map(|g| run(g, t)).collect::<Result<Vec<_>>>();
             let n = workers.min(small.len()).max(1);
-            let mut buckets: Vec<(usize, Vec<&PreparedGroup<'_>>)> =
+            let mut buckets: Vec<(usize, Vec<&PreparedGroup<'_, '_>>)> =
                 (0..n).map(|_| (0, Vec::new())).collect();
             for (w, g) in &small {
                 let b = buckets.iter_mut().min_by_key(|b| b.0).unwrap();
                 b.0 += *w;
                 b.1.push(*g);
             }
-            let per_bucket = |b: &(usize, Vec<&PreparedGroup<'_>>)| -> Result<Vec<_>> {
+            let per_bucket = |b: &(usize, Vec<&PreparedGroup<'_, '_>>)| -> Result<Vec<_>> {
                 let parts =
                     b.1.iter()
                         .map(|g| run(g, INLINE))

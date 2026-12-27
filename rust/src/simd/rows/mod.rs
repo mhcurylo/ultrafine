@@ -293,7 +293,12 @@ impl<'a> RowCodes<'a> {
             // SAFETY (all arms): a tier is only minted when the CPU has its features; the docs are
             // in range and `q` has the rows' group count.
             #[cfg(target_arch = "x86_64")]
-            TierKind::Avx512Vnni => unsafe { avx512::values(self, q, start, out) },
+            TierKind::Avx512Vnni => unsafe {
+                match width {
+                    EpilogueWidth::I32 => avx512::values::<true>(self, q, start, out),
+                    EpilogueWidth::I64 => avx512::values::<false>(self, q, start, out),
+                }
+            },
             #[cfg(target_arch = "x86_64")]
             TierKind::Avx512 | TierKind::Avx2 => unsafe { avx2::values(self, q, start, out) },
             #[cfg(target_arch = "aarch64")]
@@ -315,29 +320,66 @@ impl<'a> RowCodes<'a> {
         let _ = width;
     }
 
-    /// Stage-1 centres of docs `ids[..out.len()]`; later ids are hints for the prefetcher.
+    /// Stage-1 centres of docs `ids[..out.len()]`, whose `||d_hat||` are at most `max_d_hat_l2`;
+    /// later ids are hints for the prefetcher.
     ///
     /// # Panics
     /// When one of the ids is not a doc or `q` has another block count.
     #[inline]
-    pub fn gather_values(&self, tier: SimdTier, q: &RowQuery, ids: &[usize], out: &mut [i64]) {
+    pub fn gather_values(
+        &self,
+        tier: SimdTier,
+        q: &RowQuery,
+        max_d_hat_l2: u32,
+        ids: &[usize],
+        out: &mut [i64],
+    ) {
+        self.gather_values_in(tier, q, q.width(max_d_hat_l2), ids, out);
+    }
+
+    /// [`Self::gather_values`] for a width that is exact for `q` and the docs.
+    #[inline]
+    fn gather_values_in(
+        &self,
+        tier: SimdTier,
+        q: &RowQuery,
+        width: EpilogueWidth,
+        ids: &[usize],
+        out: &mut [i64],
+    ) {
         assert!(q.groups().len() == self.n_groups);
         assert!(ids[..out.len()].iter().all(|&id| id < self.len()));
         if let Some(start) = run_start(&ids[..out.len()]) {
-            return self.values_in(tier, q, EpilogueWidth::I64, start, out);
+            return self.values_in(tier, q, width, start, out);
         }
         match tier.kind() {
             // SAFETY (all arms): as in `values`; every scored id is a doc.
             #[cfg(target_arch = "x86_64")]
-            TierKind::Avx512Vnni => unsafe { avx512::gather_values(self, q, ids, out) },
+            TierKind::Avx512Vnni => unsafe {
+                match width {
+                    EpilogueWidth::I32 => avx512::gather_values::<true>(self, q, ids, out),
+                    EpilogueWidth::I64 => avx512::gather_values::<false>(self, q, ids, out),
+                }
+            },
             #[cfg(target_arch = "x86_64")]
             TierKind::Avx512 | TierKind::Avx2 => unsafe { avx2::gather_values(self, q, ids, out) },
             #[cfg(target_arch = "aarch64")]
-            TierKind::NeonI8mm => unsafe { neon::gather_values_i8mm(self, q, ids, out) },
+            TierKind::NeonI8mm => unsafe {
+                match width {
+                    EpilogueWidth::I32 => neon::gather_values_i8mm::<true>(self, q, ids, out),
+                    EpilogueWidth::I64 => neon::gather_values_i8mm::<false>(self, q, ids, out),
+                }
+            },
             #[cfg(target_arch = "aarch64")]
-            TierKind::NeonDotprod => unsafe { neon::gather_values_dotprod(self, q, ids, out) },
+            TierKind::NeonDotprod => unsafe {
+                match width {
+                    EpilogueWidth::I32 => neon::gather_values_dotprod::<true>(self, q, ids, out),
+                    EpilogueWidth::I64 => neon::gather_values_dotprod::<false>(self, q, ids, out),
+                }
+            },
             _ => scalar::gather_values(self, q, ids, out),
         }
+        let _ = width;
     }
 
     /// Stage-1 `(centre, error bound)` of docs `start..start + out.len()`.
@@ -372,6 +414,7 @@ impl<'a> RowCodes<'a> {
         &self,
         tier: SimdTier,
         q: &RowQuery,
+        max_d_hat_l2: u32,
         v_skip: i64,
         ids: &[usize],
         out: &mut [(i64, u64)],
@@ -380,7 +423,7 @@ impl<'a> RowCodes<'a> {
         for (i, out) in out.chunks_mut(MAX_DOCS).enumerate() {
             let ids = &ids[i * MAX_DOCS..];
             let vals = &mut vals[..out.len()];
-            self.gather_values(tier, q, ids, vals);
+            self.gather_values(tier, q, max_d_hat_l2, ids, vals);
             for ((o, &v), &id) in out.iter_mut().zip(&*vals).zip(ids) {
                 *o = if v < v_skip {
                     (i64::MIN, 0)
@@ -675,7 +718,9 @@ impl<'a> RowBatch<'a> {
                         Docs::From(s) => {
                             rows.values_in(self.tier, q, self.width, s, &mut out[..count]);
                         }
-                        Docs::Ids(ids) => rows.gather_values(self.tier, q, ids, &mut out[..count]),
+                        Docs::Ids(ids) => {
+                            rows.gather_values_in(self.tier, q, self.width, ids, &mut out[..count]);
+                        }
                     }
                 }
             }
@@ -693,10 +738,19 @@ impl<'a> RowBatch<'a> {
             },
             #[cfg(target_arch = "aarch64")]
             Table::Dotprod => unsafe {
-                if self.tier.kind() == TierKind::NeonI8mm {
-                    neon::batch_usdot(rows, &self.queries, docs, count, vals);
-                } else {
-                    neon::batch_dotprod(rows, &self.queries, docs, count, vals);
+                match (self.tier.kind() == TierKind::NeonI8mm, self.width) {
+                    (true, EpilogueWidth::I32) => {
+                        neon::batch_usdot::<true>(rows, &self.queries, docs, count, vals);
+                    }
+                    (true, EpilogueWidth::I64) => {
+                        neon::batch_usdot::<false>(rows, &self.queries, docs, count, vals);
+                    }
+                    (false, EpilogueWidth::I32) => {
+                        neon::batch_dotprod::<true>(rows, &self.queries, docs, count, vals);
+                    }
+                    (false, EpilogueWidth::I64) => {
+                        neon::batch_dotprod::<false>(rows, &self.queries, docs, count, vals);
+                    }
                 }
             },
         }

@@ -115,7 +115,7 @@ fn usmmla(mut acc: int32x4_t, a: uint8x16_t, b: int8x16_t) -> int32x4_t {
 macro_rules! define_doc_kernels {
     (
         $feature:literal, $dot:ident, $bias:literal,
-        $scan:ident, $one:ident, $values:ident, $gather_values:ident, $batch:ident, $batch_docs:ident
+        $scan:ident, $gather_pair:ident, $one:ident, $values:ident, $gather_values:ident, $batch:ident, $batch_docs:ident
     ) => {
         /// `N` consecutive docs against one query, in `i32` modulo `2^32` if `W32`, else in `i64`;
         /// hints what is [`SCAN_AHEAD`] of them into L2.
@@ -193,20 +193,99 @@ macro_rules! define_doc_kernels {
             v
         }
 
-        /// One doc against `Q` queries, exact in `i64`; hints the same offsets of the codes at
-        /// `ahead` if `PF`.
+        /// Two gathered docs against one query, in `i32` modulo `2^32` if `W32`, else in `i64`;
+        /// hints the same offsets of the codes at `ahead` into L1.
+        ///
+        /// # Safety
+        /// `c`, `m` and `q` hold `ng` groups.
+        #[target_feature(enable = $feature)]
+        #[inline]
+        unsafe fn $gather_pair<const W32: bool>(
+            ng: usize,
+            c: [*const u8; 2],
+            m: [*const i16; 2],
+            q: *const QueryGroup,
+            ahead: [*const u8; 2],
+        ) -> [i64; 2] {
+            let mut acc = [vdupq_n_s32(0); 2];
+            let mut lo = [vdupq_n_s64(0); 2];
+            let mut hi = [vdupq_n_s64(0); 2];
+            for g in 0..ng {
+                for p in ahead {
+                    hint_l1(p.wrapping_add(g * GROUP_CODES));
+                    #[cfg(not(target_vendor = "apple"))]
+                    hint_l1(p.wrapping_add(g * GROUP_CODES + 64));
+                }
+                // SAFETY: `g < ng`.
+                unsafe {
+                    let q = &*q.add(g);
+                    let load = |i: usize| vld1q_s8(q.codes.as_ptr().add(i * HALF));
+                    let codes = [
+                        load(0),
+                        load(1),
+                        load(2),
+                        load(3),
+                        load(4),
+                        load(5),
+                        load(6),
+                        load(7),
+                    ];
+                    let scales = vld1q_s32(q.scales.as_ptr());
+                    let sums = vld1q_s32(q.scaled_sums.as_ptr());
+                    for d in 0..2 {
+                        let c = c[d].add(g * GROUP_CODES);
+                        let part = |acc, i: usize| $dot(acc, vld1q_u8(c.add(i * HALF)), codes[i]);
+                        let block = |k: usize| part(part(vdupq_n_s32(0), k), k + GROUP_BLOCKS);
+                        let dot = vpaddq_s32(
+                            vpaddq_s32(block(0), block(1)),
+                            vpaddq_s32(block(2), block(3)),
+                        );
+                        let mut dot = vmulq_s32(dot, scales);
+                        if $bias != 0 {
+                            dot = vmlaq_n_s32(dot, sums, $bias);
+                        }
+                        let meta = vld1q_s16(m[d].add(g * GROUP_METAS));
+                        let zps = vmovl_s16(vget_low_s16(meta));
+                        let steps =
+                            vreinterpretq_s32_u32(vmovl_high_u16(vreinterpretq_u16_s16(meta)));
+                        if W32 {
+                            acc[d] = vmlaq_s32(acc[d], dot, steps);
+                            acc[d] = vmlaq_s32(acc[d], zps, sums);
+                        } else {
+                            lo[d] = vmlal_s32(lo[d], vget_low_s32(dot), vget_low_s32(steps));
+                            hi[d] = vmlal_high_s32(hi[d], dot, steps);
+                            lo[d] = vmlal_s32(lo[d], vget_low_s32(zps), vget_low_s32(sums));
+                            hi[d] = vmlal_high_s32(hi[d], zps, sums);
+                        }
+                    }
+                }
+            }
+            let mut v = [0i64; 2];
+            for d in 0..2 {
+                v[d] = if W32 {
+                    i64::from(vaddvq_s32(acc[d]))
+                } else {
+                    vaddvq_s64(vaddq_s64(lo[d], hi[d]))
+                };
+            }
+            v
+        }
+
+        /// One doc against `Q` queries, in `i32` modulo `2^32` if `W32`, else in `i64`; hints the
+        /// same offsets of the codes at `ahead` if `PF`.
         ///
         /// # Safety
         /// `c`, `m` and each of `qs` hold `ng` groups.
         #[target_feature(enable = $feature)]
         #[inline]
-        unsafe fn $one<const Q: usize, const PF: bool>(
+        unsafe fn $one<const Q: usize, const PF: bool, const W32: bool>(
             ng: usize,
             c: *const u8,
             m: *const i16,
             qs: [*const QueryGroup; Q],
             ahead: *const u8,
         ) -> [i64; Q] {
+            let mut acc = [vdupq_n_s32(0); Q];
             let mut lo = [vdupq_n_s64(0); Q];
             let mut hi = [vdupq_n_s64(0); Q];
             for g in 0..ng {
@@ -248,16 +327,25 @@ macro_rules! define_doc_kernels {
                         if $bias != 0 {
                             dot = vmlaq_n_s32(dot, sums, $bias);
                         }
-                        lo[i] = vmlal_s32(lo[i], vget_low_s32(dot), vget_low_s32(steps));
-                        hi[i] = vmlal_high_s32(hi[i], dot, steps);
-                        lo[i] = vmlal_s32(lo[i], vget_low_s32(zps), vget_low_s32(sums));
-                        hi[i] = vmlal_high_s32(hi[i], zps, sums);
+                        if W32 {
+                            acc[i] = vmlaq_s32(acc[i], dot, steps);
+                            acc[i] = vmlaq_s32(acc[i], zps, sums);
+                        } else {
+                            lo[i] = vmlal_s32(lo[i], vget_low_s32(dot), vget_low_s32(steps));
+                            hi[i] = vmlal_high_s32(hi[i], dot, steps);
+                            lo[i] = vmlal_s32(lo[i], vget_low_s32(zps), vget_low_s32(sums));
+                            hi[i] = vmlal_high_s32(hi[i], zps, sums);
+                        }
                     }
                 }
             }
             let mut v = [0i64; Q];
             for i in 0..Q {
-                v[i] = vaddvq_s64(vaddq_s64(lo[i], hi[i]));
+                v[i] = if W32 {
+                    i64::from(vaddvq_s32(acc[i]))
+                } else {
+                    vaddvq_s64(vaddq_s64(lo[i], hi[i]))
+                };
             }
             v
         }
@@ -288,28 +376,45 @@ macro_rules! define_doc_kernels {
 
         /// # Safety
         /// The CPU has the features, `ids[..out.len()]` are docs and `q` has the rows' groups.
+        /// `W32` only if [`EpilogueWidth::I32`](super::EpilogueWidth) holds for them.
         #[target_feature(enable = $feature)]
-        pub(super) unsafe fn $gather_values(
+        pub(super) unsafe fn $gather_values<const W32: bool>(
             rows: &RowCodes<'_>,
             q: &RowQuery,
             ids: &[usize],
             out: &mut [i64],
         ) {
-            let q = [q.groups().as_ptr()];
-            for (j, o) in out.iter_mut().enumerate() {
+            let ng = rows.n_groups;
+            let nm = ng * GROUP_METAS;
+            let q_ptr = q.groups().as_ptr();
+            let ahead = |j: usize| {
                 let (pc, pm) = rows.at(hinted(ids, j + GATHER_AHEAD));
-                hint_l1(pm.cast());
-                let (c, m) = rows.at(ids[j]);
-                // SAFETY: `ids[j]` is a doc.
-                [*o] = unsafe { $one::<1, true>(rows.n_groups, c, m, q, pc) };
+                hint_metas_l1(pm, nm);
+                pc
+            };
+            let (pairs, last) = out.as_chunks_mut::<2>();
+            let last_idx = 2 * pairs.len();
+            for (i, o) in pairs.iter_mut().enumerate() {
+                let j = 2 * i;
+                let ((c0, m0), (c1, m1)) = (rows.at(ids[j]), rows.at(ids[j + 1]));
+                let pc = [ahead(j), ahead(j + 1)];
+                // SAFETY: both `ids[j]` and `ids[j + 1]` are docs.
+                *o = unsafe { $gather_pair::<W32>(ng, [c0, c1], [m0, m1], q_ptr, pc) };
+            }
+            for o in last {
+                let pc = ahead(last_idx);
+                let (c, m) = rows.at(ids[last_idx]);
+                // SAFETY: `ids[last_idx]` is a doc.
+                [*o] = unsafe { $one::<1, true, W32>(ng, c, m, [q_ptr], pc) };
             }
         }
 
         /// # Safety
         /// The CPU has the features, `queries` have the rows' groups, the first
-        /// `count <= MAX_DOCS` of `docs` are docs.
+        /// `count <= MAX_DOCS` of `docs` are docs. `W32` only if
+        /// [`EpilogueWidth::I32`](super::EpilogueWidth) holds for every query.
         #[target_feature(enable = $feature)]
-        pub(super) unsafe fn $batch(
+        pub(super) unsafe fn $batch<const W32: bool>(
             rows: &RowCodes<'_>,
             queries: &[&RowQuery],
             docs: Docs<'_>,
@@ -319,9 +424,11 @@ macro_rules! define_doc_kernels {
             // SAFETY (both arms): the caller's contract.
             unsafe {
                 match docs {
-                    Docs::From(s) => $batch_docs::<false>(rows, queries, |j| s + j, count, vals),
+                    Docs::From(s) => {
+                        $batch_docs::<false, W32>(rows, queries, |j| s + j, count, vals)
+                    }
                     Docs::Ids(ids) => {
-                        $batch_docs::<true>(rows, queries, |j| hinted(ids, j), count, vals)
+                        $batch_docs::<true, W32>(rows, queries, |j| hinted(ids, j), count, vals)
                     }
                 }
             }
@@ -331,7 +438,7 @@ macro_rules! define_doc_kernels {
         /// As the batch function, for docs `id(0)..id(count - 1)`; `id` gives hints from `count` on.
         #[target_feature(enable = $feature)]
         #[inline]
-        unsafe fn $batch_docs<const PF: bool>(
+        unsafe fn $batch_docs<const PF: bool, const W32: bool>(
             rows: &RowCodes<'_>,
             queries: &[&RowQuery],
             id: impl Fn(usize) -> usize,
@@ -350,13 +457,17 @@ macro_rules! define_doc_kernels {
                     // SAFETY (all arms): `id` is a doc.
                     unsafe {
                         match qs.len() {
-                            1 => put(vals, j, $one::<1, PF>(ng, c, m, [q(0)], pc)),
-                            2 => put(vals, j, $one::<2, PF>(ng, c, m, [q(0), q(1)], pc)),
-                            3 => put(vals, j, $one::<3, PF>(ng, c, m, [q(0), q(1), q(2)], pc)),
+                            1 => put(vals, j, $one::<1, PF, W32>(ng, c, m, [q(0)], pc)),
+                            2 => put(vals, j, $one::<2, PF, W32>(ng, c, m, [q(0), q(1)], pc)),
+                            3 => put(
+                                vals,
+                                j,
+                                $one::<3, PF, W32>(ng, c, m, [q(0), q(1), q(2)], pc),
+                            ),
                             _ => put(
                                 vals,
                                 j,
-                                $one::<4, PF>(ng, c, m, [q(0), q(1), q(2), q(3)], pc),
+                                $one::<4, PF, W32>(ng, c, m, [q(0), q(1), q(2), q(3)], pc),
                             ),
                         }
                     }
@@ -377,6 +488,7 @@ define_doc_kernels!(
     usdot,
     0,
     scan_usdot,
+    gather_pair_usdot,
     one_usdot,
     values_i8mm,
     gather_values_i8mm,
@@ -388,6 +500,7 @@ define_doc_kernels!(
     sdot_shifted,
     128,
     scan_dotprod,
+    gather_pair_dotprod,
     one_dotprod,
     values_dotprod,
     gather_values_dotprod,

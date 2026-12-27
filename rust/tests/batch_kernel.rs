@@ -105,7 +105,7 @@ fn single_query_kernels_equal_the_reference() {
                 for len in [31, 32, 100, list.len()] {
                     let mut got = vec![(0, 0); len];
                     rows.view()
-                        .score_ids(tier, &q.row, i64::MIN, list, &mut got);
+                        .score_ids(tier, &q.row, u32::MAX, i64::MIN, list, &mut got);
                     let all: Vec<_> = list[..len].iter().map(|&d| want[d]).collect();
                     assert_eq!(got, all, "{tier:?} {n_blocks} {len}");
                 }
@@ -114,12 +114,20 @@ fn single_query_kernels_equal_the_reference() {
                 let mut got = vec![(0, 0); len];
                 no_allocs("score_ids", || {
                     rows.view()
-                        .score_ids(tier, &q.row, i64::MIN, &ids, &mut got);
+                        .score_ids(tier, &q.row, u32::MAX, i64::MIN, &ids, &mut got);
                 });
                 let all: Vec<_> = ids[..len].iter().map(|&d| want[d]).collect();
                 assert_eq!(got, all, "{tier:?} {n_blocks} {len}");
+                let mut vals = vec![0; len];
+                rows.view().gather_values(tier, &q.row, 0, &ids, &mut vals);
+                assert!(
+                    vals.iter()
+                        .map(|&v| v as i32)
+                        .eq(all.iter().map(|g| g.0 as i32)),
+                    "{tier:?} {n_blocks} {len} gather i32"
+                );
                 rows.view()
-                    .score_ids(tier, &q.row, v_skip, &ids[..len], &mut got);
+                    .score_ids(tier, &q.row, u32::MAX, v_skip, &ids[..len], &mut got);
                 let kept = |w: (i64, u64)| if w.0 < v_skip { (i64::MIN, 0) } else { w };
                 assert!(
                     got.iter()
@@ -337,9 +345,11 @@ fn kernels_stay_inside_their_slices() {
                     }
                 }
                 let mut out = AtEnd::new(&vec![0i64; n]);
-                v.gather_values(tier, q, ids, out.get_mut(n));
-                let centres = ids.iter().map(|&i| want0[i].0);
-                assert!(out.get_mut(n).iter().copied().eq(centres));
+                for max_norm in MAX_NORMS {
+                    v.gather_values(tier, q, max_norm, ids, out.get_mut(n));
+                    let centres = ids.iter().map(|&i| want0[i].0 as i32);
+                    assert!(out.get_mut(n).iter().map(|&v| v as i32).eq(centres));
+                }
                 let last = v.value_i16(tier, n - 1, q16, sums);
                 assert_eq!(last, rows.view().value_i16(tier, n - 1, q16, sums));
                 for (nq, max_norm) in (1..=MAX_BATCH_Q).flat_map(|q| MAX_NORMS.map(|m| (q, m))) {
@@ -462,10 +472,10 @@ fn kernels_reject_out_of_range_inputs_on_every_tier() {
             v.score(tier, &q.row, 0, usize::MAX, &mut out)
         });
         panics("id past the end", || {
-            v.score_ids(tier, &q.row, i64::MIN, &[3, 20], &mut out)
+            v.score_ids(tier, &q.row, 0, i64::MIN, &[3, 20], &mut out)
         });
         panics("too few ids", || {
-            v.score_ids(tier, &q.row, i64::MIN, &[3], &mut out)
+            v.score_ids(tier, &q.row, 0, i64::MIN, &[3], &mut out)
         });
         panics("query of other rows", || {
             v.score(tier, &other.row, 0, 0, &mut out)
@@ -475,7 +485,7 @@ fn kernels_reject_out_of_range_inputs_on_every_tier() {
         panics("i16 blocks", || v.value_i16(tier, 0, &q16[..128], &[32; 4]));
         // Ids past the scored ones are only hints.
         let ids = [3, 4, 20, usize::MAX, 1 << 60];
-        v.score_ids(tier, &q.row, i64::MIN, &ids, &mut out);
+        v.score_ids(tier, &q.row, 0, i64::MIN, &ids, &mut out);
         panics("batch size", || RowBatch::new(tier, many.into_iter(), 0));
         for nq in [1, 2, MAX_BATCH_Q] {
             let batch = RowBatch::new(tier, many[..nq].iter().copied(), 0);

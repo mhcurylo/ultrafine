@@ -553,7 +553,7 @@ impl StoreInner {
     /// one shared engine batch scan. Each result is identical to `search_padded` on that query.
     pub(super) fn search_batch_padded(
         &self,
-        queries: &[Vec<i16>],
+        queries: &[&[i16]],
         q_norms: &[u64],
         opts: &SearchOptions,
         threads: Threads,
@@ -571,7 +571,7 @@ impl StoreInner {
     /// [`Self::search_batch_padded`] over pre-resolved candidate `mask`.
     pub(super) fn search_batch_padded_in(
         &self,
-        queries: &[Vec<i16>],
+        queries: &[&[i16]],
         q_norms: &[u64],
         opts: &SearchOptions,
         threads: Threads,

@@ -122,13 +122,15 @@ unsafe fn one(
     _mm_cvtsi128_si64(_mm_add_epi64(s, _mm_unpackhi_epi64(s, s)))
 }
 
-/// [`one`] for 4 docs at once; hints the lines `ahead(0..ng * HINTS)`.
+/// [`one`] for 4 docs at once, in `i32` modulo `2^32` if `W32`, else in `i64`; hints the lines
+/// `ahead(0..ng * HINTS)`.
 ///
 /// # Safety
-/// `at(0..4)` are the codes and metadata of docs, and they and `q` hold `ng` groups.
+/// `at(0..4)` are the codes and metadata of docs, and they and `q` hold `ng` groups. `W32` only
+/// if [`EpilogueWidth::I32`](super::EpilogueWidth) holds for them.
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
 #[inline]
-unsafe fn one_by_four(
+unsafe fn one_by_four<const W32: bool>(
     ng: usize,
     at: impl Fn(usize) -> (*const u8, *const i16),
     q: *const QueryGroup,
@@ -141,11 +143,13 @@ unsafe fn one_by_four(
             at[3], at[3], at[3], at[3],
         )
     };
-    let (scale_order, sum_order) = (per_lane(SCALE_AT), per_lane(SUM_AT));
+    let scale_order = per_lane(SCALE_AT);
+    let sum_order = per_lane(if W32 { SUM_AT.map(|i| i + 1) } else { SUM_AT });
     let (zp_order, step_order) = meta_orders();
-    // To the high half of each dword, from where the shift extends the sign.
-    let zp_order = _mm512_slli_epi32::<16>(zp_order);
-    // Lane = block, 64-bit elements = docs 0 and 2, docs 1 and 3.
+    // For `!W32`, move `zp` to the high half of each dword so the arithmetic shift sign-extends it.
+    let zp_order_hi = _mm512_slli_epi32::<16>(zp_order);
+    // Lane = block; `W32`: 32-bit doc `0..3` per lane. `!W32`: 64-bit docs 0 and 2, docs 1 and 3.
+    let mut acc = _mm512_setzero_si512();
     let (mut even, mut odd) = (_mm512_setzero_si512(), _mm512_setzero_si512());
     for g in 0..ng {
         for l in 0..HINTS {
@@ -164,21 +168,40 @@ unsafe fn one_by_four(
             };
             let dot = fold_partials(dp(0), dp(1), dp(2), dp(3));
             let z = metas_of(&at, g);
-            let zps = _mm512_maskz_permutexvar_epi16(0xAAAA_AAAA, zp_order, z);
-            let zps = _mm512_srai_epi32::<16>(zps);
             let steps = _mm512_maskz_permutexvar_epi16(0x5555_5555, step_order, z);
             let own = |p: &[i32; 8]| _mm512_castsi256_si512(_mm256_load_si256(p.as_ptr().cast()));
             let scales = _mm512_permutexvar_epi32(scale_order, own(&q.scales));
             let sums = _mm512_permutexvar_epi32(sum_order, own(&q.scaled_sums));
-            // `65535 * 259 < 2^31`.
-            let weight = _mm512_mullo_epi32(steps, scales);
-            let up = |x| _mm512_srli_epi64::<32>(x);
-            let term = |dot, weight, zps| {
-                _mm512_add_epi64(_mm512_mul_epi32(dot, weight), _mm512_mul_epi32(zps, sums))
-            };
-            even = _mm512_add_epi64(even, term(dot, weight, zps));
-            odd = _mm512_add_epi64(odd, term(up(dot), up(weight), up(zps)));
+            if W32 {
+                // `zps` has `zp` in low 16 bits and `0` in high 16 bits; `sums` holds raw `i16`
+                // block sums in low 16 bits, so `dpwssd` adds `zp * sum` mod `2^32`.
+                let zps = _mm512_maskz_permutexvar_epi16(0x5555_5555, zp_order, z);
+                let term = _mm512_dpwssd_epi32(_mm512_mullo_epi32(dot, steps), zps, sums);
+                acc = _mm512_add_epi32(acc, _mm512_mullo_epi32(term, scales));
+            } else {
+                let zps = _mm512_maskz_permutexvar_epi16(0xAAAA_AAAA, zp_order_hi, z);
+                let zps = _mm512_srai_epi32::<16>(zps);
+                // `65535 * 259 < 2^31`.
+                let weight = _mm512_mullo_epi32(steps, scales);
+                let up = |x| _mm512_srli_epi64::<32>(x);
+                let term = |dot, weight, zps| {
+                    _mm512_add_epi64(_mm512_mul_epi32(dot, weight), _mm512_mul_epi32(zps, sums))
+                };
+                even = _mm512_add_epi64(even, term(dot, weight, zps));
+                odd = _mm512_add_epi64(odd, term(up(dot), up(weight), up(zps)));
+            }
         }
+    }
+    if W32 {
+        let s256 = _mm256_add_epi32(
+            _mm512_castsi512_si256(acc),
+            _mm512_extracti64x4_epi64::<1>(acc),
+        );
+        let s128 = _mm_add_epi32(
+            _mm256_castsi256_si128(s256),
+            _mm256_extracti128_si256::<1>(s256),
+        );
+        return _mm256_cvtepi32_epi64(s128);
     }
     let (x, y) = (
         _mm512_unpacklo_epi64(even, odd),
@@ -196,8 +219,14 @@ unsafe fn one_by_four(
 
 /// # Safety
 /// The CPU has the features, `start..start + out.len()` are docs and `q` has the rows' groups.
+/// `W32` only if [`EpilogueWidth::I32`](super::EpilogueWidth) holds for them.
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
-pub(super) unsafe fn values(rows: &RowCodes<'_>, q: &RowQuery, start: usize, out: &mut [i64]) {
+pub(super) unsafe fn values<const W32: bool>(
+    rows: &RowCodes<'_>,
+    q: &RowQuery,
+    start: usize,
+    out: &mut [i64],
+) {
     let ng = rows.n_groups;
     let q = q.groups().as_ptr();
     let (nc, nm) = (ng * GROUP_CODES, ng * GROUP_METAS);
@@ -212,7 +241,7 @@ pub(super) unsafe fn values(rows: &RowCodes<'_>, q: &RowQuery, start: usize, out
             let at = |d| (c.wrapping_add(d * nc), m.wrapping_add(d * nm));
             // SAFETY: the 4 docs are in range; `o` has 4 elements.
             unsafe {
-                let v = one_by_four(ng, at, q, |l| c.wrapping_add(next.0 + l * 64));
+                let v = one_by_four::<W32>(ng, at, q, |l| c.wrapping_add(next.0 + l * 64));
                 _mm256_storeu_si256(o.as_mut_ptr().cast(), v);
             }
             done += DOCS;
@@ -228,9 +257,10 @@ pub(super) unsafe fn values(rows: &RowCodes<'_>, q: &RowQuery, start: usize, out
 }
 
 /// # Safety
-/// The CPU has the features, `ids[..out.len()]` are docs and `q` has the rows' groups.
+/// The CPU has the features, `ids[..out.len()]` are docs and `q` has the rows' groups. `W32` only
+/// if [`EpilogueWidth::I32`](super::EpilogueWidth) holds for them.
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
-pub(super) unsafe fn gather_values(
+pub(super) unsafe fn gather_values<const W32: bool>(
     rows: &RowCodes<'_>,
     q: &RowQuery,
     ids: &[usize],
@@ -251,7 +281,7 @@ pub(super) unsafe fn gather_values(
         let pc = [0, 1, 2, 3].map(|d| ahead(j + d));
         // SAFETY: the scored ids are docs; `o` has 4 elements.
         unsafe {
-            let v = one_by_four(ng, |d| at[d], q, |l| line_of(pc, l));
+            let v = one_by_four::<W32>(ng, |d| at[d], q, |l| line_of(pc, l));
             _mm256_storeu_si256(o.as_mut_ptr().cast(), v);
         }
     }
