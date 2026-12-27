@@ -213,4 +213,35 @@ theorem MetricKind.step_fits (m : MetricKind) {s R B e rq2 : Nat} {v cq : Int}
       rw [int_add_assoc] at h3
       exact h3
 
+/-- Cosine (identity map) `i64` range: for `dim ≤ 2^24` (`MAX_DIM`), `|D| ≤ dim · 2^30`, and
+    `e ≤ 2^49`, both endpoints `v ± e` lie in `[-2^55, 2^55]`, well inside `i64`. -/
+theorem cosine_interval_fits_i64 {v D : Int} {e dim : Nat}
+    (hD : tvContains ⟨v, e⟩ D) (hDim : dim ≤ 2 ^ 24)
+    (hDot : D.natAbs ≤ dim * 2 ^ 30) (hErr : e ≤ 2 ^ 49) :
+    -Int.ofNat (2 ^ 55) ≤ v - Int.ofNat e ∧ v + Int.ofNat e ≤ Int.ofNat (2 ^ 55) := by
+  have hU : D.natAbs ≤ 2 ^ 54 :=
+    Nat.le_trans hDot (Nat.le_trans (Nat.mul_le_mul_right (2 ^ 30) hDim)
+      (Nat.le_of_eq (nat_pow_add 2 24 30).symm))
+  have h := stage1_range hD hU hErr
+  have h50le54 : 50 ≤ 54 :=
+    Nat.le_trans (Nat.le_succ 50) (Nat.le_trans (Nat.le_succ 51)
+      (Nat.le_trans (Nat.le_succ 52) (Nat.le_succ 53)))
+  have hbound : 2 ^ 54 + 2 * 2 ^ 49 ≤ 2 ^ 55 := by
+    have h1 : 2 * 2 ^ 49 = 2 ^ 50 := by
+      rw [Nat.mul_comm, ← Nat.pow_succ]
+    have h2 : 2 ^ 50 ≤ 2 ^ 54 := Nat.pow_le_pow_right (Nat.succ_pos 1) h50le54
+    have h3 : 2 ^ 54 + 2 ^ 54 = 2 ^ 55 := by
+      rw [← Nat.two_mul, Nat.mul_comm, ← Nat.pow_succ]
+    rw [h1, ← h3]
+    exact Nat.add_le_add_left h2 (2 ^ 54)
+  refine ⟨?_, int_le_trans h.1 (int_ofNat_le_ofNat hbound)⟩
+  have hlo := int_le_trans h.2 (int_add_le_add_left (int_ofNat_le_ofNat hbound) v)
+  have h1 := int_add_le_add_right hlo (-Int.ofNat e)
+  rw [int_add_comm (Int.ofNat e), neg_add_self, int_add_assoc, int_add_comm (Int.ofNat (2 ^ 55)),
+    ← int_add_assoc] at h1
+  have h2 := int_add_le_add_right h1 (-Int.ofNat (2 ^ 55))
+  rw [int_zero_add, int_add_assoc, int_add_comm (Int.ofNat (2 ^ 55)), neg_add_self, int_add_zero]
+    at h2
+  exact h2
+
 end Ultrafine

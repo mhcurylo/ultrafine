@@ -999,6 +999,47 @@ pub mod lean_bridge {
         (b.min_norm, b.max_norm, b.min_n2_u, skip)
     }
 
+    /// Merged bounds (`BlockBound::over`, used by `IntMap::push_ids`) across multiple blocks of
+    /// docs `(N, U)`, and whether a tile whose upper ends are at most `d` is dropped (`--mode
+    /// block`, Lean `BlockOk` / `Spec.block_over_covers`).
+    #[must_use]
+    pub fn block_over_step(
+        l2: bool,
+        a: i64,
+        blocks: &[&[(u64, u32)]],
+        shift: u32,
+        d: i64,
+        cut: i64,
+    ) -> (u64, u64, i128, bool) {
+        let per_block: Vec<BlockBound> = blocks
+            .iter()
+            .map(|docs| BlockBound::of(&recs_of(docs)))
+            .collect();
+        let all = BlockBound::over(&per_block);
+        let tau = skip_threshold(cut, shift);
+        let (recs, bounds) = (&[][..], &[][..]);
+        let skip = if l2 {
+            IntMap::<true> {
+                recs,
+                bounds,
+                all,
+                a,
+                shift,
+            }
+            .skips_block(all, d, tau)
+        } else {
+            IntMap::<false> {
+                recs,
+                bounds,
+                all,
+                a,
+                shift,
+            }
+            .skips_block(all, d, tau)
+        };
+        (all.min_norm, all.max_norm, all.min_n2_u, skip)
+    }
+
     /// The centre below which the cosine scan skips a doc at cutoff `cut` when no error bound
     /// exceeds `e_max` (`--mode cosine-skip`, Lean `lazyVThresh`, `Guard/Streaming.lean`).
     #[must_use]
@@ -1102,6 +1143,54 @@ pub mod lean_bridge {
         };
         let rows = stage1.into_iter().enumerate().map(row).collect();
         Ok((shift_of(&map), rows))
+    }
+
+    /// One doc's exact and quantized vectors, L2 norm bounds, and Stage-1 / Stage-1.5 intervals.
+    #[derive(Debug, Clone)]
+    pub struct DotL2Row {
+        pub q_padded: Vec<i16>,
+        pub q_hat: Vec<i32>,
+        pub d_padded: Vec<i16>,
+        pub d_hat: Vec<i32>,
+        pub q_l2: u64,
+        pub r_l2: u32,
+        pub q_res_l2: u64,
+        pub d_hat_l2: u32,
+        pub stage1: (i64, u64),
+        pub stage15: (i64, u64),
+    }
+
+    /// `--mode dot-l2`: per-doc exact and quantized vectors, L2 norm bounds, and Stage-1 /
+    /// Stage-1.5 intervals for `q_i16` over every doc of `index`.
+    ///
+    /// # Errors
+    /// As [`VerifiedIndex::search_i16`].
+    pub fn dot_l2_rows(index: &VerifiedIndex, q_i16: &[i16]) -> Result<Vec<DotL2Row>> {
+        let stage1 = index.tracked_scores_i16(q_i16)?;
+        let q_padded = index.pad_i16_query(q_i16)?;
+        let prepared = index.prepare_query(&q_padded);
+        let q_hat = prepared.codes.unpack_hat(index.n_blocks);
+        let view = index.rows.view();
+        let mut scratch = vec![0i16; index.padded_dim];
+        let mut out = Vec::with_capacity(index.n_docs);
+        for (d, s1) in stage1.into_iter().enumerate() {
+            let d_padded = index.exact_doc_slice(d, &mut scratch).to_vec();
+            let d_hat = view.unpack_hat(d, index.n_blocks);
+            let stage15 = index.score_doc_i16_tracked(d, &q_padded, &prepared);
+            out.push(DotL2Row {
+                q_padded: q_padded.clone(),
+                q_hat: q_hat.clone(),
+                d_padded,
+                d_hat,
+                q_l2: prepared.q_l2,
+                r_l2: index.rows.r_l2[d],
+                q_res_l2: prepared.q_res_l2,
+                d_hat_l2: index.rows.d_hat_l2[d],
+                stage1: s1,
+                stage15,
+            });
+        }
+        Ok(out)
     }
 
     /// Tiles that the unfiltered Dot (`l2 == false`) or L2 scan of docs `(N, U)` with Stage-1

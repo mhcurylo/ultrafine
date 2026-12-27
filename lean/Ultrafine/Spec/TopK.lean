@@ -166,9 +166,10 @@ example (k : Nat) (tau sigma : Int) (scores : List TrackedVal) :
 
 /-! ## Threshold selection
 
-`topDescAux cap [] xs`: the `cap` largest values of `xs`, descending. `tau` is the `k`-th
-largest lower bound; `sigma` is the `(k+1)`-th largest upper bound, or below every lower bound
-when there are at most `k` documents. With `k = 0` or an empty list, `listLast 0 [] = 0`.
+`topDescAux cap [] xs`: the `cap` largest values of `xs`, descending. For `k > 0` and non-empty
+`scores`, `tau` is the `k`-th largest lower bound and `sigma` is the `(k+1)`-th largest upper
+bound, or `minInt los - 1` when `scores.length ≤ k`. When `k = 0` or `scores = []`, both classes
+and both thresholds are empty / zero.
 -/
 
 example (v : Int) : insertTopDesc 0 v [] = [] := rfl
@@ -192,16 +193,21 @@ example (acc x : Int) (xs : List Int) :
 example : minInt [] = 0 := rfl
 example (x : Int) (xs : List Int) : minInt (x :: xs) = minIntAux x xs := rfl
 
-example (k : Nat) (scores : List TrackedVal) :
-    certifyTopK k scores =
-      (let los := scores.map TrackedVal.lo
+example (scores : List TrackedVal) :
+    certifyTopK 0 scores = { sureWinners := [], boundary := [], tau := 0, sigma := 0 } := rfl
+example (k : Nat) :
+    certifyTopK (k + 1) [] = { sureWinners := [], boundary := [], tau := 0, sigma := 0 } := rfl
+example (k : Nat) (s : TrackedVal) (ss : List TrackedVal) :
+    certifyTopK (k + 1) (s :: ss) =
+      (let scores := s :: ss
+       let los := scores.map TrackedVal.lo
        let his := scores.map TrackedVal.hi
-       let topLo := topDescAux k [] los
-       let topHi := topDescAux (k + 1) [] his
+       let topLo := topDescAux (k + 1) [] los
+       let topHi := topDescAux (k + 2) [] his
        let tau := listLast 0 topLo
        let sigma :=
-         if _ : scores.length ≤ k then minInt los - 1 else listLast 0 topHi
-       certifyTopKWithThresholds k tau sigma scores) := rfl
+         if _ : scores.length ≤ k + 1 then minInt los - 1 else listLast 0 topHi
+       certifyTopKWithThresholds (k + 1) tau sigma scores) := rfl
 
 /-! ## Headline theorems: top-1 -/
 
@@ -262,6 +268,35 @@ theorem topk_tie_class_complete (k : Nat) (scores : List TrackedVal) (trues : Li
     Mem i (certifyTopK k scores).sureWinners ∨ Mem i (certifyTopK k scores).boundary :=
   tie_class_complete k scores trues hpw i ti hat hgt
 
+/-- Threshold-agnostic sure-winner soundness: holds for any `(tau, sigma)`. -/
+theorem topk_with_thresholds_winners_sound (k : Nat) (tau sigma : Int)
+    (scores : List TrackedVal) (trues : List Int)
+    (hpw : PointwiseContains scores trues)
+    (i : Nat) (ti : Int) (hat : AtIdx trues i ti)
+    (hmem : Mem i (certifyTopKWithThresholds k tau sigma scores).sureWinners) :
+    countTrueGe ti trues ≤ k :=
+  certifyTopKWithThresholds_winners_sound k tau sigma scores trues hpw i ti hat hmem
+
+/-- Threshold-agnostic pruned soundness: holds for any `(tau, sigma)`. -/
+theorem topk_with_thresholds_pruned_sound (k : Nat) (tau sigma : Int)
+    (scores : List TrackedVal) (trues : List Int)
+    (hpw : PointwiseContains scores trues)
+    (j : Nat) (tj : Int) (hat : AtIdx trues j tj)
+    (hnw : ¬ Mem j (certifyTopKWithThresholds k tau sigma scores).sureWinners)
+    (hnb : ¬ Mem j (certifyTopKWithThresholds k tau sigma scores).boundary) :
+    k ≤ countTrueGt tj trues :=
+  certifyTopKWithThresholds_pruned_sound k tau sigma scores trues hpw j tj hat hnw hnb
+
+/-- At `k = 0`, `certifyTopK` returns empty classes and zero thresholds. -/
+theorem topk_zero (scores : List TrackedVal) :
+    certifyTopK 0 scores = { sureWinners := [], boundary := [], tau := 0, sigma := 0 } :=
+  certifyTopK_zero scores
+
+/-- On an empty score list, `certifyTopK` returns empty classes and zero thresholds. -/
+theorem topk_nil (k : Nat) :
+    certifyTopK k [] = { sureWinners := [], boundary := [], tau := 0, sigma := 0 } :=
+  certifyTopK_nil k
+
 /-- A document in an exact tie that straddles position `k` (fewer than `k` strictly better,
     at least `k + 1` at least as good) is a boundary document, never a sure winner. The id
     tie-break is applied after exact rescoring, outside this certificate. -/
@@ -271,5 +306,12 @@ theorem topk_tie_class_survives (k : Nat) (scores : List TrackedVal) (trues : Li
     (hge : k + 1 ≤ countTrueGe ti trues) (hgt : countTrueGt ti trues < k) :
     ¬ Mem i (certifyTopK k scores).sureWinners ∧ Mem i (certifyTopK k scores).boundary :=
   tie_class_survives k scores trues hpw i ti hat hge hgt
+
+/-- Dot / L2 / hybrid: a sure winner's whole tie class fits inside the top `k`. -/
+theorem metric_winner_class_sound (P k : Nat) (scores : List TrackedVal) (keys floors : List Int)
+    (hpw : PointwiseContains scores floors) (hf : FloorOf P keys floors)
+    (i : Nat) (Ki : Int) (hat : AtIdx keys i Ki) (hw : Mem i (certifyTopK k scores).sureWinners) :
+    countTrueGe Ki keys ≤ k :=
+  metric_winner_class_fits P k scores keys floors hpw hf i Ki hat hw
 
 end Ultrafine.Spec

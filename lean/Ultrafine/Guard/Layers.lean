@@ -107,6 +107,120 @@ theorem layeredPlan_sound {α : Type} (f : α → Bool) :
     layeredPlan_sound f ls (overlay p l.touched (planOf f l.val)) (overrideVal l m) hrest
       (overlay_step f l p m hl hp) s
 
+/-! ### Three-valued plans (`MetaLayers::evaluate`) -/
+
+/-- Three-valued filter plan (`EvalPlan`): `definite` slots match without payload reads;
+    `uncertain` slots must be verified against the payload; slots in neither do not match. -/
+structure Plan3 where
+  definite : Nat → Bool
+  uncertain : Nat → Bool
+
+/-- `definite` and `uncertain` are disjoint. -/
+def Plan3.Disjoint (p : Plan3) : Prop :=
+  ∀ s, ¬ (p.definite s = true ∧ p.uncertain s = true)
+
+/-- Three-valued soundness with respect to `planOf f m`. -/
+def Plan3.Sound {α : Type} (f : α → Bool) (m : Nat → Option α) (p : Plan3) : Prop :=
+  ∀ s, (p.definite s = true → planOf f m s = true) ∧
+    (p.definite s = false → p.uncertain s = false → planOf f m s = false)
+
+/-- Componentwise `(below − touched) ∪ layer` on both `definite` and `uncertain`. -/
+def overlay3 (below : Plan3) (touched : Nat → Bool) (layer : Plan3) : Plan3 :=
+  ⟨overlay below.definite touched layer.definite, overlay below.uncertain touched layer.uncertain⟩
+
+/-- Fold `overlay3` over a stack of layers using per-layer evaluator `eval`. -/
+def layeredPlan3 {α : Type} (eval : (Nat → Option α) → Plan3) :
+    Plan3 → List (Layer α) → Plan3
+  | p, [] => p
+  | p, l :: ls => layeredPlan3 eval (overlay3 p l.touched (eval l.val)) ls
+
+/-- Every layer's `definite` and `uncertain` sets lie inside its touched slots. -/
+def Confined3 {α : Type} (eval : (Nat → Option α) → Plan3) : List (Layer α) → Prop
+  | [] => True
+  | l :: ls =>
+      (∀ s, ((eval l.val).definite s = true → l.touched s = true) ∧
+        ((eval l.val).uncertain s = true → l.touched s = true)) ∧
+      Confined3 eval ls
+
+theorem overlay3_step {α : Type} (f : α → Bool) (l : Layer α) (p lp : Plan3)
+    (m : Nat → Option α)
+    (hpd : p.Disjoint) (hps : p.Sound f m)
+    (hld : lp.Disjoint) (hls : lp.Sound f l.val)
+    (hc : ∀ s, (lp.definite s = true → l.touched s = true) ∧
+      (lp.uncertain s = true → l.touched s = true)) :
+    (overlay3 p l.touched lp).Disjoint ∧ (overlay3 p l.touched lp).Sound f (overrideVal l m) := by
+  have evalAt : ∀ s,
+      (l.touched s = true →
+        (overlay3 p l.touched lp).definite s = lp.definite s ∧
+        (overlay3 p l.touched lp).uncertain s = lp.uncertain s) ∧
+      (l.touched s = false →
+        (overlay3 p l.touched lp).definite s = p.definite s ∧
+        (overlay3 p l.touched lp).uncertain s = p.uncertain s) := by
+    intro s
+    constructor
+    · intro ht
+      change overlay p.definite l.touched lp.definite s = _ ∧
+        overlay p.uncertain l.touched lp.uncertain s = _
+      unfold overlay
+      rw [ht]
+      constructor
+      · cases p.definite s <;> rfl
+      · cases p.uncertain s <;> rfl
+    · intro ht
+      have hd0 : lp.definite s = false := by
+        cases h : lp.definite s with
+        | false => rfl
+        | true => exact Bool.noConfusion (ht.symm.trans ((hc s).1 h))
+      have hu0 : lp.uncertain s = false := by
+        cases h : lp.uncertain s with
+        | false => rfl
+        | true => exact Bool.noConfusion (ht.symm.trans ((hc s).2 h))
+      change overlay p.definite l.touched lp.definite s = _ ∧
+        overlay p.uncertain l.touched lp.uncertain s = _
+      unfold overlay
+      rw [ht, hd0, hu0]
+      constructor
+      · cases p.definite s <;> rfl
+      · cases p.uncertain s <;> rfl
+  constructor
+  · intro s ⟨hd, hu⟩
+    cases ht : l.touched s with
+    | true =>
+      have e := (evalAt s).1 ht
+      rw [e.1] at hd; rw [e.2] at hu
+      exact hld s ⟨hd, hu⟩
+    | false =>
+      have e := (evalAt s).2 ht
+      rw [e.1] at hd; rw [e.2] at hu
+      exact hpd s ⟨hd, hu⟩
+  · intro s
+    cases ht : l.touched s with
+    | true =>
+      have e := (evalAt s).1 ht
+      have hv : planOf f (overrideVal l m) s = planOf f l.val s := by
+        unfold planOf; rw [overrideVal_true m ht]
+      rw [e.1, e.2, hv]
+      exact hls s
+    | false =>
+      have e := (evalAt s).2 ht
+      have hv : planOf f (overrideVal l m) s = planOf f m s := by
+        unfold planOf; rw [overrideVal_false m ht]
+      rw [e.1, e.2, hv]
+      exact hps s
+
+/-- Layered three-valued evaluation preserves disjointness and soundness over `readLayers`. -/
+theorem layeredPlan3_sound {α : Type} (f : α → Bool) (eval : (Nat → Option α) → Plan3)
+    (heval : ∀ v, (eval v).Disjoint ∧ (eval v).Sound f v) :
+    ∀ (ls : List (Layer α)) (p : Plan3) (m : Nat → Option α),
+      Confined3 eval ls → p.Disjoint → p.Sound f m →
+      (layeredPlan3 eval p ls).Disjoint ∧ (layeredPlan3 eval p ls).Sound f (readLayers m ls)
+  | [], _, _, _, hpd, hps => ⟨hpd, hps⟩
+  | l :: ls, p, m, ⟨hc, hrest⟩, hpd, hps =>
+    let ⟨hld, hls⟩ := heval l.val
+    let ⟨hd', hs'⟩ := overlay3_step f l p (eval l.val) m hpd hps hld hls hc
+    layeredPlan3_sound f eval heval ls (overlay3 p l.touched (eval l.val)) (overrideVal l m)
+      hrest hd' hs'
+
 /-! ### Top `k` with ties over disjoint layers -/
 
 /-- The number of slots in `xs` scoring at least `t`. -/
@@ -442,5 +556,26 @@ theorem exactLayers_all (score : Nat → Nat) (k : Nat) :
   | p :: ps => by
     show p ++ layersAll (exactLayers score k ps) = p ++ concatAll ps
     rw [exactLayers_all score k ps]
+
+/-- Positive-scoring slots (`score s > 0`), matching `SparseIndex::scored`. -/
+def posSlots (score : Nat → Nat) (xs : List Nat) : List Nat :=
+  keepIf (fun s => Nat.blt 0 (score s)) xs
+
+theorem concatAll_map_posSlots (score : Nat → Nat) :
+    ∀ ps : List (List Nat), concatAll (ps.map (posSlots score)) = posSlots score (concatAll ps)
+  | [] => rfl
+  | p :: ps => by
+    show posSlots score p ++ concatAll (ps.map (posSlots score)) =
+      posSlots score (p ++ concatAll ps)
+    rw [concatAll_map_posSlots score ps]
+    exact (keepIf_append (fun s => Nat.blt 0 (score s)) p (concatAll ps)).symm
+
+/-- Taking each layer's top `k` with ties over its positive-scoring slots and merging equals the
+    top `k` with ties over all positive-scoring slots. -/
+theorem layered_topTies_pos_exact (score : Nat → Nat) (k : Nat) (ps : List (List Nat)) :
+    topTies score k (layersCands (exactLayers score k (ps.map (posSlots score)))) =
+      topTies score k (posSlots score (concatAll ps)) := by
+  rw [topTies_cands score k _ (exactLayers_covers score k _), exactLayers_all,
+    concatAll_map_posSlots]
 
 end Ultrafine

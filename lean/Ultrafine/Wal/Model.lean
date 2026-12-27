@@ -518,15 +518,22 @@ theorem expiredIds_sound {Id Vec Pl : Type} [DecidableEq Id] (alive : Nat → Pl
   | nil => intro h; cases h
   | cons k' ks ih =>
     intro h
-    unfold expiredIds at h
+    change k ∈ (match lookup s k' with
+      | some r => match alive t r.2 with
+        | true => expiredIds alive t s ks
+        | false => k' :: expiredIds alive t s ks
+      | none => expiredIds alive t s ks) at h
     cases hl : lookup s k' with
     | none => rw [hl] at h; exact ih h
     | some r =>
       rw [hl] at h
-      dsimp only at h
       cases ha : alive t r.2 with
-      | true => rw [ha] at h; exact ih h
+      | true =>
+        change k ∈ (match alive t r.2 with | true => expiredIds alive t s ks | false => k' :: expiredIds alive t s ks) at h
+        rw [ha] at h
+        exact ih h
       | false =>
+        change k ∈ (match alive t r.2 with | true => expiredIds alive t s ks | false => k' :: expiredIds alive t s ks) at h
         rw [ha] at h
         cases h with
         | head => exact ⟨r, hl, ha⟩
@@ -541,14 +548,22 @@ theorem expiredIds_complete {Id Vec Pl : Type} [DecidableEq Id] (alive : Nat →
   | nil => intro h; cases h
   | cons k' ks ih =>
     intro h
-    unfold expiredIds
+    change k ∈ (match lookup s k' with
+      | some r => match alive t r.2 with
+        | true => expiredIds alive t s ks
+        | false => k' :: expiredIds alive t s ks
+      | none => expiredIds alive t s ks)
     cases h with
-    | head => rw [hl]; dsimp only; rw [ha]; exact List.Mem.head _
+    | head =>
+      rw [hl]
+      change k ∈ (match alive t r.2 with | true => expiredIds alive t s ks | false => k :: expiredIds alive t s ks)
+      rw [ha]
+      exact List.Mem.head _
     | tail _ h' =>
       cases hl' : lookup s k' with
       | none => exact ih h'
       | some r' =>
-        dsimp only
+        change k ∈ (match alive t r'.2 with | true => expiredIds alive t s ks | false => k' :: expiredIds alive t s ks)
         cases ha' : alive t r'.2 with
         | true => exact ih h'
         | false => exact List.Mem.tail _ (ih h')
@@ -578,14 +593,18 @@ theorem lookup_some_mem_liveIds {Id Vec Pl : Type} [DecidableEq Id]
 theorem lookupAt_delete_hidden {Id Vec Pl : Type} [DecidableEq Id] (alive : Nat → Pl → Bool)
     (t : Nat) (s : WalStore Id Vec Pl) (k : Id) (hk : lookupAt alive t s k = none) (q : Id) :
     lookupAt alive t (applyOp s (.delete k)) q = lookupAt alive t s q := by
-  unfold lookupAt
+  change (match lookup (applyOp s (.delete k)) q with
+    | some r => match alive t r.2 with | true => some r | false => none
+    | none => none) = lookupAt alive t s q
   rw [lookup_applyOp_delete]
   cases (inferInstance : Decidable (k = q)) with
   | isTrue hkq =>
     rw [dite_eq_left hkq]
     subst hkq
     exact Eq.symm hk
-  | isFalse hkq => rw [dite_eq_right hkq]
+  | isFalse hkq =>
+    rw [dite_eq_right hkq]
+    rfl
 
 theorem deletes_preserve_at {Id Vec Pl : Type} [DecidableEq Id] (alive : Nat → Pl → Bool)
     (t : Nat) (ids : List Id) :
@@ -610,9 +629,11 @@ theorem purge_sound_at {Id Vec Pl : Type} [DecidableEq Id] (alive : Nat → Pl �
   intro k hk
   match expiredIds_sound alive t s k (liveIds s) hk with
   | ⟨r, hl, ha⟩ =>
-    unfold lookupAt
+    change (match lookup s k with
+      | some r => match alive t' r.2 with | true => some r | false => none
+      | none => none) = none
     rw [hl]
-    dsimp only
+    change (match alive t' r.2 with | true => some r | false => none) = none
     cases ha' : alive t' r.2 with
     | false => rfl
     | true =>

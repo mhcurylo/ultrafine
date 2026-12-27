@@ -322,6 +322,62 @@ theorem block_checked_skip {b : BlockKind} {s lo hi m : Nat} {d cut : Int}
     skipSpec (2 ^ s) ((b.doc doc.1 doc.2).key x) (some cut) = true :=
   blockOk_skips h hd hx
 
+/-- A checked step that skips has a shifted upper end strictly below `cut`. -/
+theorem lazy_skip_drops_push (m : MetricKind) (s : Nat) (v : Int) (e : Nat) (cut : Int)
+    (st : MetricStep) (h : StepOk m s v e (some cut) st) (hs : st.skip = true) :
+    st.cq + Int.ofNat st.rq2 < cut :=
+  lazy_skip_implies_push_drop m s v e cut st h hs
+
+/-- Any bound `ub` at or above `k` that skips implies `k` skips too. -/
+theorem block_skip_sound {P : Nat} {k ub cut : Int} (hk : k ≤ ub)
+    (h : skipSpec P ub (some cut) = true) : skipSpec P k (some cut) = true :=
+  block_skip_implies_skip hk h
+
+/-- A skip at `c` remains a skip at every higher cutoff `c'`. -/
+theorem skip_monotone_in_cutoff {P : Nat} {ub c c' : Int} (hcc : c ≤ c')
+    (h : skipSpec P ub (some c) = true) : skipSpec P ub (some c') = true :=
+  skipSpec_later hcc h
+
+/-- A checked block drop at `c` remains valid at every higher cutoff `c'`. -/
+theorem block_drop_monotone_in_cutoff {b : BlockKind} {s lo hi m : Nat} {d c c' : Int}
+    {docs : List (Nat × Nat)} (hcc : c ≤ c') (h : BlockOk b s lo hi m d (some c) docs true) :
+    BlockOk b s lo hi m d (some c') docs true :=
+  blockOk_later hcc h
+
+/-! ## Merged block bounds (`BlockBound::over`) and per-doc `e_max` pre-skip -/
+
+example (a b : Nat) : natMin a b = (if _ : a ≤ b then a else b) := rfl
+example (a b : Nat) : natMax a b = (if _ : a ≤ b then b else a) := rfl
+example (a b : Nat × Nat × Nat) :
+    mergeBounds a b = (natMin a.1 b.1, natMax a.2.1 b.2.1, natMin a.2.2 b.2.2) := rfl
+example (acc : Nat × Nat × Nat) : boundsOverAux acc [] = acc := rfl
+example (acc b : Nat × Nat × Nat) (bs : List (Nat × Nat × Nat)) :
+    boundsOverAux acc (b :: bs) = boundsOverAux (mergeBounds acc b) bs := rfl
+example : AllBlocksOk [] = True := rfl
+example (b : Nat × Nat × Nat) (ds : List (Nat × Nat))
+    (bs : List ((Nat × Nat × Nat) × List (Nat × Nat))) :
+    AllBlocksOk ((b, ds) :: bs) = (BoundsCert b.1 b.2.1 b.2.2 ds ∧ AllBlocksOk bs) := rfl
+example : blocksDocs [] = [] := rfl
+example (b : Nat × Nat × Nat) (ds : List (Nat × Nat))
+    (bs : List ((Nat × Nat × Nat) × List (Nat × Nat))) :
+    blocksDocs ((b, ds) :: bs) = ds ++ blocksDocs bs := rfl
+
+/-- `BlockBound::over`: merging valid per-block bounds yields valid bounds over the union of all
+    blocks' documents (supporting filtered scans over arbitrary subsets). -/
+theorem block_over_covers (b0 : Nat × Nat × Nat) (ds0 : List (Nat × Nat))
+    (bs : List ((Nat × Nat × Nat) × List (Nat × Nat)))
+    (h0 : BoundsCert b0.1 b0.2.1 b0.2.2 ds0) (hbs : AllBlocksOk bs) :
+    let r := boundsOverAux b0 (bs.map Prod.fst)
+    BoundsCert r.1 r.2.1 r.2.2 (ds0 ++ blocksDocs bs) :=
+  boundsCert_over b0 ds0 bs h0 hbs
+
+/-- Per-document `e_max` pre-skip (`IntMap::push_ids`): skipping with `eMax ≥ e` implies
+    skipping with the document's own error `e`. -/
+theorem skip_of_le_err (m : MetricKind) (P : Nat) (v cut : Int) {e eMax : Nat}
+    (he : e ≤ eMax) (h : skipSpec P (m.key (v + Int.ofNat eMax)) (some cut) = true) :
+    skipSpec P (m.key (v + Int.ofNat e)) (some cut) = true :=
+  skipSpec_of_le_err m P v cut he h
+
 /-! ## What the L2 key orders by
 
 `crossSq a b qs rs = Σ (a·r − b·q)²`, the squared distance of `a·rs` and `b·qs`.
@@ -405,5 +461,13 @@ theorem checked_step_fits_i64 (m : MetricKind) {s B e rq2 : Nat} {v cq : Int}
     (hr : RadiusCert (2 ^ s) (m.radius e) rq2) :
     cq + Int.ofNat rq2 < Int.ofNat (2 ^ 61 + 2) ∧ Int.ofNat rq2 < cq + Int.ofNat (2 ^ 61 + 4) :=
   m.step_fits hhi hlo hM hc hr
+
+/-- Cosine (identity map): for `dim ≤ 2^24` (`MAX_DIM`), `|D| ≤ dim · 2^30`, and `e ≤ 2^49`,
+    both endpoints `v ± e` lie in `[-2^55, 2^55]`, inside `i64`. -/
+theorem cosine_fits_i64 {v D : Int} {e dim : Nat}
+    (hD : tvContains ⟨v, e⟩ D) (hDim : dim ≤ 2 ^ 24)
+    (hDot : D.natAbs ≤ dim * 2 ^ 30) (hErr : e ≤ 2 ^ 49) :
+    -Int.ofNat (2 ^ 55) ≤ v - Int.ofNat e ∧ v + Int.ofNat e ≤ Int.ofNat (2 ^ 55) :=
+  cosine_interval_fits_i64 hD hDim hDot hErr
 
 end Ultrafine.Spec

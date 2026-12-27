@@ -242,4 +242,67 @@ theorem searchRun_exact {P : Nat} (k limit : Nat) {ds : List SearchDoc} (h : Sea
     rw [dite_eq_right hl]
     exact lastPass_exact false _ h1 hd
 
+private theorem map_doc_length : ∀ ds : List SearchDoc, (ds.map SearchDoc.doc).length = ds.length
+  | [] => rfl
+  | _ :: ds => congrArg (· + 1) (map_doc_length ds)
+
+/-- Certificate class bounds for `searchRun`: at most `k` sure winners, and winners plus boundary
+    do not exceed the document count. -/
+theorem searchRun_cert {P : Nat} (k limit : Nat) {ds : List SearchDoc} (h : SearchOk P ds) :
+    (searchRun k limit ds).winners ≤ k ∧
+      (searchRun k limit ds).winners + (searchRun k limit ds).boundary ≤ ds.length := by
+  have h1 := pass_certifies k SearchDoc.first (fun _ hx => hx.2.1) h.1
+  have hs := allDocsOk_append
+    (allDocsOk_gather h.1 (certifyTopK k (ds.map SearchDoc.first)).sureWinners)
+    (allDocsOk_gather h.1 (certifyTopK k (ds.map SearchDoc.first)).boundary)
+  have h2 := pass_certifies k SearchDoc.second (fun _ hx => hx.2.2) hs
+  rw [map_append'] at h2
+  unfold searchRun
+  cases (inferInstance : Decidable
+      (limit < (gather ds (certifyTopK k (ds.map SearchDoc.first)).boundary).length)) with
+  | isTrue hl =>
+    dsimp only
+    rw [dite_eq_left hl]
+    have hc := (h1.trans h2).counts_bound
+    exact ⟨hc.1, by rw [← map_doc_length ds]; exact hc.2⟩
+  | isFalse hl =>
+    dsimp only
+    rw [dite_eq_right hl]
+    have hc := h1.counts_bound
+    exact ⟨hc.1, by rw [← map_doc_length ds]; exact hc.2⟩
+
+theorem searchRun_zero (limit : Nat) (ds : List SearchDoc) :
+    searchRun 0 limit ds =
+      { refined := false, tau := 0, sigma := 0, winners := 0, boundary := 0,
+        top := [], ties := [] } := by
+  unfold searchRun
+  have h0 : certifyTopK 0 (ds.map SearchDoc.first) =
+      { sureWinners := [], boundary := [], tau := 0, sigma := 0 } := rfl
+  rw [h0]
+  have hn : ¬ limit < (gather ds []).length := Nat.not_lt_zero limit
+  dsimp only
+  rw [dite_eq_right hn]
+  rfl
+
+theorem searchRun_nil (k limit : Nat) :
+    searchRun k limit [] =
+      { refined := false, tau := 0, sigma := 0, winners := 0, boundary := 0,
+        top := [], ties := [] } := by
+  unfold searchRun
+  have h0 : certifyTopK k ([] : List TrackedVal) =
+      { sureWinners := [], boundary := [], tau := 0, sigma := 0 } := certifyTopK_nil k
+  change (let r := certifyTopK k []
+    let W := gather [] r.sureWinners
+    let B := gather [] r.boundary
+    if _ : limit < B.length then
+      let r2 := certifyTopK k ((W ++ B).map SearchDoc.second)
+      lastPass k true r2 ((gather (W ++ B) r2.sureWinners).map SearchDoc.doc)
+        ((gather (W ++ B) r2.boundary).map SearchDoc.doc)
+    else lastPass k false r (W.map SearchDoc.doc) (B.map SearchDoc.doc)) = _
+  rw [h0]
+  have hn : ¬ limit < (gather ([] : List SearchDoc) []).length := Nat.not_lt_zero limit
+  dsimp only
+  rw [dite_eq_right hn]
+  cases k <;> rfl
+
 end Ultrafine

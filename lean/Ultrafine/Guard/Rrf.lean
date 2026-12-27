@@ -195,6 +195,120 @@ theorem addTerm_swap (a t u : Nat × Nat) :
     ((a.1 * u.2 + u.1 * a.2) * t.2 + t.1 * (a.2 * u.2), a.2 * u.2 * t.2)
   rw [h1, h2]
 
+/-- Adding a term before a fold equals adding it after the fold. -/
+theorem foldl_addTerm_cons (t : Nat × Nat) :
+    ∀ (ts : List (Nat × Nat)) (a : Nat × Nat),
+      (t :: ts).foldl addTerm a = addTerm (ts.foldl addTerm a) t
+  | [], _ => rfl
+  | u :: us, a => by
+    change us.foldl addTerm (addTerm (addTerm a t) u) =
+      addTerm (us.foldl addTerm (addTerm a u)) t
+    rw [addTerm_swap a t u]
+    exact foldl_addTerm_cons t us (addTerm a u)
+
+private theorem list_append_nil_rrf {α : Type} : ∀ xs : List α, xs ++ [] = xs
+  | [] => rfl
+  | x :: xs => congrArg (x :: ·) (list_append_nil_rrf xs)
+
+private theorem nat_mul_pos' {a b : Nat} (ha : 0 < a) (hb : 0 < b) : 0 < a * b := by
+  cases a with
+  | zero => exact absurd ha (Nat.lt_irrefl 0)
+  | succ a =>
+    cases b with
+    | zero => exact absurd hb (Nat.lt_irrefl 0)
+    | succ b => exact Nat.succ_pos _
+
+/-- Appending terms in either order produces the same numerator and denominator. -/
+theorem sumTerms_comm_append :
+    ∀ (xs ys : List (Nat × Nat)), sumTerms (xs ++ ys) = sumTerms (ys ++ xs)
+  | [], ys => by
+    change sumTerms ys = sumTerms (ys ++ [])
+    rw [list_append_nil_rrf]
+  | x :: xs, ys => by
+    have h1 : sumTerms ((x :: xs) ++ ys) = addTerm (sumTerms (xs ++ ys)) x :=
+      foldl_addTerm_cons x (xs ++ ys) (0, 1)
+    have h3 : ∀ (a : Nat × Nat) (l1 l2 : List (Nat × Nat)),
+        (l1 ++ x :: l2).foldl addTerm a = addTerm ((l1 ++ l2).foldl addTerm a) x := by
+      intro a l1
+      induction l1 generalizing a with
+      | nil => intro l2; exact foldl_addTerm_cons x l2 a
+      | cons z zs ih => intro l2; exact ih (addTerm a z) l2
+    rw [h1, sumTerms_comm_append xs ys]
+    exact (h3 (0, 1) ys xs).symm
+
+/-- Scaling the accumulator by `c` scales the result of `addTerm` by `c`, so reducing by gcd
+    between terms preserves exact rational equivalence. -/
+theorem addTerm_scale (a t : Nat × Nat) (c : Nat) :
+    addTerm (a.1 * c, a.2 * c) t = ((addTerm a t).1 * c, (addTerm a t).2 * c) := by
+  have h1 : a.1 * c * t.2 + t.1 * (a.2 * c) = (a.1 * t.2 + t.1 * a.2) * c := by
+    rw [nat_add_mul, nat_mul_right_comm a.1 c t.2, nat_mul_assoc t.1 a.2 c]
+  have h2 : a.2 * c * t.2 = a.2 * t.2 * c := nat_mul_right_comm a.2 c t.2
+  change (a.1 * c * t.2 + t.1 * (a.2 * c), a.2 * c * t.2) =
+    ((a.1 * t.2 + t.1 * a.2) * c, a.2 * t.2 * c)
+  rw [h1, h2]
+
+/-- Positive denominators stay positive across `addTerm` and `sumTerms`. -/
+theorem sumTerms_pos_den :
+    ∀ (ts : List (Nat × Nat)) (a : Nat × Nat),
+      0 < a.2 → (∀ t, Mem t ts → 0 < t.2) → 0 < (ts.foldl addTerm a).2
+  | [], _, ha, _ => ha
+  | t :: ts, a, ha, ht =>
+    sumTerms_pos_den ts (addTerm a t) (nat_mul_pos' ha (ht t Mem.head))
+      (fun u hu => ht u (Mem.tail hu))
+
+/-- Product of all denominators `∏ q_i`. -/
+def commonDen : List (Nat × Nat) → Nat
+  | [] => 1
+  | (_, q) :: ts => q * commonDen ts
+
+/-- Exact numerator `Σ w_i · ∏_{j ≠ i} q_j` over `commonDen`. -/
+def commonNum : List (Nat × Nat) → Nat
+  | [] => 0
+  | (w, q) :: ts => w * commonDen ts + q * commonNum ts
+
+/-- `sumTerms` computes the exact rational sum `commonNum / commonDen`. -/
+theorem sumTerms_eq_common :
+    ∀ ts : List (Nat × Nat), sumTerms ts = (commonNum ts, commonDen ts)
+  | [] => rfl
+  | (w, q) :: ts => by
+    have h := foldl_addTerm_cons (w, q) ts (0, 1)
+    change sumTerms ((w, q) :: ts) = _
+    unfold sumTerms
+    rw [h]
+    change addTerm (sumTerms ts) (w, q) = _
+    rw [sumTerms_eq_common ts]
+    change (commonNum ts * q + w * commonDen ts, commonDen ts * q) =
+      (w * commonDen ts + q * commonNum ts, q * commonDen ts)
+    rw [Nat.mul_comm (commonNum ts) q, Nat.add_comm (q * commonNum ts),
+      Nat.mul_comm (commonDen ts) q]
+
+/-- Zero-weight terms keep `num = 0` and `den ≤ D^M` (`rrf.rs` floors `W` at `1` for this case). -/
+theorem rrf_fits_zero_weight {m D : Nat} (hD : 0 < D) {ta : List (Nat × Nat)}
+    (ha : ∀ t, Mem t ta → t.1 = 0 ∧ t.2 ≤ D) (hla : ta.length ≤ m + 1) :
+    (sumTerms ta).1 = 0 ∧ (sumTerms ta).2 ≤ D ^ (m + 1) := by
+  have aux : ∀ (ts : List (Nat × Nat)) (a : Nat × Nat) (n : Nat),
+      (∀ t, Mem t ts → t.1 = 0 ∧ t.2 ≤ D) → a.1 = 0 → a.2 ≤ D ^ n →
+      (ts.foldl addTerm a).1 = 0 ∧ (ts.foldl addTerm a).2 ≤ D ^ (n + ts.length) := by
+    intro ts
+    induction ts with
+    | nil => intro a n _ h1 h2; exact ⟨h1, h2⟩
+    | cons t ts ih =>
+      intro a n ht h1 h2
+      have hh := ht t Mem.head
+      have hnum : (addTerm a t).1 = 0 := by
+        change a.1 * t.2 + t.1 * a.2 = 0
+        rw [h1, hh.1, Nat.zero_mul, Nat.zero_mul]
+      have hden : (addTerm a t).2 ≤ D ^ (n + 1) := Nat.mul_le_mul h2 hh.2
+      have hrec := ih (addTerm a t) (n + 1) (fun u hu => ht u (Mem.tail hu)) hnum hden
+      have e : n + (t :: ts).length = n + 1 + ts.length := by
+        change n + (ts.length + 1) = _
+        rw [Nat.add_assoc, Nat.add_comm 1]
+      rw [e]
+      exact hrec
+  have h := aux ta (0, 1) 0 ha rfl (Nat.le_refl 1)
+  rw [Nat.zero_add] at h
+  exact ⟨h.1, Nat.le_trans h.2 (Nat.pow_le_pow_right hD hla)⟩
+
 /-- After `n` terms with `w ≤ W` and `q ≤ D`: `num·D ≤ n·W·D^n` and `den ≤ D^n`. -/
 theorem foldl_addTerm_le {W D : Nat} : ∀ (ts : List (Nat × Nat)) (n : Nat) (a : Nat × Nat),
     (∀ t, Mem t ts → t.1 ≤ W ∧ t.2 ≤ D) → a.1 * D ≤ n * W * D ^ n → a.2 ≤ D ^ n →

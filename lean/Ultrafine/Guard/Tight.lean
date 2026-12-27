@@ -179,6 +179,19 @@ theorem boundary_ends {k : Nat} (hk : 0 < k) {scores : List TrackedVal} {i : Nat
     {x : TrackedVal} (hat : AtIdx scores i x) (hb : Mem i (certifyTopK k scores).boundary) :
     cnt (fun y : TrackedVal => decide (x.hi < y.lo)) scores < k ∧
       k + 1 ≤ cnt (fun y : TrackedVal => decide (x.lo ≤ y.hi)) scores := by
+  have hcert : certifyTopK k scores =
+      certifyTopKWithThresholds k
+        (listLast 0 (topDescAux k [] (scores.map TrackedVal.lo)))
+        (if _ : scores.length ≤ k then minInt (scores.map TrackedVal.lo) - 1
+          else listLast 0 (topDescAux (k + 1) [] (scores.map TrackedVal.hi)))
+        scores := by
+    cases k with
+    | zero => exact absurd hk (Nat.lt_irrefl 0)
+    | succ k' =>
+      cases scores with
+      | nil => cases hat
+      | cons _ _ => rfl
+  rw [hcert] at hb
   have hb2 : Mem (0 + i) (boundaryAux (listLast 0 (topDescAux k [] (scores.map TrackedVal.lo)))
       (if _ : scores.length ≤ k then minInt (scores.map TrackedVal.lo) - 1
         else listLast 0 (topDescAux (k + 1) [] (scores.map TrackedVal.hi)))

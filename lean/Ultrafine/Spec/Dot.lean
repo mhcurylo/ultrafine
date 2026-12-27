@@ -56,6 +56,17 @@ example (x y : TrackedVal) : x.add y = ⟨x.val + y.val, x.err + y.err⟩ := rfl
 example : sumTracked [] = TrackedVal.exact 0 := rfl
 example (x : TrackedVal) (xs : List TrackedVal) :
     sumTracked (x :: xs) = TrackedVal.add x (sumTracked xs) := rfl
+example (ds : List TrackedVal) : trackedDotExactInput [] ds = TrackedVal.exact 0 := rfl
+example (q : Int) (qs : List Int) : trackedDotExactInput (q :: qs) [] = TrackedVal.exact 0 := rfl
+example (q : Int) (qs : List Int) (d : TrackedVal) (ds : List TrackedVal) :
+    trackedDotExactInput (q :: qs) (d :: ds) =
+      TrackedVal.add (TrackedVal.mulExactInput q d) (trackedDotExactInput qs ds) := rfl
+example (ds : List TrackedVal) : trackedDotBoth [] ds = TrackedVal.exact 0 := rfl
+example (q : TrackedVal) (qs : List TrackedVal) :
+    trackedDotBoth (q :: qs) [] = TrackedVal.exact 0 := rfl
+example (q d : TrackedVal) (qs ds : List TrackedVal) :
+    trackedDotBoth (q :: qs) (d :: ds) =
+      TrackedVal.add (TrackedVal.mulBoth q d) (trackedDotBoth qs ds) := rfl
 
 /-! ## Asymmetric (zero-point / step) block quantization
 
@@ -121,6 +132,18 @@ example {M a r : Int} {ts : List Int} : WrapAcc M a ts r → True
   | .cons _ _ _ => trivial
 
 /-! ## Headline theorems -/
+
+/-- Tracked dot product with an exact query and tracked document coordinates. -/
+theorem dot_exact_input_enclosure (q : List Int) (ds : List TrackedVal) (dTrue : List Int)
+    (h : PointwiseContains ds dTrue) :
+    (trackedDotExactInput q ds).contains (exactDot q dTrue) :=
+  trackedDotExactInput_sound q ds dTrue h
+
+/-- Tracked dot product when both query and document coordinates carry error bounds. -/
+theorem dot_both_enclosure (qs ds : List TrackedVal) (qTrue dTrue : List Int)
+    (hq : PointwiseContains qs qTrue) (hd : PointwiseContains ds dTrue) :
+    (trackedDotBoth qs ds).contains (exactDot qTrue dTrue) :=
+  trackedDotBoth_sound qs ds qTrue dTrue hq hd
 
 /-- Blockwise bound: if every coordinate of the true vector is within `eCoord` of
     `scale·dq`, the exact dot lies within `‖q‖₁·eCoord` of `scale·⟨q, dq⟩`. -/

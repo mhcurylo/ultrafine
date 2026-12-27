@@ -14,4 +14,6 @@ mod tests;
 pub(crate) use eval::EvalPlan;
 pub use field::FieldIndexType;
 pub(crate) use field::MetadataIndex;
+#[cfg(feature = "__internals")]
+pub use layers::MetaLayerEvalSnapshot;
 pub(crate) use layers::MetaLayers;

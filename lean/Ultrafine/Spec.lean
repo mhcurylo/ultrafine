@@ -49,7 +49,7 @@ function.
 Rust output compared against the `ultrafine-guard` executable (`Main.lean`):
 
 * `--mode topk`: `certifyTopK` against `certify_topk_scores` on Rust-produced cosine
-  intervals and fixed edge cases (`rust/tests/differential_lean.rs`).
+  intervals and edge cases including `k = 0` and empty score lists (`rust/tests/differential_lean.rs`).
 * `--mode wal-replay`: `applyOp` / `compact` / prefix replay against a persisted and reopened
   Rust store, including `open_readonly_at` (`rust/tests/differential_lean.rs`).
 * `--mode sparse-layers`: `topTies` over the union of per-layer candidates against
@@ -60,37 +60,55 @@ Rust output compared against the `ultrafine-guard` executable (`Main.lean`):
   cutoffs at and up to 3 above the floored upper key (`rust/tests/differential_lean.rs`). It checks the `lean_bridge` entry
   points, which run the scan loop's `stage` / `skips`; the loop's arguments to them are covered
   by the brute-force component tests only.
-* `--mode block`: the block bounds and the tile drop of the Dot and L2 scans against `BlockOk`
-  (`Spec/Metric`), with cutoffs at and next to the block key.
+* `--mode block`: the per-block bounds (`BlockBound::of`), merged all-block bounds
+  (`BlockBound::over`, used by `IntMap::push_ids`), and the tile drop of the Dot and L2 scans
+  against `BlockOk` (`Spec/Metric`), with cutoffs at and next to the block key.
 * `--mode cosine-skip`: the centre below which the cosine scan skips a document, against
   `lazyVThresh` (`Spec/Streaming`), including the ends of the `i64` range.
-* `--mode wrap`: the scores of the batch and filtered kernels of the running CPU, accumulated
-  modulo `2^32` where the kernel has such a form, against the exact sum of
+* `--mode wrap`: the scores of the single-query (`values`, `gather_values`, `score`, `score_ids`)
+  and batched (`RowBatch::score` / `RowBatch::values` for `Q = 2, 3, 4`) kernels of the running
+  CPU, accumulated modulo `2^32` where the kernel has such a form, against the exact sum of
   `asymBlockDotShifted` (`Spec/Dot`). Where the engine's norm test selects `i32`, they must be
   equal.
 * `--mode search`: `searchRun` (`Spec/Exact`), from both passes' intervals and the exact keys to the
-  ranking, the ties and the certificate, against `search` and `search_hybrid` of a store, after
-  checking that the engine's intervals contain the keys. `lean_bridge::search_rows` recomputes the
-  intervals and keys on an index of the same rows with the engine's score maps.
+  ranking, the ties and the certificate, against `search`, `search_batch`, and `search_hybrid` of
+  a store (including `k = 0`, empty filter results, `k > total`, `shift > 0` across Dot / L2 /
+  hybrid, and tombstoned multi-segment stores), after checking that the engine's intervals contain
+  the keys. `lean_bridge::search_rows` recomputes the intervals and keys on an index of the same
+  rows with the engine's score maps.
 * `--mode scores` and `--mode dot-blockwise`: `certifyTop1` and `trackedDotScaled` /
   `sumTracked`, driven by `bench/run_benchmark.py` only. They do not run in `cargo xtask verify`.
+* `--mode rrf`: exact weighted RRF (`rrf_fuse`) against `sumTerms` and `Frac.before`
+  (`Spec/Rrf`), checking hit order, id tie-breaks (including 128-bit UUIDs), reduced rational
+  values `(num, den)`, zero weights, list-order permutations, and limits
+  (`rust/tests/differential_lean.rs`).
+* `--mode ttl`: `VerifiedStore` + `ManualClock` reads (`list`, `get`, `search`), exact
+  `now == expires_at_ms` boundaries, clock rewind before and after `purge_expired`, `compact`,
+  `clear`, and disk reopen against `lookupAt` and `purge` (`Spec/Ttl`, `rust/tests/differential_lean.rs`).
+* `--mode calls`: persisted WAL truncated at every frame boundary, mid-frame byte offset, and
+  inside the header, reopened via `VerifiedStore::options().load`, against `encodeCalls`,
+  `recoverWhole`, and `replay` (`Spec/Calls`, `rust/tests/differential_lean.rs`).
+* `--mode dot-l2`: `lean_bridge::dot_l2_rows` exact/quantized vectors (`q`, `q_hat`, `d`, `d_hat`),
+  L2 norm bounds (`q_l2`, `r_l2`, `q_res_l2`, `d_hat_l2`), and Stage-1 / Stage-1.5 intervals
+  against `Guard/Dot.lean` (`Spec/Dot`, `rust/tests/differential_lean.rs`).
+* `--mode streaming`: multi-segment `search_segments_f32` (single-threaded and 4-thread parallel
+  above `SCAN_PAR_MIN_DOCS`, filtered and unfiltered) against `scanSegmented`, `scanSegmentedRev`,
+  and `certifyTopK` (`Spec/Streaming`, `rust/tests/differential_lean.rs`).
+* `--mode delta`: persisted delta chunks past `DELTA_MIN` (chunk creation, partial and full
+  merges, disk fold into new Main, post-fold chunks, `clear`, and RAM/mmap reopen) against
+  `Delta`, `deltaBuild`, `Delta.seq`, and `replay` (`Spec/Layout`, `rust/tests/differential_lean.rs`).
+* `--mode layers`: `MetaLayers` 3-valued evaluation (`Plan3`, `overlay3`) and `ExpiryLayers`
+  2-valued masks (`overlay`) across 0, 1, and 2 active delta layers (`main`, `frozen`, `active`),
+  checking disjointness, confinement, overlay equality, and `Plan3.Sound` against live payloads
+  (`Spec/Layout`, `rust/tests/differential_lean.rs`).
 
 Proved, but the Rust code is not compared against Lean:
 
-* `Spec/Dot`: the Cauchy–Schwarz error bounds (`rust/src/simd/`).
-* `Spec/Streaming`: a scan split over threads returns the certificate of `certifyTopK`. The
-  shared cutoff is any cutoff an accumulator had, however stale; that the relaxed atomic returns
-  only such values is assumed. `rust/tests/component_threads.rs` compares the certificates of
-  1 and 8 threads.
-* `Spec/Metric`: the choice of the shift (`IntMapSpec::build`, `HybridMapSpec::build`). Its inputs,
-  `u_sq_bound`, the largest error and `MapBounds::maps_fit`, are Rust code without a Lean model.
-* `Spec/Rrf`: the fraction order and the overflow bound (`rust/src/rrf.rs`; the accumulation has a
-  Rust-side rational oracle).
-* `Spec/Ttl`: purge (`rust/src/ttl.rs`).
-* `Spec/Calls`: whole-call recovery (`rust/src/disk/wal/`, `CALL_END`).
-* `Spec/Layout`: the Main + Delta id overlay, chunk merges and folds
-  (`rust/src/store/{ids,chunks}.rs`), the masked segmented scan (`rust/src/engine/`), and the
-  layered payload-index and TTL overlay (`MetaLayers`, `ExpiryLayers`).
+* `Spec/Metric`: the choice of the shift (`IntMapSpec::build`, `HybridMapSpec::build`) and the
+  Cosine `i64` interval bound. The inputs `u_sq_bound`, the largest error and `MapBounds::maps_fit`
+  are Rust code without a Lean model.
+* `Spec/Streaming`: the assumption that a relaxed atomic returns only cutoff values previously
+  held by some accumulator.
 
 Outside Lean: SIMD lane layout and the agreement of each ISA path with scalar code
 (`rust/tests/simd_parity.rs`), float → integer quantization, mmap, binary WAL framing and

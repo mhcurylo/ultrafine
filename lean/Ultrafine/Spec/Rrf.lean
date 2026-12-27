@@ -8,9 +8,10 @@ Each fused score is a fraction `num / den` plus a record id. Records sort by val
 first, compared by cross-multiplication; equal values sort by smaller id. Ids are `Nat`, as Rust's
 128-bit `RecordId` values.
 
-Rust: `rust/src/rrf.rs`, whose overflow check is `rrf_no_overflow`. That `sumTerms` is the sum of
-the `w / q` is checked in Rust against a common-denominator oracle
-(`rrf::tests::exact_order_matches_rational_brute_force`), not in Lean.
+Rust: `rust/src/rrf.rs`, whose overflow check is `rrf_no_overflow` (flooring `W` at `1` when
+all weights are zero; see `rrf_zero_weight_fits`). `rrf_sum_is_rational_sum` shows `sumTerms`
+equals the exact rational sum `Σ w_i / q_i` over `∏ q_i`, and `rrf_add_scale_invariant` shows
+that gcd reduction between terms preserves the fraction value.
 -/
 
 namespace Ultrafine.Spec
@@ -78,10 +79,37 @@ A record's terms are `(w, q)`: the weight of a list that holds it, and `k` plus 
 
 example (a t : Nat × Nat) : addTerm a t = (a.1 * t.2 + t.1 * a.2, a.2 * t.2) := rfl
 example (ts : List (Nat × Nat)) : sumTerms ts = ts.foldl addTerm (0, 1) := rfl
+example : commonDen [] = 1 := rfl
+example (w q : Nat) (ts : List (Nat × Nat)) : commonDen ((w, q) :: ts) = q * commonDen ts := rfl
+example : commonNum [] = 0 := rfl
+example (w q : Nat) (ts : List (Nat × Nat)) :
+    commonNum ((w, q) :: ts) = w * commonDen ts + q * commonNum ts := rfl
 
 /-- Adjacent terms commute, so the order of the lists does not matter. -/
 theorem rrf_terms_swap (a t u : Nat × Nat) : addTerm (addTerm a t) u = addTerm (addTerm a u) t :=
   addTerm_swap a t u
+
+/-- Appending term lists in either order gives the same accumulated numerator and denominator. -/
+theorem rrf_sum_comm_append (xs ys : List (Nat × Nat)) :
+    sumTerms (xs ++ ys) = sumTerms (ys ++ xs) :=
+  sumTerms_comm_append xs ys
+
+/-- Scaling the accumulator by `c` scales the result of `addTerm` by `c`, so reducing by gcd
+    between terms preserves exact rational equality. -/
+theorem rrf_add_scale_invariant (a t : Nat × Nat) (c : Nat) :
+    addTerm (a.1 * c, a.2 * c) t = ((addTerm a t).1 * c, (addTerm a t).2 * c) :=
+  addTerm_scale a t c
+
+/-- Positive term denominators keep the accumulated denominator positive. -/
+theorem rrf_sum_pos_den (ts : List (Nat × Nat)) (a : Nat × Nat)
+    (ha : 0 < a.2) (ht : ∀ t, Mem t ts → 0 < t.2) :
+    0 < (ts.foldl addTerm a).2 :=
+  sumTerms_pos_den ts a ha ht
+
+/-- `sumTerms` computes the exact rational sum `Σ w_i / q_i` over `∏ q_i`. -/
+theorem rrf_sum_is_rational_sum (ts : List (Nat × Nat)) :
+    sumTerms ts = (commonNum ts, commonDen ts) :=
+  sumTerms_eq_common ts
 
 /-- `M·W·D^(2M−1)` with `M = m + 1` lists, weights at most `W` and `q ≤ D` bounds `num`, `den` and
     every cross product of two records. A prefix of a record's terms satisfies the same
@@ -93,5 +121,11 @@ theorem rrf_no_overflow {m W D : Nat} (hW : 0 < W) (hD : 0 < D) {ta tb : List (N
       (sumTerms ta).2 ≤ (m + 1) * W * D ^ (2 * m + 1) ∧
       (sumTerms ta).1 * (sumTerms tb).2 ≤ (m + 1) * W * D ^ (2 * m + 1) :=
   rrf_fits hW hD ha hb hla hlb
+
+/-- When every list weight is `0`, `sumTerms` has numerator `0` and denominator at most `D^M`. -/
+theorem rrf_zero_weight_fits {m D : Nat} (hD : 0 < D) {ta : List (Nat × Nat)}
+    (ha : ∀ t, Mem t ta → t.1 = 0 ∧ t.2 ≤ D) (hla : ta.length ≤ m + 1) :
+    (sumTerms ta).1 = 0 ∧ (sumTerms ta).2 ≤ D ^ (m + 1) :=
+  rrf_fits_zero_weight hD ha hla
 
 end Ultrafine.Spec

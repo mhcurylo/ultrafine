@@ -649,6 +649,79 @@ open Ultrafine Blur
 #print axioms Spec.wal_compact_one_live
 #print axioms Spec.wal_live_entries
 #print axioms Spec.wal_compact_live_entries
+#print axioms Spec.wal_clear_resets
+
+-- Previously unlisted public helpers
+#print axioms indiff_symm
+#print axioms int_le_of_add_le_add_left
+#print axioms cnt_single
+#print axioms Delta.empty_get
+
+-- Additional Guard proofs
+#print axioms certifyTopK_zero
+#print axioms certifyTopK_nil
+#print axioms certifyTopK_partition
+#print axioms certifies_of_certifyTopK
+#print axioms Certifies.counts_bound
+#print axioms searchRun_cert
+#print axioms searchRun_zero
+#print axioms searchRun_nil
+#print axioms boundsCert_mono
+#print axioms boundsCert_append
+#print axioms boundsCert_merge
+#print axioms boundsCert_over
+#print axioms MetricKind.key_mono
+#print axioms skipSpec_of_le_err
+#print axioms cosine_interval_fits_i64
+#print axioms overlay3_step
+#print axioms layeredPlan3_sound
+#print axioms layered_topTies_pos_exact
+#print axioms lazy_skip_emax_is_push
+#print axioms segmented_streaming_eq_certify
+#print axioms segmented_streaming_rev_eq_certify
+#print axioms foldl_addTerm_cons
+#print axioms sumTerms_comm_append
+#print axioms addTerm_scale
+#print axioms sumTerms_pos_den
+#print axioms sumTerms_eq_common
+#print axioms rrf_fits_zero_weight
+
+-- Additional Spec exports
+#print axioms Spec.interval_order_fishburn
+#print axioms Spec.interval_order_not_semitrans
+#print axioms Spec.tracked_exact_sound
+#print axioms Spec.tracked_add_sound
+#print axioms Spec.tracked_mul_exact_input_sound
+#print axioms Spec.tracked_mul_both_sound
+#print axioms Spec.tracked_add_error_sound
+#print axioms Spec.dot_exact_input_enclosure
+#print axioms Spec.dot_both_enclosure
+#print axioms Spec.topk_with_thresholds_winners_sound
+#print axioms Spec.topk_with_thresholds_pruned_sound
+#print axioms Spec.topk_zero
+#print axioms Spec.topk_nil
+#print axioms Spec.metric_winner_class_sound
+#print axioms Spec.lazy_skip_drops_push
+#print axioms Spec.block_skip_sound
+#print axioms Spec.skip_monotone_in_cutoff
+#print axioms Spec.block_drop_monotone_in_cutoff
+#print axioms Spec.block_over_covers
+#print axioms Spec.skip_of_le_err
+#print axioms Spec.cosine_fits_i64
+#print axioms Spec.streaming_lazy_skip_emax
+#print axioms Spec.streaming_segmented_certificate
+#print axioms Spec.streaming_segmented_rev_certificate
+#print axioms Spec.checked_search_cert
+#print axioms Spec.checked_search_zero
+#print axioms Spec.checked_search_nil
+#print axioms Spec.rrf_sum_comm_append
+#print axioms Spec.rrf_add_scale_invariant
+#print axioms Spec.rrf_sum_pos_den
+#print axioms Spec.rrf_sum_is_rational_sum
+#print axioms Spec.rrf_zero_weight_fits
+#print axioms Spec.layout_layered_topTies_pos_exact
+#print axioms Spec.layout_layered_plan3_sound
+#print axioms Spec.layout_segmented_streaming
 
 #eval decide (blurLt 4 2 3)             -- true
 #eval decide (blurOrder.indiff 4 3 4)   -- true

@@ -203,6 +203,26 @@ impl RowQuery {
             Groups::Heap(g) => g,
         }
     }
+
+    /// Reconstruct the quantized query vector `q_hat` (`n_blocks * BLOCK_SIZE` `i32`s).
+    #[cfg(feature = "__internals")]
+    #[must_use]
+    pub fn unpack_hat(&self, n_blocks: usize) -> Vec<i32> {
+        let gs = self.groups();
+        let mut out = Vec::with_capacity(n_blocks * BLOCK_SIZE);
+        for b in 0..n_blocks {
+            let k = b % GROUP_BLOCKS;
+            let g = &gs[b / GROUP_BLOCKS];
+            let scale = g.scales[SCALE_AT[k]];
+            for h in 0..2 {
+                let at = h * (GROUP_CODES / 2) + k * HALF;
+                for &c in &g.codes[at..at + HALF] {
+                    out.push(scale * i32::from(c));
+                }
+            }
+        }
+        out
+    }
 }
 
 /// The quantized rows of an index.
@@ -255,6 +275,24 @@ impl<'a> RowCodes<'a> {
     #[cfg(feature = "__internals")]
     pub const fn is_empty(&self) -> bool {
         self.r_l2.is_empty()
+    }
+
+    /// Reconstruct the quantized document vector `d_hat` of `doc` (`n_blocks * BLOCK_SIZE` `i32`s).
+    #[cfg(feature = "__internals")]
+    #[must_use]
+    pub fn unpack_hat(&self, doc: usize, n_blocks: usize) -> Vec<i32> {
+        let c_base = doc * self.n_groups * GROUP_CODES;
+        let m_base = doc * self.n_groups * GROUP_METAS;
+        let mut out = Vec::with_capacity(n_blocks * BLOCK_SIZE);
+        for b in 0..n_blocks {
+            let zp = i32::from(self.metas[m_base + zp_offset(b)]);
+            let step = i32::from(self.metas[m_base + zp_offset(b) + GROUP_BLOCKS] as u16);
+            for i in 0..BLOCK_SIZE {
+                let c = i32::from(self.codes[c_base + code_offset(b, i)]);
+                out.push(zp + step * c);
+            }
+        }
+        out
     }
 
     /// Codes and metadata of doc `id`. For an id that is not a doc, addresses that may be hinted

@@ -327,4 +327,37 @@ impl VerifiedStore {
             maintenance_error: self.maintenance_error(),
         }
     }
+
+    /// Freeze `active` into `frozen` on both `MetaLayers` and `ExpiryLayers` so tests can observe
+    /// three live layers (`main`, `frozen`, `active`) at once.
+    #[cfg(feature = "__internals")]
+    #[must_use]
+    pub fn freeze_side_deltas_for_test(&self) -> (bool, bool) {
+        let mut guard = self.write_lock();
+        let meta = Arc::make_mut(&mut guard.meta_index).freeze();
+        let expiry = Arc::make_mut(&mut guard.expiry).freeze();
+        (meta, expiry)
+    }
+
+    /// Per-layer metadata filter evaluation snapshot alongside the current slot count.
+    #[cfg(feature = "__internals")]
+    #[must_use]
+    pub fn meta_layer_eval_snapshot(
+        &self,
+        expr: &crate::filter::FilterExpr,
+    ) -> (usize, crate::filter::index::MetaLayerEvalSnapshot) {
+        let guard = self.read_inner();
+        (
+            guard.slot_to_id.len(),
+            guard.meta_index.eval_layer_snapshot(expr),
+        )
+    }
+
+    /// Per-layer expiry bitmap snapshot at `now_ms` alongside the current slot count.
+    #[cfg(feature = "__internals")]
+    #[must_use]
+    pub fn expiry_layer_snapshot(&self, now_ms: u64) -> (usize, crate::ttl::ExpiryLayerSnapshot) {
+        let guard = self.read_inner();
+        (guard.slot_to_id.len(), guard.expiry.layer_snapshot(now_ms))
+    }
 }

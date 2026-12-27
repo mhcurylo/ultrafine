@@ -1,6 +1,7 @@
 import Ultrafine.Wal.Delta
 import Ultrafine.Guard.Segments
 import Ultrafine.Guard.Layers
+import Ultrafine.Guard.Streaming
 
 /-!
 # Spec: Main + Delta layout
@@ -46,6 +47,7 @@ variable {Id α : Type}
 
 example (k : Bool) (e : Id → Option (Option α)) :
     (Delta.mk k e).keep = k ∧ (Delta.mk k e).ent = e := ⟨rfl, rfl⟩
+example (d : Delta Id α) : d = ⟨d.keep, d.ent⟩ := rfl
 
 example (d : Delta Id α) (m : Id → Option α) (q : Id) :
     d.get m q =
@@ -132,6 +134,28 @@ variable {α : Type}
 
 example (t : Nat → Bool) (v : Nat → Option α) :
     (Layer.mk t v).touched = t ∧ (Layer.mk t v).val = v := ⟨rfl, rfl⟩
+example (l : Layer α) : l = ⟨l.touched, l.val⟩ := rfl
+example (d u : Nat → Bool) :
+    (Plan3.mk d u).definite = d ∧ (Plan3.mk d u).uncertain = u := ⟨rfl, rfl⟩
+example (p : Plan3) : p = ⟨p.definite, p.uncertain⟩ := rfl
+example (p : Plan3) : p.Disjoint ↔ ∀ s, ¬ (p.definite s = true ∧ p.uncertain s = true) := Iff.rfl
+example (f : α → Bool) (m : Nat → Option α) (p : Plan3) :
+    p.Sound f m ↔
+      ∀ s, (p.definite s = true → planOf f m s = true) ∧
+        (p.definite s = false → p.uncertain s = false → planOf f m s = false) := Iff.rfl
+example (below : Plan3) (touched : Nat → Bool) (layer : Plan3) :
+    overlay3 below touched layer =
+      ⟨overlay below.definite touched layer.definite,
+       overlay below.uncertain touched layer.uncertain⟩ := rfl
+example (eval : (Nat → Option α) → Plan3) (p : Plan3) : layeredPlan3 eval p [] = p := rfl
+example (eval : (Nat → Option α) → Plan3) (p : Plan3) (l : Layer α) (ls : List (Layer α)) :
+    layeredPlan3 eval p (l :: ls) =
+      layeredPlan3 eval (overlay3 p l.touched (eval l.val)) ls := rfl
+example (eval : (Nat → Option α) → Plan3) : Confined3 eval [] = True := rfl
+example (eval : (Nat → Option α) → Plan3) (l : Layer α) (ls : List (Layer α)) :
+    Confined3 eval (l :: ls) =
+      ((∀ s, ((eval l.val).definite s = true → l.touched s = true) ∧
+        ((eval l.val).uncertain s = true → l.touched s = true)) ∧ Confined3 eval ls) := rfl
 example (l : Layer α) (m : Nat → Option α) (s : Nat) :
     overrideVal l m s = (match l.touched s with
       | true => l.val s
@@ -183,6 +207,7 @@ example (k : Nat) (p : List Nat) (keep : Nat → Bool) (ps : List (List Nat × (
 example (k : Nat) : exactLayers score k [] = [] := rfl
 example (k : Nat) (p : List Nat) (ps : List (List Nat)) :
     exactLayers score k (p :: ps) = (p, inTopTies score k p) :: exactLayers score k ps := rfl
+example (xs : List Nat) : posSlots score xs = keepIf (fun s => Nat.blt 0 (score s)) xs := rfl
 end
 
 /-! ## Headline theorems -/
@@ -259,5 +284,34 @@ theorem layout_layered_topTies (score : Nat → Nat) (k : Nat)
 theorem layout_layered_topTies_exact (score : Nat → Nat) (k : Nat) (ps : List (List Nat)) :
     topTies score k (layersCands (exactLayers score k ps)) = topTies score k (concatAll ps) := by
   rw [topTies_cands score k _ (exactLayers_covers score k ps), exactLayers_all]
+
+/-- Sparse search drops zero-scoring slots (`score s > 0`): taking each layer's top `k` with
+    ties over its positive-scoring slots and merging equals that over all positive-scoring
+    slots. -/
+theorem layout_layered_topTies_pos_exact (score : Nat → Nat) (k : Nat) (ps : List (List Nat)) :
+    topTies score k (layersCands (exactLayers score k (ps.map (posSlots score)))) =
+      topTies score k (posSlots score (concatAll ps)) :=
+  layered_topTies_pos_exact score k ps
+
+/-- Three-valued filter evaluation (`MetaLayers::evaluate`): layering disjoint, sound per-layer
+    plans whose `definite` and `uncertain` sets lie inside `touched` preserves disjointness and
+    three-valued soundness over `readLayers`. -/
+theorem layout_layered_plan3_sound {α : Type} (f : α → Bool) (eval : (Nat → Option α) → Plan3)
+    (heval : ∀ v, (eval v).Disjoint ∧ (eval v).Sound f v)
+    (ls : List (Layer α)) (p : Plan3) (m : Nat → Option α)
+    (hc : Confined3 eval ls) (hpd : p.Disjoint) (hps : p.Sound f m) :
+    (layeredPlan3 eval p ls).Disjoint ∧ (layeredPlan3 eval p ls).Sound f (readLayers m ls) :=
+  layeredPlan3_sound f eval heval ls p m hc hpd hps
+
+/-- Segmented scan over `TrackedVal` intervals: scanning Main + Delta parts and merging in
+    forward or reverse segment order finalizes to `certifyTopK k scores`, connecting segmented
+    scans directly to `Spec/Streaming` and `Spec/Exact`. -/
+theorem layout_segmented_streaming (k : Nat) (hk : 0 < k) (scores : List TrackedVal)
+    (hn : k ≤ scores.length) (segs : List (List Doc))
+    (hsegs : concatDocs segs = enumFrom 0 scores) :
+    SameResult ((scanSegmented k segs).finalize k scores.length) (certifyTopK k scores) ∧
+      SameResult ((scanSegmentedRev k segs).finalize k scores.length) (certifyTopK k scores) :=
+  ⟨segmented_streaming_eq_certify k hk scores hn segs hsegs,
+   segmented_streaming_rev_eq_certify k hk scores hn segs hsegs⟩
 
 end Ultrafine.Spec

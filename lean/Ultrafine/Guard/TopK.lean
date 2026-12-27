@@ -770,33 +770,59 @@ def minInt : List Int → Int
   | x :: xs => minIntAux x xs
 
 /-- Compute `tau` (`k`-th largest `lo`) and `sigma` (`(k+1)`-th largest `hi`) in `O(N * k)`,
-    then run the verified Top-k trichotomy `certifyTopKWithThresholds`. -/
+    then run the verified Top-k trichotomy `certifyTopKWithThresholds`. When `k = 0` or `scores`
+    is empty, returns empty classes and zero thresholds, matching Rust `certify_topk_scores`. -/
 def certifyTopK (k : Nat) (scores : List TrackedVal) : TopKResult :=
-  let los := scores.map TrackedVal.lo
-  let his := scores.map TrackedVal.hi
-  let topLo := topDescAux k [] los
-  let topHi := topDescAux (k + 1) [] his
-  let tau := listLast 0 topLo
-  let sigma :=
-    if _ : scores.length ≤ k then
-      minInt los - 1
-    else
-      listLast 0 topHi
-  certifyTopKWithThresholds k tau sigma scores
+  match k, scores with
+  | 0, _ => { sureWinners := [], boundary := [], tau := 0, sigma := 0 }
+  | _, [] => { sureWinners := [], boundary := [], tau := 0, sigma := 0 }
+  | _ + 1, _ :: _ =>
+      let los := scores.map TrackedVal.lo
+      let his := scores.map TrackedVal.hi
+      let topLo := topDescAux k [] los
+      let topHi := topDescAux (k + 1) [] his
+      let tau := listLast 0 topLo
+      let sigma :=
+        if _ : scores.length ≤ k then
+          minInt los - 1
+        else
+          listLast 0 topHi
+      certifyTopKWithThresholds k tau sigma scores
+
+theorem certifyTopK_zero (scores : List TrackedVal) :
+    certifyTopK 0 scores = { sureWinners := [], boundary := [], tau := 0, sigma := 0 } := rfl
+
+theorem certifyTopK_nil (k : Nat) :
+    certifyTopK k [] = { sureWinners := [], boundary := [], tau := 0, sigma := 0 } := by
+  cases k <;> rfl
 
 theorem certifyTopK_winners_sound (k : Nat) (scores : List TrackedVal) (trues : List Int)
     (hpw : PointwiseContains scores trues)
     (i : Nat) (ti : Int) (hat : AtIdx trues i ti)
     (hmem : Mem i (certifyTopK k scores).sureWinners) :
-    countTrueGe ti trues ≤ k :=
-  certifyTopKWithThresholds_winners_sound k _ _ scores trues hpw i ti hat hmem
+    countTrueGe ti trues ≤ k := by
+  cases k with
+  | zero => cases hmem
+  | succ k' =>
+    cases scores with
+    | nil => cases hmem
+    | cons s ss =>
+      exact certifyTopKWithThresholds_winners_sound (k' + 1) _ _ (s :: ss) trues hpw i ti hat hmem
 
 theorem certifyTopK_pruned_sound (k : Nat) (scores : List TrackedVal) (trues : List Int)
     (hpw : PointwiseContains scores trues)
     (j : Nat) (tj : Int) (hat : AtIdx trues j tj)
     (hnw : ¬ Mem j (certifyTopK k scores).sureWinners)
     (hnb : ¬ Mem j (certifyTopK k scores).boundary) :
-    k ≤ countTrueGt tj trues :=
-  certifyTopKWithThresholds_pruned_sound k _ _ scores trues hpw j tj hat hnw hnb
+    k ≤ countTrueGt tj trues := by
+  cases k with
+  | zero => exact Nat.zero_le _
+  | succ k' =>
+    cases scores with
+    | nil =>
+      cases hpw
+      cases hat
+    | cons s ss =>
+      exact certifyTopKWithThresholds_pruned_sound (k' + 1) _ _ (s :: ss) trues hpw j tj hat hnw hnb
 
 end Ultrafine

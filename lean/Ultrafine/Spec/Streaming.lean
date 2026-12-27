@@ -237,4 +237,44 @@ theorem cosine_checked_skip_is_push (v : Int) (e eMax k i : Nat) (st : Stream) (
     st.push k (i, ⟨v, e⟩) = st :=
   lazyVThresh_skip_is_push v e eMax k i st he hv h
 
+/-- Per-document `e_max` pre-skip (`IntMap::push_ids`): skipping with `eMax ≥ e` leaves the
+    streaming accumulator identical to `push`. -/
+theorem streaming_lazy_skip_emax (m : MetricKind) (s : Nat) (v : Int) {e eMax : Nat} (k i : Nat)
+    (st : Stream) {cq : Int} {rq2 : Nat} (he : e ≤ eMax)
+    (hc : FloorCert (2 ^ s) (m.key v) cq) (hr : RadiusCert (2 ^ s) (m.radius e) rq2)
+    (hskip : skipSpec (2 ^ s) (m.key (v + Int.ofNat eMax)) st.cut = true) :
+    st.push k (i, ⟨cq, rq2⟩) = st :=
+  lazy_skip_emax_is_push m s v k i st he hc hr hskip
+
+/-! ## Segmented scans over `TrackedVal` intervals -/
+
+example (k : Nat) (st : Stream) : pushList k st [] = st := rfl
+example (k : Nat) (st : Stream) (x : Doc) (xs : List Doc) :
+    pushList k st (x :: xs) = pushList k (st.push k x) xs := rfl
+example (k : Nat) (seg : List Doc) : scanSegment k seg = pushList k Stream.init seg := rfl
+example : concatDocs [] = [] := rfl
+example (s : List Doc) (ss : List (List Doc)) : concatDocs (s :: ss) = s ++ concatDocs ss := rfl
+example (k : Nat) : scanSegmented k [] = Stream.init := rfl
+example (k : Nat) (s : List Doc) (ss : List (List Doc)) :
+    scanSegmented k (s :: ss) = Stream.merge k (scanSegment k s) (scanSegmented k ss) := rfl
+example (k : Nat) : scanSegmentedRev k [] = Stream.init := rfl
+example (k : Nat) (s : List Doc) (ss : List (List Doc)) :
+    scanSegmentedRev k (s :: ss) = Stream.merge k (scanSegmentedRev k ss) (scanSegment k s) := rfl
+
+/-- Scanning `TrackedVal` intervals split across segments and merging left-to-right finalizes to
+    `certifyTopK k scores`. -/
+theorem streaming_segmented_certificate (k : Nat) (hk : 0 < k) (scores : List TrackedVal)
+    (hn : k ≤ scores.length) (segs : List (List Doc))
+    (hsegs : concatDocs segs = enumFrom 0 scores) :
+    SameResult ((scanSegmented k segs).finalize k scores.length) (certifyTopK k scores) :=
+  segmented_streaming_eq_certify k hk scores hn segs hsegs
+
+/-- Scanning `TrackedVal` intervals split across segments and merging right-to-left (reversed
+    segment order) also finalizes to `certifyTopK k scores`. -/
+theorem streaming_segmented_rev_certificate (k : Nat) (hk : 0 < k) (scores : List TrackedVal)
+    (hn : k ≤ scores.length) (segs : List (List Doc))
+    (hsegs : concatDocs segs = enumFrom 0 scores) :
+    SameResult ((scanSegmentedRev k segs).finalize k scores.length) (certifyTopK k scores) :=
+  segmented_streaming_rev_eq_certify k hk scores hn segs hsegs
+
 end Ultrafine.Spec

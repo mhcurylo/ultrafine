@@ -318,4 +318,139 @@ theorem blockOk_later {b : BlockKind} {s lo hi m : Nat} {d c c' : Int}
     BlockOk b s lo hi m d (some c') docs true :=
   ⟨h.1, (skipSpec_later hcc h.2.symm).symm⟩
 
+/-! ### Merged block bounds (`BlockBound::over`) and per-doc `e_max` pre-skip -/
+
+/-- Minimum of two naturals without `propext`. -/
+def natMin (a b : Nat) : Nat := if _ : a ≤ b then a else b
+
+/-- Maximum of two naturals without `propext`. -/
+def natMax (a b : Nat) : Nat := if _ : a ≤ b then b else a
+
+theorem natMin_le_left (a b : Nat) : natMin a b ≤ a := by
+  unfold natMin
+  cases Nat.lt_or_ge b a with
+  | inl hlt =>
+    rw [dite_eq_right (Nat.not_le_of_gt hlt)]
+    exact Nat.le_of_lt hlt
+  | inr hle =>
+    rw [dite_eq_left hle]
+    exact Nat.le_refl a
+
+theorem natMin_le_right (a b : Nat) : natMin a b ≤ b := by
+  unfold natMin
+  cases Nat.lt_or_ge b a with
+  | inl hlt =>
+    rw [dite_eq_right (Nat.not_le_of_gt hlt)]
+    exact Nat.le_refl b
+  | inr hle =>
+    rw [dite_eq_left hle]
+    exact hle
+
+theorem le_natMax_left (a b : Nat) : a ≤ natMax a b := by
+  unfold natMax
+  cases Nat.lt_or_ge b a with
+  | inl hlt =>
+    rw [dite_eq_right (Nat.not_le_of_gt hlt)]
+    exact Nat.le_refl a
+  | inr hle =>
+    rw [dite_eq_left hle]
+    exact hle
+
+theorem le_natMax_right (a b : Nat) : b ≤ natMax a b := by
+  unfold natMax
+  cases Nat.lt_or_ge b a with
+  | inl hlt =>
+    rw [dite_eq_right (Nat.not_le_of_gt hlt)]
+    exact Nat.le_of_lt hlt
+  | inr hle =>
+    rw [dite_eq_left hle]
+    exact Nat.le_refl b
+
+/-- Combine two block bounds `(lo, hi, m)` into a bound covering both blocks (`BlockBound::over`). -/
+def mergeBounds (a b : Nat × Nat × Nat) : Nat × Nat × Nat :=
+  (natMin a.1 b.1, natMax a.2.1 b.2.1, natMin a.2.2 b.2.2)
+
+/-- Fold `mergeBounds` over a non-empty list of block bounds. -/
+def boundsOverAux (acc : Nat × Nat × Nat) : List (Nat × Nat × Nat) → Nat × Nat × Nat
+  | [] => acc
+  | b :: bs => boundsOverAux (mergeBounds acc b) bs
+
+theorem boundsCert_mono {lo lo' hi hi' m m' : Nat} (hlo : lo' ≤ lo) (hhi : hi ≤ hi')
+    (hm : m' ≤ m) : ∀ {ds : List (Nat × Nat)}, BoundsCert lo hi m ds → BoundsCert lo' hi' m' ds
+  | [], _ => trivial
+  | _ :: _, ⟨hd, hr⟩ =>
+    ⟨⟨Nat.le_trans hlo hd.1, Nat.le_trans hd.2.1 hhi, Nat.le_trans hm hd.2.2⟩,
+      boundsCert_mono hlo hhi hm hr⟩
+
+theorem boundsCert_append {lo hi m : Nat} : ∀ {ds1 ds2 : List (Nat × Nat)},
+    BoundsCert lo hi m ds1 → BoundsCert lo hi m ds2 → BoundsCert lo hi m (ds1 ++ ds2)
+  | [], _, _, h2 => h2
+  | _ :: _, _, ⟨hd, hr⟩, h2 => ⟨hd, boundsCert_append hr h2⟩
+
+theorem boundsCert_merge {a b : Nat × Nat × Nat} {ds1 ds2 : List (Nat × Nat)}
+    (h1 : BoundsCert a.1 a.2.1 a.2.2 ds1) (h2 : BoundsCert b.1 b.2.1 b.2.2 ds2) :
+    BoundsCert (mergeBounds a b).1 (mergeBounds a b).2.1 (mergeBounds a b).2.2 (ds1 ++ ds2) :=
+  boundsCert_append
+    (boundsCert_mono (natMin_le_left _ _) (le_natMax_left _ _) (natMin_le_left _ _) h1)
+    (boundsCert_mono (natMin_le_right _ _) (le_natMax_right _ _) (natMin_le_right _ _) h2)
+
+/-- Every block in `bs` satisfies its own `(lo, hi, m)` certificate. -/
+def AllBlocksOk : List ((Nat × Nat × Nat) × List (Nat × Nat)) → Prop
+  | [] => True
+  | (b, ds) :: bs => BoundsCert b.1 b.2.1 b.2.2 ds ∧ AllBlocksOk bs
+
+/-- Concatenate the document lists of a list of blocks. -/
+def blocksDocs : List ((Nat × Nat × Nat) × List (Nat × Nat)) → List (Nat × Nat)
+  | [] => []
+  | (_, ds) :: bs => ds ++ blocksDocs bs
+
+private theorem list_append_nil_mc {α : Type} : ∀ xs : List α, xs ++ [] = xs
+  | [] => rfl
+  | x :: xs => congrArg (x :: ·) (list_append_nil_mc xs)
+
+private theorem list_append_assoc_mc {α : Type} :
+    ∀ (a b c : List α), (a ++ b) ++ c = a ++ (b ++ c)
+  | [], _, _ => rfl
+  | x :: xs, b, c => congrArg (x :: ·) (list_append_assoc_mc xs b c)
+
+/-- `BlockBound::over`: merging valid bounds over a non-empty list of blocks certifies their
+    concatenation, so a block test using the merged bound covers every document in any subset. -/
+theorem boundsCert_over_aux :
+    ∀ (bs : List ((Nat × Nat × Nat) × List (Nat × Nat)))
+      (acc : Nat × Nat × Nat) (seen : List (Nat × Nat)),
+      BoundsCert acc.1 acc.2.1 acc.2.2 seen → AllBlocksOk bs →
+      let r := boundsOverAux acc (bs.map Prod.fst)
+      BoundsCert r.1 r.2.1 r.2.2 (seen ++ blocksDocs bs)
+  | [], acc, seen, hacc, _ => by
+    change BoundsCert acc.1 acc.2.1 acc.2.2 (seen ++ [])
+    rw [list_append_nil_mc]
+    exact hacc
+  | (b, ds) :: bs, acc, seen, hacc, ⟨hb, hrest⟩ => by
+    have h1 := boundsCert_over_aux bs (mergeBounds acc b) (seen ++ ds)
+      (boundsCert_merge hacc hb) hrest
+    change BoundsCert _ _ _ (seen ++ (ds ++ blocksDocs bs))
+    rw [← list_append_assoc_mc]
+    exact h1
+
+theorem boundsCert_over (b0 : Nat × Nat × Nat) (ds0 : List (Nat × Nat))
+    (bs : List ((Nat × Nat × Nat) × List (Nat × Nat)))
+    (h0 : BoundsCert b0.1 b0.2.1 b0.2.2 ds0) (hbs : AllBlocksOk bs) :
+    let r := boundsOverAux b0 (bs.map Prod.fst)
+    BoundsCert r.1 r.2.1 r.2.2 (ds0 ++ blocksDocs bs) :=
+  boundsCert_over_aux bs b0 ds0 h0 hbs
+
+/-- Every `MetricKind` key is monotone non-decreasing in the dot `d`. -/
+theorem MetricKind.key_mono (m : MetricKind) {x y : Int} (h : x ≤ y) : m.key x ≤ m.key y := by
+  cases m with
+  | dot N => exact int_ofNat_mul_le_mul N h
+  | l2 a N U => exact l2_key_mono a N U h
+  | hybrid W C S => exact hybrid_key_mono W C S h
+
+/-- Per-document `e_max` pre-skip (`IntMap::push_ids`): skipping with an error upper bound
+    `eMax ≥ e` implies skipping with the document's own error `e`. -/
+theorem skipSpec_of_le_err (m : MetricKind) (P : Nat) (v cut : Int) {e eMax : Nat}
+    (he : e ≤ eMax) (h : skipSpec P (m.key (v + Int.ofNat eMax)) (some cut) = true) :
+    skipSpec P (m.key (v + Int.ofNat e)) (some cut) = true :=
+  block_skip_implies_skip (m.key_mono (int_add_le_add_left (int_ofNat_le_ofNat he) v)) h
+
 end Ultrafine

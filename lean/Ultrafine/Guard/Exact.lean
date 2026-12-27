@@ -814,6 +814,57 @@ theorem certifies_of_sound {k : Nat} {tau sigma : Int} {scores : List TrackedVal
         rw [← countTrueGe_eq]
         exact hw i d.2 (docAt_atIdx hat) (mem_nat_of_cnt_eq hrw hi)
 
+theorem certifyTopK_partition (k : Nat) (scores : List TrackedVal) :
+    ∃ pruned : List Nat, ∀ q : Nat → Bool,
+      cnt q (certifyTopK k scores).sureWinners +
+        cnt q (certifyTopK k scores).boundary + cnt q pruned =
+      cnt q (allPos 0 scores.length) := by
+  cases k with
+  | zero =>
+    exact ⟨allPos 0 scores.length, fun q => by
+      change 0 + 0 + cnt q (allPos 0 scores.length) = cnt q (allPos 0 scores.length)
+      exact Nat.zero_add _⟩
+  | succ k' =>
+    cases scores with
+    | nil => exact ⟨[], fun _ => rfl⟩
+    | cons s ss => exact certify_partition (k' + 1) _ _ (s :: ss)
+
+theorem certifies_of_certifyTopK {k : Nat} {scores : List TrackedVal}
+    {docs : List Keyed} {r : TopKResult} (hlen : scores.length = docs.length)
+    (hrw : ∀ q : Nat → Bool, cnt q r.sureWinners = cnt q (certifyTopK k scores).sureWinners)
+    (hrb : ∀ q : Nat → Bool, cnt q r.boundary = cnt q (certifyTopK k scores).boundary)
+    (hw : ∀ i t, AtIdx (docs.map Prod.snd) i t →
+      Mem i (certifyTopK k scores).sureWinners →
+      countTrueGe t (docs.map Prod.snd) ≤ k)
+    (hp : ∀ i t, AtIdx (docs.map Prod.snd) i t →
+      ¬ Mem i (certifyTopK k scores).sureWinners →
+      ¬ Mem i (certifyTopK k scores).boundary →
+      k ≤ countTrueGt t (docs.map Prod.snd)) :
+    Certifies k docs (gather docs r.sureWinners) (gather docs r.boundary) := by
+  match certifyTopK_partition k scores with
+  | ⟨pr, hpr⟩ =>
+    refine ⟨⟨gather docs pr, fun q => ?_, fun d hd => ?_⟩, fun d hd => ?_⟩
+    · rw [cnt_append, cnt_gather, cnt_gather, cnt_gather, hrw, hrb, hpr, hlen]
+      exact (cnt_hit_all q docs).symm
+    · match mem_gather hd with
+      | ⟨i, hi, hat⟩ =>
+        have one := hpr (fun j => decide (j = i))
+        have h3 : 0 < cnt (fun j => decide (j = i)) pr := cnt_pos_of_mem hi (decide_eq_true rfl)
+        have h4 := cnt_allPos_le_one i scores.length 0
+        rw [← one] at h4
+        have no : ∀ a b c : Nat, 0 < a + b → 0 < c → ¬ a + b + c ≤ 1 := fun a b c h5 h6 h7 =>
+          Nat.not_succ_le_self 1 (Nat.le_trans (Nat.add_le_add h5 h6) h7)
+        rw [← countTrueGt_eq]
+        refine hp i d.2 (docAt_atIdx hat) (fun hm => ?_) (fun hm => ?_)
+        · exact no _ _ _ (Nat.lt_of_lt_of_le (cnt_pos_of_mem hm (decide_eq_true rfl))
+            (Nat.le_add_right _ _)) h3 h4
+        · exact no _ _ _ (Nat.lt_of_lt_of_le (cnt_pos_of_mem hm (decide_eq_true rfl))
+            (Nat.le_add_left _ _)) h3 h4
+    · match mem_gather hd with
+      | ⟨i, hi, hat⟩ =>
+        rw [← countTrueGe_eq]
+        exact hw i d.2 (docAt_atIdx hat) (mem_nat_of_cnt_eq hrw hi)
+
 theorem pointwise_length {scores : List TrackedVal} {ts : List Int}
     (h : PointwiseContains scores ts) : scores.length = ts.length := by
   induction h with
@@ -835,7 +886,7 @@ theorem certifies_exact {k : Nat} {scores : List TrackedVal} {docs : List Keyed}
     (hpw : PointwiseContains scores (docs.map Prod.snd))
     (hr : SameResult r (certifyTopK k scores)) :
     Certifies k docs (gather docs r.sureWinners) (gather docs r.boundary) :=
-  certifies_of_sound ((pointwise_length hpw).trans (keys_length docs)) hr.2.2.1 hr.2.2.2
+  certifies_of_certifyTopK ((pointwise_length hpw).trans (keys_length docs)) hr.2.2.1 hr.2.2.2
     (fun i t hat hm => certifyTopK_winners_sound k scores _ hpw i t hat hm)
     (fun i t hat hn hb => certifyTopK_pruned_sound k scores _ hpw i t hat hn hb)
 
@@ -845,7 +896,7 @@ theorem certifies_floored {P k : Nat} {scores : List TrackedVal} {docs : List Ke
     (hf : FloorOf P (docs.map Prod.snd) floors)
     (hr : SameResult r (certifyTopK k scores)) :
     Certifies k docs (gather docs r.sureWinners) (gather docs r.boundary) :=
-  certifies_of_sound
+  certifies_of_certifyTopK
     ((pointwise_length hpw).trans ((floorOf_length hf).symm.trans (keys_length docs)))
     hr.2.2.1 hr.2.2.2
     (fun i t hat hm => metric_winners_sound P k scores _ floors hpw hf i t hat hm)
@@ -857,6 +908,25 @@ theorem Certifies.survivors_le {k : Nat} {docs W B : List Keyed} (h : Certifies 
     (q : Keyed → Bool) : cnt q (W ++ B) ≤ cnt q docs :=
   match h.rest with
   | ⟨_, hpart, _⟩ => by rw [hpart q]; exact Nat.le_add_right _ _
+
+/-- Certificate counts: at most `k` sure winners, and winners plus boundary do not exceed `docs`. -/
+theorem Certifies.counts_bound {k : Nat} {docs W B : List Keyed} (h : Certifies k docs W B) :
+    W.length ≤ k ∧ W.length + B.length ≤ docs.length := by
+  refine ⟨?_, ?_⟩
+  · cases W with
+    | nil => exact Nat.zero_le k
+    | cons x xs =>
+      match exists_min_key x xs with
+      | ⟨m, hm, hmin⟩ =>
+        have hlen : (x :: xs).length = cnt (geKey m.2) (x :: xs) :=
+          (cnt_eq_length (fun y hy => decide_eq_true (hmin y hy))).symm
+        have h1 : cnt (geKey m.2) (x :: xs) ≤ cnt (geKey m.2) ((x :: xs) ++ B) := by
+          rw [cnt_append]; exact Nat.le_add_right _ _
+        exact Nat.le_trans (hlen ▸ h1) (Nat.le_trans (h.survivors_le _) (h.win m hm))
+  · have h1 := h.survivors_le (fun _ => true)
+    rw [cnt_append, cnt_eq_length (fun _ _ => rfl), cnt_eq_length (fun _ _ => rfl),
+      cnt_eq_length (fun _ _ => rfl)] at h1
+    exact h1
 
 /-- The last pass returns the first `k` documents of the exact order. -/
 theorem Certifies.finish_eq {k : Nat} {docs W B : List Keyed} (h : Certifies k docs W B)

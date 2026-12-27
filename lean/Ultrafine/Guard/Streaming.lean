@@ -98,7 +98,7 @@ theorem capMin_le_left : ∀ c n : Nat, capMin c n ≤ c
 theorem capMin_of_le : ∀ {c n : Nat}, c ≤ n → capMin c n = c
   | 0, _, _ => rfl
   | c + 1, 0, h => absurd h (Nat.not_succ_le_zero c)
-  | c + 1, n + 1, h => congrArg (· + 1) (capMin_of_le (Nat.le_of_succ_le_succ h))
+  | _ + 1, _ + 1, h => congrArg (· + 1) (capMin_of_le (Nat.le_of_succ_le_succ h))
 
 theorem capMin_eq_right : ∀ {c n : Nat}, n ≤ c → capMin c n = n
   | 0, 0, _ => rfl
@@ -1130,61 +1130,70 @@ theorem streaming_eq_certify (k : Nat) (hk : 0 < k) (scores : List TrackedVal)
     (hn : k ≤ scores.length) (st : Stream)
     (h : Reach k (enumFrom 0 scores) (enumFrom 0 scores) st) :
     SameResult (st.finalize k scores.length) (certifyTopK k scores) := by
-  have hself : Dom (enumFrom 0 scores) (enumFrom 0 scores) := fun _ => Nat.le_refl _
-  have kt : IsKth k (fun t => cnt (loGe t) (enumFrom 0 scores))
-      (listLast 0 (topDescAux k [] (scores.map TrackedVal.lo))) := by
-    have h1 := topDesc_isKth hk (scores.map TrackedVal.lo) (by rw [map_length]; exact hn)
-    exact ⟨Nat.le_trans h1.1 (Nat.le_of_eq (cnt_los _ 0 scores)),
-      fun u hu => Nat.lt_of_le_of_lt (Nat.le_of_eq (cnt_los u 0 scores).symm) (h1.2 u hu)⟩
-  change SameResult _ (certifyTopKWithThresholds k
-    (listLast 0 (topDescAux k [] (scores.map TrackedVal.lo)))
-    (if _ : scores.length ≤ k then minInt (scores.map TrackedVal.lo) - 1
-      else listLast 0 (topDescAux (k + 1) [] (scores.map TrackedVal.hi))) scores)
-  cases (inferInstance : Decidable (scores.length ≤ k)) with
-  | isTrue hle =>
-    have hl : LowOk k (enumFrom 0 scores) (fun _ => False) :=
-      ⟨fun _ _ _ hf => hf, fun _ _ _ _ h2 _ _ => absurd
-        (Nat.le_trans h2 (Nat.le_trans (cnt_le_length _ _) (by rw [enumFrom_length]; exact hle)))
-        (Nat.not_succ_le_self k)⟩
-    have inv := reach_inv hl h hself
-    have hmin := isMinLo_eq_minInt scores (Nat.lt_of_lt_of_le hk hn) st.minLo
-      (inv.minLo fun _ hf => hf)
-    rw [dite_eq_left hle]
-    refine finalize_same inv _ _ (fun _ hf => hf.elim) (fun _ hf => hf.elim) ?_ ?_ kt.1 ?_
-    · exact listLast_eq_kth hk inv.loDesc inv.loLen kt inv.loLe
-        (by rw [inv.loEq _ (fun hf => hf)]; exact capMin_of_le kt.1)
-    · rw [dite_eq_left hle, hmin]
-    · exact Nat.le_trans (cnt_le_length _ _) (by rw [enumFrom_length]; exact hle)
-  | isFalse hle =>
-    have hlt : k + 1 ≤ scores.length := Nat.lt_of_not_le hle
-    have ks : IsKth (k + 1) (fun t => cnt (hiGe t) (enumFrom 0 scores))
-        (listLast 0 (topDescAux (k + 1) [] (scores.map TrackedVal.hi))) := by
-      have h1 := topDesc_isKth (Nat.succ_pos k) (scores.map TrackedVal.hi)
-        (by rw [map_length]; exact hlt)
-      exact ⟨Nat.le_trans h1.1 (Nat.le_of_eq (cnt_his _ 0 scores)),
-        fun u hu => Nat.lt_of_le_of_lt (Nat.le_of_eq (cnt_his u 0 scores).symm) (h1.2 u hu)⟩
-    rw [dite_eq_right hle]
-    generalize listLast 0 (topDescAux k [] (scores.map TrackedVal.lo)) = tau at kt ⊢
-    generalize listLast 0 (topDescAux (k + 1) [] (scores.map TrackedVal.hi)) = sigma at ks ⊢
-    have atMost : ∀ {c : Nat} {f : Int → Nat} {t u : Int}, IsKth c f t → c ≤ f u → u ≤ t :=
-      fun {_ _ t u} hkth hf => by
-        cases int_lt_or_ge t u with
-        | inl h2 => exact absurd hf (Nat.not_le_of_gt (hkth.2 u h2))
-        | inr h2 => exact h2
-    have hl : LowOk k (enumFrom 0 scores) (fun v => v < tau ∧ v < sigma) :=
-      ⟨fun _ _ huv hv => ⟨int_lt_of_le_of_lt huv hv.1, int_lt_of_le_of_lt huv hv.2⟩,
-        fun _ _ _ h1 h2 hv1 hv2 =>
-          ⟨int_lt_of_lt_of_le hv1 (atMost kt h1), int_lt_of_lt_of_le hv2 (atMost ks h2)⟩⟩
-    have inv := reach_inv hl h hself
-    refine finalize_same inv tau sigma (fun _ hv => hv.1) (fun _ hv => hv.2) ?_ ?_ kt.1 ?_
-    · exact listLast_eq_kth hk inv.loDesc inv.loLen kt inv.loLe
-        (by rw [inv.loEq _ (fun hv => int_lt_irrefl _ hv.1)]; exact capMin_of_le kt.1)
-    · rw [dite_eq_right hle]
-      exact listLast_eq_kth (Nat.succ_pos k) inv.hiDesc inv.hiLen ks inv.hiLe
-        (by rw [inv.hiEq _ (fun hv => int_lt_irrefl _ hv.2)]; exact capMin_of_le ks.1)
-    · exact Nat.le_of_lt_succ (Nat.lt_of_le_of_lt
-        (cnt_mono (fun x hx => geB_true (of_decide_eq_true hx : sigma < x.2.hi)) _)
-        (ks.2 (sigma + 1) (int_lt_add_one sigma)))
+  cases k with
+  | zero => exact absurd hk (Nat.lt_irrefl 0)
+  | succ k' =>
+    cases scores with
+    | nil => exact absurd (Nat.lt_of_lt_of_le hk hn) (Nat.lt_irrefl 0)
+    | cons s ss =>
+      let k := k' + 1
+      let scores := s :: ss
+      change Reach k (enumFrom 0 scores) (enumFrom 0 scores) st at h
+      have hself : Dom (enumFrom 0 scores) (enumFrom 0 scores) := fun _ => Nat.le_refl _
+      have kt : IsKth k (fun t => cnt (loGe t) (enumFrom 0 scores))
+          (listLast 0 (topDescAux k [] (scores.map TrackedVal.lo))) := by
+        have h1 := topDesc_isKth hk (scores.map TrackedVal.lo) (by rw [map_length]; exact hn)
+        exact ⟨Nat.le_trans h1.1 (Nat.le_of_eq (cnt_los _ 0 scores)),
+          fun u hu => Nat.lt_of_le_of_lt (Nat.le_of_eq (cnt_los u 0 scores).symm) (h1.2 u hu)⟩
+      change SameResult (st.finalize k scores.length) (certifyTopKWithThresholds k
+        (listLast 0 (topDescAux k [] (scores.map TrackedVal.lo)))
+        (if _ : scores.length ≤ k then minInt (scores.map TrackedVal.lo) - 1
+          else listLast 0 (topDescAux (k + 1) [] (scores.map TrackedVal.hi))) scores)
+      cases (inferInstance : Decidable (scores.length ≤ k)) with
+      | isTrue hle =>
+        have hl : LowOk k (enumFrom 0 scores) (fun _ => False) :=
+          ⟨fun _ _ _ hf => hf, fun _ _ _ _ h2 _ _ => absurd
+            (Nat.le_trans h2 (Nat.le_trans (cnt_le_length _ _) (by rw [enumFrom_length]; exact hle)))
+            (Nat.not_succ_le_self k)⟩
+        have inv := reach_inv hl h hself
+        have hmin := isMinLo_eq_minInt scores (Nat.lt_of_lt_of_le hk hn) st.minLo
+          (inv.minLo fun _ hf => hf)
+        rw [dite_eq_left hle]
+        refine finalize_same inv _ _ (fun _ hf => hf.elim) (fun _ hf => hf.elim) ?_ ?_ kt.1 ?_
+        · exact listLast_eq_kth hk inv.loDesc inv.loLen kt inv.loLe
+            (by rw [inv.loEq _ (fun hf => hf)]; exact capMin_of_le kt.1)
+        · rw [dite_eq_left hle, hmin]
+        · exact Nat.le_trans (cnt_le_length _ _) (by rw [enumFrom_length]; exact hle)
+      | isFalse hle =>
+        have hlt : k + 1 ≤ scores.length := Nat.lt_of_not_le hle
+        have ks : IsKth (k + 1) (fun t => cnt (hiGe t) (enumFrom 0 scores))
+            (listLast 0 (topDescAux (k + 1) [] (scores.map TrackedVal.hi))) := by
+          have h1 := topDesc_isKth (Nat.succ_pos k) (scores.map TrackedVal.hi)
+            (by rw [map_length]; exact hlt)
+          exact ⟨Nat.le_trans h1.1 (Nat.le_of_eq (cnt_his _ 0 scores)),
+            fun u hu => Nat.lt_of_le_of_lt (Nat.le_of_eq (cnt_his u 0 scores).symm) (h1.2 u hu)⟩
+        rw [dite_eq_right hle]
+        generalize listLast 0 (topDescAux k [] (scores.map TrackedVal.lo)) = tau at kt ⊢
+        generalize listLast 0 (topDescAux (k + 1) [] (scores.map TrackedVal.hi)) = sigma at ks ⊢
+        have atMost : ∀ {c : Nat} {f : Int → Nat} {t u : Int}, IsKth c f t → c ≤ f u → u ≤ t :=
+          fun {_ _ t u} hkth hf => by
+            cases int_lt_or_ge t u with
+            | inl h2 => exact absurd hf (Nat.not_le_of_gt (hkth.2 u h2))
+            | inr h2 => exact h2
+        have hl : LowOk k (enumFrom 0 scores) (fun v => v < tau ∧ v < sigma) :=
+          ⟨fun _ _ huv hv => ⟨int_lt_of_le_of_lt huv hv.1, int_lt_of_le_of_lt huv hv.2⟩,
+            fun _ _ _ h1 h2 hv1 hv2 =>
+              ⟨int_lt_of_lt_of_le hv1 (atMost kt h1), int_lt_of_lt_of_le hv2 (atMost ks h2)⟩⟩
+        have inv := reach_inv hl h hself
+        refine finalize_same inv tau sigma (fun _ hv => hv.1) (fun _ hv => hv.2) ?_ ?_ kt.1 ?_
+        · exact listLast_eq_kth hk inv.loDesc inv.loLen kt inv.loLe
+            (by rw [inv.loEq _ (fun hv => int_lt_irrefl _ hv.1)]; exact capMin_of_le kt.1)
+        · rw [dite_eq_right hle]
+          exact listLast_eq_kth (Nat.succ_pos k) inv.hiDesc inv.hiLen ks inv.hiLe
+            (by rw [inv.hiEq _ (fun hv => int_lt_irrefl _ hv.2)]; exact capMin_of_le ks.1)
+        · exact Nat.le_of_lt_succ (Nat.lt_of_le_of_lt
+            (cnt_mono (fun x hx => geB_true (of_decide_eq_true hx : sigma < x.2.hi)) _)
+            (ks.2 (sigma + 1) (int_lt_add_one sigma)))
 
 /-! ## The lazy skip of the Dot, L2 and hybrid maps -/
 
@@ -1332,5 +1341,129 @@ theorem lazyVThresh_skip_is_push (v : Int) (e eMax k i : Nat) (st : Stream) (he 
         -9223372036854775808 else c - Int.ofNat eMax) := h
       rw [dite_eq_right hc] at h
       exact decide_eq_true (cosine_lazy_v_thresh_sound v c eMax h)
+
+/-- Per-document `e_max` pre-skip (`IntMap::push_ids`): if `e ≤ eMax` and the skip test passes
+    at `eMax`, pushing the document leaves the accumulator unchanged. -/
+theorem lazy_skip_emax_is_push (m : MetricKind) (s : Nat) (v : Int) {e eMax : Nat} (k i : Nat)
+    (st : Stream) {cq : Int} {rq2 : Nat} (he : e ≤ eMax)
+    (hc : FloorCert (2 ^ s) (m.key v) cq) (hr : RadiusCert (2 ^ s) (m.radius e) rq2)
+    (hskip : skipSpec (2 ^ s) (m.key (v + Int.ofNat eMax)) st.cut = true) :
+    st.push k (i, ⟨cq, rq2⟩) = st := by
+  cases hcut : st.cut with
+  | none =>
+    rw [hcut] at hskip
+    exact Bool.noConfusion hskip
+  | some c =>
+    rw [hcut] at hskip
+    exact lazy_skip_is_push m s v e k i st ⟨cq, rq2, true⟩
+      ⟨hc, hr, by rw [hcut]; exact (skipSpec_of_le_err m (2 ^ s) v c he hskip).symm⟩ rfl
+
+/-! ## Segmented scans over `TrackedVal` intervals
+
+Splitting `enumFrom 0 scores` into segments (Main + Delta parts, or any masked partition) and
+scanning/merging those segments in forward or reverse order reaches `Stream` states that
+finalize to `certifyTopK k scores`. -/
+
+theorem part_nil_right {α : Type} : ∀ xs : List α, Part xs [] xs
+  | [] => Part.nil
+  | _ :: xs => Part.left (part_nil_right xs)
+
+theorem part_nil_left {α : Type} : ∀ ys : List α, Part [] ys ys
+  | [] => Part.nil
+  | _ :: ys => Part.right (part_nil_left ys)
+
+theorem part_append {α : Type} : ∀ (xs ys : List α), Part xs ys (xs ++ ys)
+  | [], ys => part_nil_left ys
+  | _ :: xs, ys => Part.left (part_append xs ys)
+
+theorem part_symm {α : Type} {xs ys zs : List α} (h : Part xs ys zs) : Part ys xs zs := by
+  induction h with
+  | nil => exact Part.nil
+  | left _ ih => exact Part.right ih
+  | right _ ih => exact Part.left ih
+
+/-- Push every document of `seg` into `st` in order. -/
+def pushList (k : Nat) (st : Stream) : List Doc → Stream
+  | [] => st
+  | x :: xs => pushList k (st.push k x) xs
+
+/-- Scan one segment into a fresh accumulator. -/
+def scanSegment (k : Nat) (seg : List Doc) : Stream := pushList k Stream.init seg
+
+/-- Concatenate a list of document segments. -/
+def concatDocs : List (List Doc) → List Doc
+  | [] => []
+  | s :: ss => s ++ concatDocs ss
+
+/-- Scan each segment and merge left-to-right. -/
+def scanSegmented (k : Nat) : List (List Doc) → Stream
+  | [] => Stream.init
+  | s :: ss => Stream.merge k (scanSegment k s) (scanSegmented k ss)
+
+/-- Scan each segment and merge in reversed order (last segment merged first). -/
+def scanSegmentedRev (k : Nat) : List (List Doc) → Stream
+  | [] => Stream.init
+  | s :: ss => Stream.merge k (scanSegmentedRev k ss) (scanSegment k s)
+
+theorem part_snoc {α : Type} (x : α) : ∀ xs : List α, Part [x] xs (xs ++ [x])
+  | [] => Part.left Part.nil
+  | _ :: xs => Part.right (part_snoc x xs)
+
+private theorem list_append_nil' {α : Type} : ∀ xs : List α, xs ++ [] = xs
+  | [] => rfl
+  | x :: xs => congrArg (x :: ·) (list_append_nil' xs)
+
+private theorem list_append_assoc' {α : Type} :
+    ∀ (a b c : List α), (a ++ b) ++ c = a ++ (b ++ c)
+  | [], _, _ => rfl
+  | x :: xs, b, c => congrArg (x :: ·) (list_append_assoc' xs b c)
+
+theorem reach_pushList (k : Nat) (all : List Doc) :
+    ∀ (seg docs : List Doc) (st : Stream),
+      Reach k all docs st → Reach k all (docs ++ seg) (pushList k st seg)
+  | [], docs, st, h => by rw [list_append_nil']; exact h
+  | x :: xs, docs, st, h => by
+    have h1 : Reach k all (docs ++ [x]) (st.push k x) :=
+      Reach.push h (part_snoc x docs)
+    have h2 : Reach k all ((docs ++ [x]) ++ xs) (pushList k (st.push k x) xs) :=
+      reach_pushList k all xs (docs ++ [x]) (st.push k x) h1
+    rw [list_append_assoc'] at h2
+    exact h2
+
+theorem reach_scanSegment (k : Nat) (all seg : List Doc) :
+    Reach k all seg (scanSegment k seg) :=
+  reach_pushList k all seg [] Stream.init Reach.init
+
+theorem reach_scanSegmented (k : Nat) (all : List Doc) :
+    ∀ segs : List (List Doc), Reach k all (concatDocs segs) (scanSegmented k segs)
+  | [] => Reach.init
+  | s :: ss =>
+    Reach.merge (reach_scanSegment k all s) (reach_scanSegmented k all ss)
+      (part_append s (concatDocs ss))
+
+theorem reach_scanSegmentedRev (k : Nat) (all : List Doc) :
+    ∀ segs : List (List Doc), Reach k all (concatDocs segs) (scanSegmentedRev k segs)
+  | [] => Reach.init
+  | s :: ss =>
+    Reach.merge (reach_scanSegmentedRev k all ss) (reach_scanSegment k all s)
+      (part_symm (part_append s (concatDocs ss)))
+
+/-- Scanning `TrackedVal` intervals split across segments (Main + Delta parts) and merging
+    left-to-right finalizes to `certifyTopK k scores`. -/
+theorem segmented_streaming_eq_certify (k : Nat) (hk : 0 < k) (scores : List TrackedVal)
+    (hn : k ≤ scores.length) (segs : List (List Doc))
+    (hsegs : concatDocs segs = enumFrom 0 scores) :
+    SameResult ((scanSegmented k segs).finalize k scores.length) (certifyTopK k scores) :=
+  streaming_eq_certify k hk scores hn (scanSegmented k segs)
+    (hsegs ▸ reach_scanSegmented k (enumFrom 0 scores) segs)
+
+/-- Scanning `TrackedVal` intervals split across segments and merging right-to-left (reverse
+    segment order) also finalizes to `certifyTopK k scores`. -/
+theorem segmented_streaming_rev_eq_certify (k : Nat) (hk : 0 < k) (scores : List TrackedVal)
+    (hn : k ≤ scores.length) (segs : List (List Doc))
+    (hsegs : concatDocs segs = enumFrom 0 scores) :
+    SameResult ((scanSegmentedRev k segs).finalize k scores.length) (certifyTopK k scores) :=
+  streaming_eq_certify k hk scores hn (scanSegmentedRev k segs)
+    (hsegs ▸ reach_scanSegmentedRev k (enumFrom 0 scores) segs)
 
 end Ultrafine

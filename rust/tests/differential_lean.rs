@@ -176,6 +176,59 @@ fn differential_rust_vs_lean_scifact_and_padded_dims() {
     }
 }
 
+/// Edge cases (`k = 0` and empty score lists) match `certifyTopK` (`Spec.topk_zero`,
+/// `Spec.topk_nil`) bit-for-bit on both `certify_topk_scores` and `VerifiedIndex`.
+#[test]
+fn differential_rust_vs_lean_topk_empty_and_zero() {
+    let cases: Vec<Vec<(i64, u64)>> = vec![
+        vec![],
+        vec![(10, 2)],
+        vec![(-10, 2)],
+        vec![(100, 3), (0, 0), (-50, 7)],
+    ];
+    for k in [0usize, 1, 2, 5] {
+        let lean_results = run_lean_topk(k, &cases);
+        for (ci, (row, lean)) in cases.iter().zip(lean_results.iter()).enumerate() {
+            let rust = certify_topk_scores(k, row);
+            assert_eq!(rust.tau, lean.0, "tau mismatch case={ci} k={k}");
+            assert_eq!(rust.sigma, lean.1, "sigma mismatch case={ci} k={k}");
+            assert_eq!(rust.pruned_count, lean.2, "pruned mismatch case={ci} k={k}");
+            assert_eq!(rust.sure_winners, lean.3, "W_sure mismatch case={ci} k={k}");
+            assert_eq!(rust.boundary, lean.4, "B mismatch case={ci} k={k}");
+        }
+    }
+
+    let dim = 32;
+    let docs = gen_vectors(20, dim, 991);
+    let idx = VerifiedIndex::from_f32_in_memory(dim, &docs).unwrap();
+    let mut q_i16 = vec![0i16; dim];
+    quantize_f32_to_i16(&docs[..dim], &mut q_i16).unwrap();
+
+    // k = 0 on non-empty index against Lean.
+    let scores = idx.tracked_scores_i16(&q_i16).unwrap();
+    let lean_k0 = &run_lean_topk(0, &[scores])[0];
+    let res_k0 = idx.search_i16(&q_i16, 0, INLINE).unwrap();
+    assert!(res_k0.indices.is_empty());
+    assert_eq!((res_k0.cert.tau, res_k0.cert.sigma), (lean_k0.0, lean_k0.1));
+    assert_eq!(res_k0.cert.pruned_count, lean_k0.2);
+    assert_eq!(res_k0.cert.sure_winners_count, lean_k0.3.len());
+    assert_eq!(res_k0.cert.boundary_rescore_count, lean_k0.4.len());
+
+    // Empty allowed_ids for k = 0 and k = 5 against Lean.
+    for k in [0usize, 5] {
+        let lean_empty = &run_lean_topk(k, &[vec![]])[0];
+        let res_empty = idx.search_filtered_i16(&q_i16, &[], k, INLINE).unwrap();
+        assert!(res_empty.indices.is_empty());
+        assert_eq!(
+            (res_empty.cert.tau, res_empty.cert.sigma),
+            (lean_empty.0, lean_empty.1)
+        );
+        assert_eq!(res_empty.cert.pruned_count, lean_empty.2);
+        assert_eq!(res_empty.cert.sure_winners_count, lean_empty.3.len());
+        assert_eq!(res_empty.cert.boundary_rescore_count, lean_empty.4.len());
+    }
+}
+
 #[test]
 fn differential_rust_vs_lean_filtered_topk_exact_match() {
     let dim = 384;
@@ -925,7 +978,7 @@ fn differential_rust_vs_lean_metric_steps() {
 /// ranges, and cutoffs lie around the skip boundary.
 #[test]
 fn differential_rust_vs_lean_block_skips() {
-    use ultrafine_vec::engine::lean_bridge::block_step;
+    use ultrafine_vec::engine::lean_bridge::{block_over_step, block_step};
     struct Case {
         kind: String,
         shift: u32,
@@ -961,7 +1014,7 @@ fn differential_rust_vs_lean_block_skips() {
             })
             .collect();
         let mag = draw(&mut st, 36) as i64;
-        let d = if i % 2 == 0 { -mag } else { mag };
+        let d = if i.is_multiple_of(2) { -mag } else { mag };
         let a = draw(&mut st, 41) as i64;
         for l2 in [false, true] {
             let (lo, hi, m, _) = block_step(l2, a, &docs, 0, d, i64::MIN);
@@ -979,6 +1032,47 @@ fn differential_rust_vs_lean_block_skips() {
                         cut,
                         out: block_step(l2, a, &docs, shift, d, cut),
                         docs: docs.clone(),
+                    });
+                }
+            }
+        }
+    }
+    // Multi-block merged bounds (`BlockBound::over`, used by `IntMap::push_ids`).
+    for i in 0..80 {
+        let n_blocks = [2usize, 3, 4][i % 3];
+        let blocks: Vec<Vec<(u64, u32)>> = (0..n_blocks)
+            .map(|b| {
+                let base = draw(&mut st, 38);
+                let len = [1, 5, 16, 32][(i + b) % 4];
+                (0..len)
+                    .map(|_| {
+                        let n = (base + draw(&mut st, 22)).min((1 << 40) - 1);
+                        (n, draw(&mut st, 32) as u32)
+                    })
+                    .collect()
+            })
+            .collect();
+        let refs: Vec<&[(u64, u32)]> = blocks.iter().map(Vec::as_slice).collect();
+        let all_docs: Vec<(u64, u32)> = blocks.iter().flatten().copied().collect();
+        let mag = draw(&mut st, 36) as i64;
+        let d = if i.is_multiple_of(2) { -mag } else { mag };
+        let a = draw(&mut st, 41) as i64;
+        for l2 in [false, true] {
+            let (lo, hi, m, _) = block_over_step(l2, a, &refs, 0, d, i64::MIN);
+            let n = i128::from(if d < 0 { lo } else { hi });
+            let key = n * i128::from(d);
+            let key = if l2 { i128::from(a) * key - m } else { key };
+            let s0 = min_shift(key, 0);
+            for shift in [s0, s0 + 2] {
+                let q = i64::try_from(key >> shift).unwrap();
+                for cut in [q + 1, q + 2, q + 3, i64::MIN] {
+                    rows.push(Case {
+                        kind: if l2 { format!("L,{a}") } else { "D".into() },
+                        shift,
+                        d,
+                        cut,
+                        out: block_over_step(l2, a, &refs, shift, d, cut),
+                        docs: all_docs.clone(),
                     });
                 }
             }
@@ -1188,21 +1282,49 @@ fn differential_rust_vs_lean_wrapped_scores() {
             rows.score_ids(tier, q, max_dh, i64::MIN, &ids, &mut some);
             let single = out.iter().enumerate().chain(ids.iter().copied().zip(&some));
             let mut scored: Vec<(usize, i64, bool)> = single.map(|(d, o)| (d, o.0, true)).collect();
-            // A norm bound of 0 selects `I32`, the largest one `I64`.
+            // A norm bound of 0 selects `I32`, the largest one `I64`: cover single-query
+            // `values` / `gather_values` as well as `RowBatch` across `Q = 2, 3, 4` and `tops`.
+            let mut vals = [0i64; KERNEL_DOCS];
+            let mut gvals = vec![0i64; ids.len()];
             for (max_norm, exact) in [(u32::MAX, true), (0, fits)] {
-                let batch = RowBatch::new(tier, [q; 4].into_iter(), max_norm);
-                for docs in [Docs::From(0), Docs::Ids(&ids)] {
-                    let (count, id): (_, &dyn Fn(usize) -> usize) = match docs {
-                        Docs::From(_) => (KERNEL_DOCS, &|j| j),
-                        Docs::Ids(_) => (ids.len(), &|j| ids[j]),
-                    };
-                    let outs = batch.score(&rows, docs, count, &mut bufs);
-                    assert!(
-                        outs.iter().all(|o| o[..count] == outs[0][..count]),
-                        "{tier:?}"
-                    );
-                    let outs = outs[0][..count].iter().enumerate();
-                    scored.extend(outs.map(|(j, o)| (id(j), o.0, exact)));
+                rows.values(tier, q, max_norm, 0, &mut vals);
+                rows.gather_values(tier, q, max_norm, &ids, &mut gvals);
+                scored.extend(vals.iter().enumerate().map(|(d, &v)| (d, v, exact)));
+                scored.extend(ids.iter().copied().zip(&gvals).map(|(d, &v)| (d, v, exact)));
+                for nq in [2usize, 3, 4] {
+                    let batch = RowBatch::new(tier, std::iter::repeat_n(q, nq), max_norm);
+                    for docs in [Docs::From(0), Docs::Ids(&ids)] {
+                        let (count, id): (_, &dyn Fn(usize) -> usize) = match docs {
+                            Docs::From(_) => (KERNEL_DOCS, &|j| j),
+                            Docs::Ids(_) => (ids.len(), &|j| ids[j]),
+                        };
+                        let outs = batch.score(&rows, docs, count, &mut bufs);
+                        assert!(
+                            outs.iter().all(|o| o[..count] == outs[0][..count]),
+                            "{tier:?} nq={nq}"
+                        );
+                        let score_vals: Vec<i64> = outs[0][..count].iter().map(|o| o.0).collect();
+                        let (bvals, btops) = batch.values(&rows, docs, count, &mut bufs);
+                        for qi in 0..nq {
+                            assert_eq!(&bvals[qi][..count], &score_vals[..], "{tier:?} nq={nq}");
+                            for (t, tile) in bvals[qi][..count]
+                                .chunks(ultrafine_vec::simd::TILE_DOCS)
+                                .enumerate()
+                            {
+                                let want_top = *tile.iter().max().unwrap();
+                                assert_eq!(
+                                    btops[qi][t], want_top,
+                                    "tile top mismatch {tier:?} nq={nq} tile={t}"
+                                );
+                            }
+                        }
+                        scored.extend(
+                            score_vals
+                                .iter()
+                                .enumerate()
+                                .map(|(j, &v)| (id(j), v, exact)),
+                        );
+                    }
                 }
             }
             // The kernels mostly agree: Lean checks each distinct result once.
@@ -1488,7 +1610,7 @@ fn differential_rust_vs_lean_whole_search() {
     let mut queries = vec![pool[0].clone(), vector(2.0), vector(1.0), vec![0.0; DIM]];
     queries.push(pool[1].iter().map(|x| -x).collect());
     let q_sparse = SparseVector::new(vec![0, 2], vec![3, 5]).unwrap();
-    let ks = [1usize, 4, 30, 100, N, N + 5];
+    let ks = [0usize, 1, 4, 30, 100, N, N + 5];
 
     // Searches in the order of the lines sent to Lean.
     struct Case {
@@ -1501,6 +1623,7 @@ fn differential_rust_vs_lean_whole_search() {
     }
     let mut lines = String::new();
     let mut cases: Vec<Vec<Case>> = Vec::new();
+    let flat_queries: Vec<f32> = queries.iter().flatten().copied().collect();
     for kind in ["cosine", "dot", "l2", "hybrid"] {
         let store = store_of(match kind {
             "dot" => Metric::Dot,
@@ -1513,6 +1636,31 @@ fn differential_rust_vs_lean_whole_search() {
         let index = VerifiedIndex::from_i16_in_memory(DIM, codes).unwrap();
         let norms: Vec<u64> = rows.iter().map(|r| r.norm_q20).collect();
         let sparse: Vec<u64> = rows.iter().map(|r| r.sparse.dot(&q_sparse)).collect();
+        // Precompute batched search outputs (Cut policy) for dense metrics to verify `search_batch`.
+        struct BatchCut {
+            k: usize,
+            flt: Option<u64>,
+            ids: Vec<Vec<u128>>,
+            certs: Vec<SearchCertificate>,
+        }
+        let mut batch_cut: Vec<BatchCut> = Vec::new();
+        if kind != "hybrid" {
+            for flt in [None, Some(1u64), Some(99u64)] {
+                for k in [0usize, 4, N + 5] {
+                    let opts = SearchOptions::default()
+                        .with_k(k)
+                        .with_ties(TiePolicy::Cut)
+                        .with_filter(flt.map(|g| FilterExpr::eq("g", json!(g))));
+                    let rs = store.search_batch(&flat_queries, DIM, &opts).unwrap();
+                    let ids = rs
+                        .iter()
+                        .map(|r| r.hits.iter().map(|h| id_number(h.id)).collect())
+                        .collect();
+                    let certs = rs.into_iter().map(|r| r.cert).collect();
+                    batch_cut.push(BatchCut { k, flt, ids, certs });
+                }
+            }
+        }
         for (qn, q) in queries.iter().enumerate() {
             // The query as the store quantizes it: the codes and norm of a record with its vector.
             let qs = VerifiedStore::in_memory(Some(DIM), Metric::Dot).unwrap();
@@ -1527,21 +1675,24 @@ fn differential_rust_vs_lean_whole_search() {
                 _ => SearchKey::Hybrid(&sparse, 7, 2),
             };
             let (shift, limit, seen) = search_rows(&index, &q_int.codes, key).unwrap();
-            for filtered in [false, true] {
+            // `None` = unfiltered, `Some(1)` = non-empty filter, `Some(99)` = empty filter.
+            for flt in [None, Some(1u64), Some(99u64)] {
                 let tokens: Vec<String> = rows
                     .iter()
                     .zip(&seen)
-                    .filter(|(r, _)| !filtered || r.group == 1)
+                    .filter(|(r, _)| flt.is_none_or(|g| r.group == g))
                     .map(|(r, s)| {
                         let ((v1, e1), (v2, e2)) = (s.first, s.second);
                         format!("{}:{}:{v1}:{e1}:{v2}:{e2}", id_number(r.id), s.key)
                     })
                     .collect();
-                for k in ks {
+                let k_list: &[usize] = if flt == Some(99) { &[0, 4, 10] } else { &ks };
+                for &k in k_list {
                     let total = tokens.len();
                     let eff_k = k.min(total);
+                    // Send raw `k` (including `k = 0` and `k > total`) directly to Lean.
                     lines.push_str(&format!(
-                        "{}\t{eff_k}\t{limit}\t{shift}\t{}\n",
+                        "{}\t{k}\t{limit}\t{shift}\t{}\n",
                         cases.len(),
                         tokens.join(" ")
                     ));
@@ -1554,7 +1705,7 @@ fn differential_rust_vs_lean_whole_search() {
                         let opts = SearchOptions::default()
                             .with_k(k)
                             .with_ties(policy)
-                            .with_filter(filtered.then(|| FilterExpr::eq("g", json!(1))));
+                            .with_filter(flt.map(|g| FilterExpr::eq("g", json!(g))));
                         let (ids, cert) = if kind == "hybrid" {
                             let r = store
                                 .search_hybrid(q, &q_sparse, &hybrid_of(&opts, 7, 2))
@@ -1564,7 +1715,7 @@ fn differential_rust_vs_lean_whole_search() {
                             let r = store.search(q, &opts).unwrap();
                             (r.hits.iter().map(|h| id_number(h.id)).collect(), r.cert)
                         };
-                        let what = format!("{kind} q{qn} k={k} filtered={filtered} {policy:?}");
+                        let what = format!("{kind} q{qn} k={k} flt={flt:?} {policy:?}");
                         Case {
                             what,
                             policy,
@@ -1574,7 +1725,18 @@ fn differential_rust_vs_lean_whole_search() {
                             cert,
                         }
                     };
-                    cases.push(policies.map(case).into());
+                    let mut group: Vec<Case> = policies.map(case).into();
+                    if let Some(bc) = batch_cut.iter().find(|bc| bc.k == k && bc.flt == flt) {
+                        group.push(Case {
+                            what: format!("{kind} batch q{qn} k={k} flt={flt:?}"),
+                            policy: TiePolicy::Cut,
+                            k: eff_k,
+                            total,
+                            ids: bc.ids[qn].clone(),
+                            cert: bc.certs[qn].clone(),
+                        });
+                    }
+                    cases.push(group);
                 }
             }
         }
@@ -1590,7 +1752,7 @@ fn differential_rust_vs_lean_whole_search() {
             let what = &c.what;
             let take = match c.policy {
                 TiePolicy::Cut => 0,
-                TiePolicy::IncludeUpTo(cap) => lean.ties.len().min(cap - c.k),
+                TiePolicy::IncludeUpTo(cap) => lean.ties.len().min(cap.saturating_sub(c.k)),
                 _ => lean.ties.len(),
             };
             let want: Vec<u128> = [&lean.top[..], &lean.ties[..take]].concat();
@@ -1609,4 +1771,1664 @@ fn differential_rust_vs_lean_whole_search() {
         "{refined} refined, {tied} tied, {decided} with winners and boundary, of {}",
         cases.len()
     );
+}
+
+/// Whole-search differential check exercising `shift > 0` across Dot, L2, and Hybrid (high norms
+/// and weights) plus tombstones (`DeadMask`).
+#[test]
+fn differential_rust_vs_lean_whole_search_shifted_and_tombstoned() {
+    const DIM: usize = 32;
+    const N: usize = 160;
+    let mut seed = 77u64;
+    let mut unif = move || {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 40) as f32 / (1u64 << 23) as f32 - 1.0
+    };
+    let mut vector = |scale: f32| -> Vec<f32> { (0..DIM).map(|_| unif() * scale).collect() };
+    let sp_hi = SparseVector::new(vec![0, 1, 2], vec![60_000, 55_000, 50_000]).unwrap();
+    let sp_lo = SparseVector::new(vec![0, 2], vec![12_000, 15_000]).unwrap();
+    let q_sparse = SparseVector::new(vec![0, 1, 2], vec![60_000, 50_000, 40_000]).unwrap();
+    // Doc 1 (never deleted by `step_by(5)`) holds the store's maximum norm (~5.66e5, norm_q20
+    // ~5.93e11 < 2^40), so `store` and the live-only `VerifiedIndex` compute the exact same shift,
+    // with `shift > 0` for Dot, L2, and Hybrid.
+    let docs: Vec<(RecordId, Vec<f32>, u64, SparseVector)> = (0..N)
+        .map(|i| {
+            let id = RecordId::from((i as u64 + 1).wrapping_mul(0x517c_c1b7_2722_0a95));
+            let v = if i == 1 {
+                vec![1.0e5f32; DIM]
+            } else {
+                vector(2.5e4)
+            };
+            let sv = if i.is_multiple_of(3) {
+                sp_hi.clone()
+            } else {
+                sp_lo.clone()
+            };
+            (id, v, (i % 3) as u64, sv)
+        })
+        .collect();
+    let sparse_by_id: HashMap<RecordId, SparseVector> =
+        docs.iter().map(|d| (d.0, d.3.clone())).collect();
+    let deleted: Vec<RecordId> = docs.iter().step_by(5).map(|d| d.0).collect();
+    let q = vector(2.5e4);
+    let (w_dense, w_sparse) = (1_000_000_000u32, 1_000_000_000u32);
+
+    let mut shifts_seen = [0u32; 3];
+    let mut lines = String::new();
+    let mut expected: Vec<(String, usize, Vec<u128>, SearchCertificate)> = Vec::new();
+    for (mi, kind) in ["dot", "l2", "hybrid"].into_iter().enumerate() {
+        let store = VerifiedStore::options()
+            .name("sh")
+            .dim(DIM)
+            .metric(match kind {
+                "dot" => Metric::Dot,
+                "l2" => Metric::L2,
+                _ => Metric::Cosine,
+            })
+            .in_memory()
+            .unwrap();
+        let recs: Vec<UpsertRecord> = docs
+            .iter()
+            .map(|(id, v, g, sv)| {
+                UpsertRecord::new(v.clone())
+                    .with_id(*id)
+                    .with_payload(payload!({ "g": *g }))
+                    .with_sparse(sv.clone())
+            })
+            .collect();
+        store.upsert(recs).unwrap();
+        // Tombstone 20% of docs -> `DeadMask` scan path (>= 50% visible).
+        store.delete(&deleted).unwrap();
+
+        let rows = stored_rows(&store, &sparse_by_id);
+        assert_eq!(rows.len(), N - deleted.len());
+        let codes: Vec<i16> = rows.iter().flat_map(|r| r.codes.iter().copied()).collect();
+        let index = VerifiedIndex::from_i16_in_memory(DIM, codes).unwrap();
+        let norms: Vec<u64> = rows.iter().map(|r| r.norm_q20).collect();
+        let sparse: Vec<u64> = rows.iter().map(|r| r.sparse.dot(&q_sparse)).collect();
+
+        let qs = VerifiedStore::in_memory(Some(DIM), Metric::Dot).unwrap();
+        qs.upsert(vec![UpsertRecord::new(q.clone()).with_id(rid("q"))])
+            .unwrap();
+        let q_int = qs
+            .list_page(None, 1, None, true)
+            .unwrap()
+            .vectors
+            .unwrap()
+            .pop()
+            .unwrap();
+        let key = match kind {
+            "dot" => SearchKey::Dot(&norms),
+            "l2" => SearchKey::L2(&norms, q_int.norm_q20),
+            _ => SearchKey::Hybrid(&sparse, w_dense, w_sparse),
+        };
+        let (shift, limit, seen) = search_rows(&index, &q_int.codes, key).unwrap();
+        shifts_seen[mi] = shift;
+
+        let tokens: Vec<String> = rows
+            .iter()
+            .zip(&seen)
+            .map(|(r, s)| {
+                let ((v1, e1), (v2, e2)) = (s.first, s.second);
+                format!("{}:{}:{v1}:{e1}:{v2}:{e2}", id_number(r.id), s.key)
+            })
+            .collect();
+        for k in [0usize, 1, 7, 30] {
+            lines.push_str(&format!(
+                "{}\t{k}\t{limit}\t{shift}\t{}\n",
+                expected.len(),
+                tokens.join(" ")
+            ));
+            let opts = SearchOptions::default().with_k(k).with_ties(TiePolicy::Cut);
+            let (ids, cert) = if kind == "hybrid" {
+                let r = store
+                    .search_hybrid(&q, &q_sparse, &hybrid_of(&opts, w_dense, w_sparse))
+                    .unwrap();
+                (r.hits.iter().map(|h| id_number(h.id)).collect(), r.cert)
+            } else {
+                let r = store.search(&q, &opts).unwrap();
+                (r.hits.iter().map(|h| id_number(h.id)).collect(), r.cert)
+            };
+            expected.push((
+                format!("{kind} k={k} shift={shift}"),
+                tokens.len(),
+                ids,
+                cert,
+            ));
+        }
+    }
+    assert!(
+        shifts_seen[0] > 0 && shifts_seen[1] > 0 && shifts_seen[2] > 0,
+        "expected shift > 0 for dot, l2, hybrid; got {shifts_seen:?}"
+    );
+    for (line, (what, total, ids, cert)) in run_lean_lines("search", lines).iter().zip(&expected) {
+        let lean = parse_lean_search(line);
+        assert_eq!(ids, &lean.top, "{what}");
+        assert_eq!(cert.ties_beyond_k, lean.ties.len(), "{what}");
+        assert_eq!((cert.tau, cert.sigma), (lean.tau, lean.sigma), "{what}");
+        assert_eq!(cert.sure_winners_count, lean.winners, "{what}");
+        assert_eq!(cert.boundary_rescore_count, lean.boundary, "{what}");
+        assert_eq!(
+            cert.pruned_count,
+            total - lean.winners - lean.boundary,
+            "{what}"
+        );
+    }
+}
+
+/// Run a stateful script through `ultrafine-guard --mode <mode>`, returning all stdout lines.
+fn run_lean_script(mode: &str, script: String) -> Vec<String> {
+    let bin = lean_bin_path();
+    assert!(bin.exists(), "Lean binary not found at {}", bin.display());
+    let mut child = Command::new(&bin)
+        .args(["--mode", mode])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|e| panic!("failed to spawn ultrafine-guard --mode {mode}: {e}"));
+    let mut stdin = child.stdin.take().unwrap();
+    let writer = std::thread::spawn(move || stdin.write_all(script.as_bytes()));
+    let output = child.wait_with_output().unwrap();
+    let written = writer.join().unwrap();
+    assert!(
+        output.status.success(),
+        "ultrafine-guard --mode {mode} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    written.unwrap();
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+fn join_csv<T: std::fmt::Display>(xs: &[T]) -> String {
+    xs.iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}
+
+/// Exact weighted RRF (`rrf_fuse`) against Lean `sumTerms` + `Frac.before` (`Spec/Rrf.lean`):
+/// hit order, id tie-breaks (including 128-bit UUIDs), exact rational values `(num, den)`,
+/// reduced fractions, zero weights, list-order permutations, and limit boundaries.
+#[test]
+fn differential_rust_vs_lean_rrf() {
+    use ultrafine_vec::{RankedList, rrf_fuse};
+
+    let mk = |w: u32, ids: &[u128]| RankedList {
+        ids: ids
+            .iter()
+            .map(|&n| {
+                u64::try_from(n).map_or_else(|_| RecordId::from(Uuid::from_u128(n)), RecordId::from)
+            })
+            .collect(),
+        weight: w,
+    };
+
+    // Edge cases: empty, single empty list, limit = 0, exact ties, near-ties, zero weights,
+    // 128-bit UUID tie-breaks, and list-order permutations.
+    let tie_a = vec![mk(1, &[9, 20, 10]), mk(1, &[10, 21, 9])];
+    let tie_rev: Vec<RankedList> = tie_a.iter().cloned().rev().collect();
+    let big_lo: u128 = (1u128 << 80) | 7;
+    let big_hi: u128 = (1u128 << 80) | 9;
+    let mut cases: Vec<(u32, usize, Vec<RankedList>)> = vec![
+        (60, 5, vec![]),
+        (60, 5, vec![mk(1, &[])]),
+        (60, 0, vec![mk(1, &[1, 2, 3])]),
+        (60, 10, vec![mk(2, &[10, 20]), mk(1, &[20, 10])]),
+        (60, 10, tie_a),
+        (60, 10, tie_rev),
+        (1, 2, vec![mk(3, &[1, 2]), mk(1, &[2]), mk(9, &[])]),
+        (60, 5, vec![mk(0, &[50, 10, 30])]),
+        (60, 5, vec![mk(0, &[50, 10]), mk(2, &[10, 50])]),
+        (
+            60,
+            10,
+            vec![mk(1, &[big_hi, big_lo]), mk(1, &[big_lo, big_hi])],
+        ),
+    ];
+
+    // Randomized multi-list cases across M = 1..=5, varied k, weights (including 0), and limits,
+    // plus reversed list-order twins for permutation invariance.
+    let mut st = 0x5252_4631_u64;
+    for ci in 0usize..70 {
+        let m = 1 + (draw(&mut st, 4) % 5) as usize;
+        let k = match ci % 5 {
+            0 => 1,
+            1 => 2,
+            2 => 10,
+            3 => 60,
+            _ => 100,
+        };
+        let mut lists = Vec::with_capacity(m);
+        for _ in 0..m {
+            let mut pool: Vec<u128> = (1..=20).collect();
+            for i in (1..pool.len()).rev() {
+                let j = (draw(&mut st, 8) as usize) % (i + 1);
+                pool.swap(i, j);
+            }
+            let len = (draw(&mut st, 6) as usize) % 16;
+            pool.truncate(len);
+            let w = match draw(&mut st, 4) % 6 {
+                0 => 0,
+                1 => 1,
+                2 => 2,
+                3 => 3,
+                4 => 7,
+                _ => 25,
+            };
+            lists.push(mk(w, &pool));
+        }
+        let lim = match ci % 4 {
+            0 => 0,
+            1 => 3,
+            2 => 8,
+            _ => 50,
+        };
+        if ci.is_multiple_of(3) && m >= 2 {
+            let mut perm = lists.clone();
+            perm.reverse();
+            cases.push((k, lim, perm));
+        }
+        cases.push((k, lim, lists));
+    }
+
+    let mut payload = String::new();
+    for (qi, (k, lim, lists)) in cases.iter().enumerate() {
+        let encoded: Vec<String> = lists
+            .iter()
+            .map(|l| {
+                let ids: Vec<u128> = l.ids.iter().map(|&id| id_number(id)).collect();
+                format!("{}:{}", l.weight, join_csv(&ids))
+            })
+            .collect();
+        payload.push_str(&format!("{qi}\t{k}\t{lim}\t{}\n", encoded.join(";")));
+    }
+
+    let lines = run_lean_lines("rrf", payload);
+    for (qi, ((k, lim, lists), line)) in cases.iter().zip(&lines).enumerate() {
+        let rust = rrf_fuse(lists, *k, *lim).unwrap();
+        let cols: Vec<&str> = line.split('\t').collect();
+        assert_eq!(cols.len(), 2, "rrf line {qi}: {line}");
+        let lean_items: Vec<(u128, u128, u128)> = if cols[1].is_empty() {
+            Vec::new()
+        } else {
+            cols[1]
+                .split(',')
+                .map(|tok| {
+                    let p: Vec<&str> = tok.split(':').collect();
+                    (
+                        p[0].parse().unwrap(),
+                        p[1].parse().unwrap(),
+                        p[2].parse().unwrap(),
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(rust.len(), lean_items.len(), "rrf case {qi} len");
+        for (hit, &(lid, lnum, lden)) in rust.iter().zip(&lean_items) {
+            assert_eq!(id_number(hit.id), lid, "rrf case {qi} id");
+            assert!(hit.den > 0, "rrf case {qi} den > 0");
+            assert_eq!(gcd_u128(hit.num, hit.den), 1, "rrf case {qi} reduced");
+            assert_eq!(
+                hit.num * lden,
+                lnum * hit.den,
+                "rrf case {qi} fraction value"
+            );
+        }
+    }
+}
+
+/// TTL read-time expiry, exact `now == expires_at_ms` boundary, clock rewind before vs after
+/// `purge_expired` (`purge_sound` + `purge_complete`), `update_payload`, `delete`, `compact`,
+/// `clear`, and disk reopen against Lean `Wal/Model.lean` (`--mode ttl`).
+#[test]
+fn differential_rust_vs_lean_ttl() {
+    use std::sync::Arc;
+    use tempfile::TempDir;
+    use ultrafine_vec::ManualClock;
+
+    const DIM: usize = 4;
+    let vec_for = |vtag: usize| -> Vec<f32> {
+        let a = (vtag % 17) as f32 + 1.0;
+        let b = ((vtag * 7) % 13) as f32 - 6.0;
+        vec![a, b, 1.0, -0.5]
+    };
+    let make_payload = |vtag: usize, ptag: usize, exp: Option<u64>| match exp {
+        Some(e) => payload!({ "v": vtag, "p": ptag, "expires_at_ms": e }),
+        None => payload!({ "v": vtag, "p": ptag }),
+    };
+    let exp_tok = |exp: Option<u64>| exp.map_or_else(|| "-".to_string(), |e| e.to_string());
+
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("ttl_store");
+    let clock = Arc::new(ManualClock::new(100));
+    let mut store = VerifiedStore::options()
+        .name("ttl")
+        .dim(DIM)
+        .metric(Metric::Cosine)
+        .open_or_create(&dir)
+        .unwrap();
+    store.set_clock(Arc::clone(&clock) as Arc<dyn ultrafine_vec::Clock>);
+
+    let ids = ["r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9"];
+    let mut script = String::new();
+    // Expected observations in exact script order: either `V` (visible list) or `P` (purge count).
+    enum TtlObs {
+        Visible(u64, Vec<String>),
+        Purge(u64, usize),
+    }
+    let mut obs: Vec<TtlObs> = Vec::new();
+    let mut ptag_seq = 1usize;
+    let mut vtag_seq = 1usize;
+
+    let record_read = |store: &VerifiedStore,
+                       clock: &ManualClock,
+                       now: u64,
+                       script: &mut String,
+                       obs: &mut Vec<TtlObs>| {
+        clock.set(now);
+        script.push_str(&format!("R\t{now}\n"));
+        let listed: Vec<String> = store
+            .list(None, None)
+            .unwrap()
+            .into_iter()
+            .map(|r| {
+                format!(
+                    "{}:{}:{}",
+                    r.id.name(),
+                    r.payload["v"].as_u64().unwrap(),
+                    r.payload["p"].as_u64().unwrap()
+                )
+            })
+            .collect();
+        // Also verify `get` and `search` agree with `list` at this instant.
+        let listed_names: std::collections::BTreeSet<String> = listed
+            .iter()
+            .map(|s| s.split(':').next().unwrap().to_string())
+            .collect();
+        for id in &ids {
+            assert_eq!(
+                store.get(rid(id)).unwrap().is_some(),
+                listed_names.contains(*id),
+                "get vs list mismatch for {id} at t={now}"
+            );
+        }
+        let sr = store
+            .search(
+                &[1.0f32, 0.0, 1.0, 0.0],
+                &SearchOptions::default().with_k(20),
+            )
+            .unwrap();
+        let search_names: std::collections::BTreeSet<String> =
+            sr.hits.iter().map(|h| h.id.name()).collect();
+        assert_eq!(search_names, listed_names, "search vs list at t={now}");
+        obs.push(TtlObs::Visible(now, listed));
+    };
+
+    // Initial upserts: permanent, expiring at exact boundaries 100, 150, 200, 250, 300.
+    let init: [(&str, Option<u64>); 6] = [
+        ("r0", None),
+        ("r1", Some(100)),
+        ("r2", Some(150)),
+        ("r3", Some(200)),
+        ("r4", Some(250)),
+        ("r5", Some(300)),
+    ];
+    for (id, exp) in init {
+        let (v, p) = (vtag_seq, ptag_seq);
+        vtag_seq += 1;
+        ptag_seq += 1;
+        store
+            .upsert(vec![
+                UpsertRecord::new(vec_for(v))
+                    .with_id(rid(id))
+                    .with_payload(make_payload(v, p, exp)),
+            ])
+            .unwrap();
+        script.push_str(&format!("U\t{id}\t{v}\t{p}\t{}\n", exp_tok(exp)));
+    }
+
+    // Exact boundary check: at t = 99 r1 is visible; at t = 100 r1 is expired (e <= t).
+    record_read(&store, &clock, 99, &mut script, &mut obs);
+    record_read(&store, &clock, 100, &mut script, &mut obs);
+    // Rewind before purge: r1 becomes visible again.
+    record_read(&store, &clock, 50, &mut script, &mut obs);
+
+    // Update payload on expired record r2 at t = 150 (returns false, logs nothing) and on
+    // visible record r3 at t = 150 (succeeds, extends expiry to 400).
+    clock.set(150);
+    let p_ext = ptag_seq;
+    ptag_seq += 1;
+    assert!(store.get(rid("r2")).unwrap().is_none());
+    assert!(
+        !store
+            .update_payload(rid("r2"), make_payload(0, p_ext, Some(500)))
+            .unwrap()
+    );
+    let v_r3 = store.get(rid("r3")).unwrap().unwrap().payload["v"]
+        .as_u64()
+        .unwrap() as usize;
+    assert!(
+        store
+            .update_payload(rid("r3"), make_payload(v_r3, p_ext, Some(400)))
+            .unwrap()
+    );
+    script.push_str(&format!("P\tr3\t{p_ext}\t400\n"));
+
+    // Purge at t = 160 (purges r1@100 and r2@150), then verify reads at t = 160, 200, AND rewind
+    // to t = 50 (purged r1/r2 stay gone: `purge_complete`).
+    clock.set(160);
+    let purged1 = store.purge_expired().unwrap();
+    assert_eq!(purged1, 2);
+    script.push_str("G\t160\n");
+    obs.push(TtlObs::Purge(160, purged1));
+    record_read(&store, &clock, 160, &mut script, &mut obs);
+    record_read(&store, &clock, 50, &mut script, &mut obs);
+
+    // Randomized phase with upserts, deletes, payload updates, compact, reopen, and purges.
+    let mut st = 0x7711_2026_u64;
+    let mut now = 160u64;
+    for step in 0usize..80 {
+        let id = ids[(draw(&mut st, 4) as usize) % ids.len()];
+        match draw(&mut st, 4) % 9 {
+            0..=3 => {
+                let exp = match draw(&mut st, 3) % 4 {
+                    0 => None,
+                    1 => Some(now),
+                    2 => Some(now + 20 + (draw(&mut st, 6) % 60)),
+                    _ => Some(now.saturating_sub(10)),
+                };
+                let (v, p) = (vtag_seq, ptag_seq);
+                vtag_seq += 1;
+                ptag_seq += 1;
+                store
+                    .upsert(vec![
+                        UpsertRecord::new(vec_for(v))
+                            .with_id(rid(id))
+                            .with_payload(make_payload(v, p, exp)),
+                    ])
+                    .unwrap();
+                script.push_str(&format!("U\t{id}\t{v}\t{p}\t{}\n", exp_tok(exp)));
+            }
+            4 => {
+                store.delete(&[rid(id)]).unwrap();
+                script.push_str(&format!("D\t{id}\n"));
+            }
+            5 => {
+                let exp = if draw(&mut st, 1) == 0 {
+                    None
+                } else {
+                    Some(now + 30)
+                };
+                let p = ptag_seq;
+                ptag_seq += 1;
+                clock.set(now);
+                let cur_v = store
+                    .get(rid(id))
+                    .unwrap()
+                    .map_or(0, |r| r.payload["v"].as_u64().unwrap() as usize);
+                if store
+                    .update_payload(rid(id), make_payload(cur_v, p, exp))
+                    .unwrap()
+                {
+                    script.push_str(&format!("P\t{id}\t{p}\t{}\n", exp_tok(exp)));
+                }
+            }
+            6 => {
+                now += 25;
+                clock.set(now);
+                let n = store.purge_expired().unwrap();
+                script.push_str(&format!("G\t{now}\n"));
+                obs.push(TtlObs::Purge(now, n));
+            }
+            7 => {
+                store.compact().unwrap();
+                script.push_str("K\n");
+            }
+            _ => {
+                // Reopen from disk to check WAL/segment expiry persistence.
+                store.close().unwrap();
+                store = VerifiedStore::options().load(&dir).unwrap();
+                store.set_clock(Arc::clone(&clock) as Arc<dyn ultrafine_vec::Clock>);
+            }
+        }
+        if step.is_multiple_of(7) {
+            record_read(&store, &clock, now, &mut script, &mut obs);
+            record_read(&store, &clock, now + 40, &mut script, &mut obs);
+            clock.set(now);
+        }
+        if step == 55 {
+            store.clear().unwrap();
+            script.push_str("X\n");
+            record_read(&store, &clock, now, &mut script, &mut obs);
+        }
+    }
+    record_read(&store, &clock, now + 500, &mut script, &mut obs);
+
+    let out = run_lean_script("ttl", script);
+    assert_eq!(out.len(), obs.len());
+    for (line, expected) in out.iter().zip(&obs) {
+        let cols: Vec<&str> = line.split('\t').collect();
+        match expected {
+            TtlObs::Visible(t, entries) => {
+                assert_eq!(cols[0], "V", "{line}");
+                assert_eq!(cols[1].parse::<u64>().unwrap(), *t, "{line}");
+                let lean_entries: Vec<String> = if cols.get(2).is_none_or(|s| s.is_empty()) {
+                    Vec::new()
+                } else {
+                    cols[2].split(' ').map(str::to_string).collect()
+                };
+                assert_eq!(entries, &lean_entries, "visible mismatch at t={t}");
+            }
+            TtlObs::Purge(t, count) => {
+                assert_eq!(cols, ["P", &t.to_string(), &count.to_string()]);
+            }
+        }
+    }
+}
+
+fn copy_dir_without_lock(src: &std::path::Path, dst: &std::path::Path) {
+    std::fs::create_dir_all(dst).unwrap();
+    for entry in std::fs::read_dir(src).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        if name == ".lock" {
+            continue;
+        }
+        let from = entry.path();
+        let to = dst.join(name);
+        if from.is_dir() {
+            copy_dir_without_lock(&from, &to);
+        } else {
+            std::fs::copy(&from, &to).unwrap();
+        }
+    }
+}
+
+/// Crash-atomic multi-op WAL calls (`CALL_END` whole-call recovery, `Spec/Calls.lean`):
+/// truncate the real WAL at every frame boundary, mid-frame byte offset, and inside the header;
+/// reopen via `VerifiedStore::options().load` and compare against Lean `encodeCalls` +
+/// `recoverWhole` + `replay` (`--mode calls`).
+#[test]
+fn differential_rust_vs_lean_wal_calls() {
+    use tempfile::TempDir;
+    use ultrafine_vec::disk::manifest::read_manifest;
+    use ultrafine_vec::disk::wal::WAL_HEADER_LEN;
+
+    const DIM: usize = 4;
+    let vec_for = |v: usize| vec![(v + 1) as f32, -(v as f32), 0.5, 1.0];
+    let rec = |id: &str, v: usize, p: usize| {
+        UpsertRecord::new(vec_for(v))
+            .with_id(rid(id))
+            .with_payload(payload!({ "v": v, "p": p }))
+    };
+
+    let tmp = TempDir::new().unwrap();
+    let src_dir = tmp.path().join("calls_src");
+    let store = VerifiedStore::options()
+        .name("calls")
+        .dim(DIM)
+        .metric(Metric::Cosine)
+        .wal_max_ops(10_000)
+        .open_or_create(&src_dir)
+        .unwrap();
+
+    // 9 API calls (22 WAL frames total): multi-record upserts, single upsert, update_payload,
+    // multi-record overwrite + insert, multi-record delete, clear, and post-clear calls.
+    let mut script = String::new();
+    store
+        .upsert(vec![rec("a", 1, 10), rec("b", 2, 20), rec("c", 3, 30)])
+        .unwrap();
+    script.push_str("C\tU:a:1:10;U:b:2:20;U:c:3:30\n");
+
+    store.upsert(vec![rec("d", 4, 40)]).unwrap();
+    script.push_str("C\tU:d:4:40\n");
+
+    assert!(
+        store
+            .update_payload(rid("b"), payload!({ "v": 2, "p": 21 }))
+            .unwrap()
+    );
+    script.push_str("C\tP:b:21\n");
+
+    store
+        .upsert(vec![
+            rec("a", 5, 50),
+            rec("e", 6, 60),
+            rec("f", 7, 70),
+            rec("g", 8, 80),
+            rec("h", 9, 90),
+        ])
+        .unwrap();
+    script.push_str("C\tU:a:5:50;U:e:6:60;U:f:7:70;U:g:8:80;U:h:9:90\n");
+
+    assert_eq!(store.delete(&[rid("c"), rid("e"), rid("g")]).unwrap(), 3);
+    script.push_str("C\tD:c;D:e;D:g\n");
+
+    store
+        .upsert(vec![rec("i", 10, 100), rec("j", 11, 110)])
+        .unwrap();
+    script.push_str("C\tU:i:10:100;U:j:11:110\n");
+
+    store.clear().unwrap();
+    script.push_str("C\tX\n");
+
+    store
+        .upsert(vec![
+            rec("k", 12, 120),
+            rec("l", 13, 130),
+            rec("m", 14, 140),
+            rec("n", 15, 150),
+        ])
+        .unwrap();
+    script.push_str("C\tU:k:12:120;U:l:13:130;U:m:14:140;U:n:15:150\n");
+
+    assert_eq!(store.delete(&[rid("l"), rid("m")]).unwrap(), 2);
+    script.push_str("C\tD:l;D:m\n");
+
+    store.close().unwrap();
+
+    // Parse exact frame byte boundaries in the WAL file.
+    let manifest = read_manifest(&src_dir).unwrap();
+    let wal_bytes = std::fs::read(src_dir.join(&manifest.wal_file)).unwrap();
+    let mut frame_starts = Vec::new();
+    let mut frame_ends = Vec::new();
+    let mut off = WAL_HEADER_LEN;
+    while off < wal_bytes.len() {
+        frame_starts.push(off);
+        let body_len = u32::from_le_bytes(wal_bytes[off..off + 4].try_into().unwrap()) as usize;
+        off += 4 + body_len + 4;
+        frame_ends.push(off);
+    }
+    assert_eq!(off, wal_bytes.len());
+    assert_eq!(frame_ends.len(), 22);
+
+    // Build crash cuts: header-truncated, every exact frame boundary, and every mid-frame byte.
+    let mut cuts: Vec<(String, usize, usize)> = vec![("hdr_half".to_string(), 8, 0)];
+    for n in 0..=frame_ends.len() {
+        let byte_cut = if n == 0 {
+            WAL_HEADER_LEN
+        } else {
+            frame_ends[n - 1]
+        };
+        cuts.push((format!("frame_{n}"), byte_cut, n));
+    }
+    for f in 0..frame_ends.len() {
+        let mid = frame_starts[f] + (frame_ends[f] - frame_starts[f]) / 2;
+        cuts.push((format!("torn_mid_{f}"), mid, f));
+        cuts.push((format!("torn_end_{f}"), frame_ends[f] - 1, f));
+    }
+
+    let mut rust_out: Vec<(String, String)> = Vec::new();
+    for (tag, byte_cut, lean_frames) in &cuts {
+        script.push_str(&format!("T\t{tag}\t{lean_frames}\n"));
+        let dst = tmp.path().join(format!("cut_{tag}"));
+        copy_dir_without_lock(&src_dir, &dst);
+        std::fs::write(dst.join(&manifest.wal_file), &wal_bytes[..*byte_cut]).unwrap();
+        let reopened = VerifiedStore::options().load(&dst).unwrap();
+        let entries: Vec<String> = reopened
+            .list(None, None)
+            .unwrap()
+            .into_iter()
+            .map(|r| {
+                format!(
+                    "{}:{}:{}",
+                    r.id.name(),
+                    r.payload["v"].as_u64().unwrap(),
+                    r.payload["p"].as_u64().unwrap()
+                )
+            })
+            .collect();
+        rust_out.push((tag.clone(), entries.join(" ")));
+    }
+
+    let lean_out = run_lean_script("calls", script);
+    assert_eq!(lean_out.len(), rust_out.len());
+    for (line, (tag, rust_live)) in lean_out.iter().zip(&rust_out) {
+        let cols: Vec<&str> = line.split('\t').collect();
+        assert_eq!(cols[0], "O", "{line}");
+        assert_eq!(cols[1], tag.as_str(), "{line}");
+        let lean_live = cols.get(2).copied().unwrap_or("");
+        assert_eq!(rust_live, lean_live, "crash recovery mismatch at cut {tag}");
+    }
+}
+
+/// Cauchy-Schwarz L2 norm bounds and Stage-1 / Stage-1.5 exactness (`Spec/Dot.lean`,
+/// `--mode dot-l2`) across sub-block, multi-block, extreme (`i16::MIN`/`i16::MAX` spikes),
+/// and random `i16` vectors.
+#[test]
+fn differential_rust_vs_lean_dot_l2() {
+    use ultrafine_vec::engine::lean_bridge::dot_l2_rows;
+
+    let mut st = 0xD071_2026_u64;
+    let mut payload = String::new();
+    let mut real_rows = 0usize;
+    let mut control_line = String::new();
+
+    for dim in [1usize, 17, 32, 33, 64, 65, 130] {
+        let mut spike = vec![0i16; dim];
+        spike[dim - 1] = i16::MAX;
+        let mut docs: Vec<Vec<i16>> = vec![
+            vec![0i16; dim],
+            vec![i16::MAX; dim],
+            vec![i16::MIN; dim],
+            (0..dim)
+                .map(|j| {
+                    if j.is_multiple_of(2) {
+                        i16::MIN
+                    } else {
+                        i16::MAX
+                    }
+                })
+                .collect(),
+            spike,
+        ];
+        for d in 0usize..7 {
+            let bits = if d.is_multiple_of(2) { 6 } else { 15 };
+            let v: Vec<i16> = (0..dim)
+                .map(|_| {
+                    let mag = draw(&mut st, bits) as i16;
+                    if draw(&mut st, 1) == 0 { mag } else { -mag }
+                })
+                .collect();
+            docs.push(v);
+        }
+        let flat: Vec<i16> = docs.iter().flat_map(|v| v.iter().copied()).collect();
+        let index = VerifiedIndex::from_i16_in_memory(dim, flat).unwrap();
+
+        let queries: [Vec<i16>; 3] = [
+            (0..dim)
+                .map(|j| {
+                    if j.is_multiple_of(2) {
+                        i16::MIN
+                    } else {
+                        i16::MAX
+                    }
+                })
+                .collect(),
+            (0..dim)
+                .map(|_| {
+                    let mag = draw(&mut st, 15) as i16;
+                    if draw(&mut st, 1) == 0 { mag } else { -mag }
+                })
+                .collect(),
+            vec![i16::MIN; dim],
+        ];
+
+        for (qi, q) in queries.iter().enumerate() {
+            let rows = dot_l2_rows(&index, q).unwrap();
+            for (di, r) in rows.iter().enumerate() {
+                let id = format!("d{dim}_q{qi}_r{di}");
+                payload.push_str(&format!(
+                    "{id}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                    join_csv(&r.q_padded),
+                    join_csv(&r.q_hat),
+                    join_csv(&r.d_padded),
+                    join_csv(&r.d_hat),
+                    r.q_l2,
+                    r.r_l2,
+                    r.q_res_l2,
+                    r.d_hat_l2,
+                    r.stage1.0,
+                    r.stage1.1,
+                    r.stage15.0,
+                    r.stage15.1,
+                ));
+                real_rows += 1;
+                if control_line.is_empty() && r.stage1.1 > 0 {
+                    control_line = format!(
+                        "ctrl\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                        join_csv(&r.q_padded),
+                        join_csv(&r.q_hat),
+                        join_csv(&r.d_padded),
+                        join_csv(&r.d_hat),
+                        r.q_l2,
+                        r.r_l2,
+                        r.q_res_l2,
+                        r.d_hat_l2,
+                        r.stage1.0,
+                        r.stage1.1 - 1,
+                        r.stage15.0,
+                        r.stage15.1,
+                    );
+                }
+            }
+        }
+    }
+    assert!(!control_line.is_empty());
+    payload.push_str(&control_line);
+
+    let lines = run_lean_lines("dot-l2", payload);
+    assert_eq!(lines.len(), real_rows + 1);
+    let (last, body) = lines.split_last().unwrap();
+    for line in body {
+        assert!(line.ends_with("\tOK"), "dot-l2 check failed: {line}");
+    }
+    assert!(
+        last.starts_with("ctrl\tFAIL\t"),
+        "control must fail: {last}"
+    );
+}
+
+/// Multi-segment streaming scan (`search_segments_f32`, single-threaded and multi-threaded
+/// parallel with atomic shared cutoffs) against Lean `scanSegmented` + `scanSegmentedRev` +
+/// `certifyTopK` (`Spec/Streaming.lean`, `--mode streaming`).
+#[test]
+fn differential_rust_vs_lean_streaming_segments() {
+    use std::num::NonZeroUsize;
+    use ultrafine_vec::engine::search_segments_f32;
+
+    let parallel = NonZeroUsize::new(4);
+    let mut payload = String::new();
+    let mut expected: Vec<(String, usize, SearchCertificate)> = Vec::new();
+    let mut non_refined_checked = 0usize;
+
+    // Part A: 3 uneven segments (73 + 19 + 148 = 240 docs, dim 64), unfiltered and filtered
+    // (including one empty segment filter), across k = 0, 1, 5, 17, 50, total, total + 10.
+    const DIM_A: usize = 64;
+    let s0 = VerifiedIndex::from_f32_in_memory(DIM_A, &gen_vectors(73, DIM_A, 11)).unwrap();
+    let s1 = VerifiedIndex::from_f32_in_memory(DIM_A, &gen_vectors(19, DIM_A, 22)).unwrap();
+    let s2 = VerifiedIndex::from_f32_in_memory(DIM_A, &gen_vectors(148, DIM_A, 33)).unwrap();
+    let segs_a = [&s0, &s1, &s2];
+    let q_a = gen_vectors(2, DIM_A, 44);
+    let a0: Vec<usize> = (0..73).step_by(3).collect();
+    let a1: Vec<usize> = Vec::new(); // empty segment filter
+    let a2: Vec<usize> = (1..148).step_by(2).collect();
+    let allowed_a: [&[usize]; 3] = [&a0, &a1, &a2];
+
+    for (fi, allowed) in [None, Some(&allowed_a[..])].into_iter().enumerate() {
+        let total: usize = match allowed {
+            None => 73 + 19 + 148,
+            Some(a) => a.iter().map(|x| x.len()).sum(),
+        };
+        for k in [0usize, 1, 5, 17, 50, total, total + 10] {
+            let r1 = search_segments_f32(&segs_a, allowed, &q_a, k, INLINE).unwrap();
+            let r4 = search_segments_f32(&segs_a, allowed, &q_a, k, parallel).unwrap();
+            assert_eq!(r1.len(), r4.len());
+            for (qi, (a, b)) in r1.iter().zip(&r4).enumerate() {
+                assert_eq!(a.indices, b.indices, "A fi={fi} k={k} q={qi} indices");
+                assert_eq!(
+                    a.raw_scores_i64, b.raw_scores_i64,
+                    "A fi={fi} k={k} q={qi} scores"
+                );
+                assert_eq!(a.cert, b.cert, "A fi={fi} k={k} q={qi} cert");
+                let mut q_i16 = vec![0i16; DIM_A];
+                quantize_f32_to_i16(&q_a[qi * DIM_A..(qi + 1) * DIM_A], &mut q_i16).unwrap();
+                let seg_strs: Vec<String> = segs_a
+                    .iter()
+                    .enumerate()
+                    .map(|(si, ix)| {
+                        let tv = match allowed {
+                            None => ix.tracked_scores_i16(&q_i16).unwrap(),
+                            Some(al) => ix.tracked_scores_filtered_i16(&q_i16, al[si]).unwrap(),
+                        };
+                        tv.iter()
+                            .map(|(v, e)| format!("{v}:{e}"))
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
+                    .collect();
+                let eff_k = k.min(total);
+                let qid = format!("A_f{fi}_k{k}_q{qi}");
+                payload.push_str(&format!("{qid}\t{eff_k}\t{}\n", seg_strs.join("|")));
+                expected.push((qid, total, a.cert.clone()));
+            }
+        }
+    }
+
+    // Part B: 3 segments totaling 8400 >= SCAN_PAR_MIN_DOCS (8192), dim 32, exercising real
+    // rayon multi-threaded scanning with atomic shared cutoffs.
+    const DIM_B: usize = 32;
+    let p0 = VerifiedIndex::from_f32_in_memory(DIM_B, &gen_vectors(3100, DIM_B, 55)).unwrap();
+    let p1 = VerifiedIndex::from_f32_in_memory(DIM_B, &gen_vectors(1700, DIM_B, 66)).unwrap();
+    let p2 = VerifiedIndex::from_f32_in_memory(DIM_B, &gen_vectors(3600, DIM_B, 77)).unwrap();
+    let segs_b = [&p0, &p1, &p2];
+    let q_b = gen_vectors(1, DIM_B, 88);
+    let mut q_b_i16 = vec![0i16; DIM_B];
+    quantize_f32_to_i16(&q_b, &mut q_b_i16).unwrap();
+    let total_b = 3100 + 1700 + 3600;
+    let seg_b_strs: Vec<String> = segs_b
+        .iter()
+        .map(|ix| {
+            ix.tracked_scores_i16(&q_b_i16)
+                .unwrap()
+                .iter()
+                .map(|(v, e)| format!("{v}:{e}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect();
+    let seg_b_joined = seg_b_strs.join("|");
+    for k in [1usize, 10, 25] {
+        let r1 = search_segments_f32(&segs_b, None, &q_b, k, INLINE).unwrap();
+        let r4 = search_segments_f32(&segs_b, None, &q_b, k, parallel).unwrap();
+        assert_eq!(r1[0].indices, r4[0].indices, "B k={k} indices");
+        assert_eq!(r1[0].raw_scores_i64, r4[0].raw_scores_i64, "B k={k} scores");
+        assert_eq!(r1[0].cert, r4[0].cert, "B k={k} cert");
+        let qid = format!("B_k{k}");
+        payload.push_str(&format!("{qid}\t{k}\t{seg_b_joined}\n"));
+        expected.push((qid, total_b, r4[0].cert.clone()));
+    }
+
+    let lines = run_lean_lines("streaming", payload);
+    for (line, (qid, total, cert)) in lines.iter().zip(&expected) {
+        let cols: Vec<&str> = line.split('\t').collect();
+        assert_eq!(cols.len(), 6, "streaming line: {line}");
+        assert_eq!(cols[0], qid.as_str());
+        assert_eq!(cols[1], "OK", "streaming failed: {line}");
+        let lean_tau: i64 = cols[2].parse().unwrap();
+        let lean_sigma: i64 = cols[3].parse().unwrap();
+        let lean_w = parse_csv_usize(cols[4]);
+        let lean_b = parse_csv_usize(cols[5]);
+        if lean_b.len() <= 64 {
+            non_refined_checked += 1;
+            assert_eq!((cert.tau, cert.sigma), (lean_tau, lean_sigma), "{qid}");
+            assert_eq!(cert.sure_winners_count, lean_w.len(), "{qid}");
+            assert_eq!(cert.boundary_rescore_count, lean_b.len(), "{qid}");
+            assert_eq!(
+                cert.pruned_count,
+                total - lean_w.len() - lean_b.len(),
+                "{qid}"
+            );
+        } else {
+            assert!(
+                cert.sure_winners_count + cert.boundary_rescore_count
+                    <= lean_w.len() + lean_b.len(),
+                "{qid}"
+            );
+        }
+    }
+    assert!(
+        non_refined_checked >= 25,
+        "expected unrefined streaming checks, got {non_refined_checked}"
+    );
+}
+
+/// Persisted delta chunks past `DELTA_MIN` (chunk creation, non-merging chunks, partial merge,
+/// full merge, automatic disk fold into new Main, post-fold chunk, clear + full checkpoint, and
+/// disk reopen in both RAM and mmap modes) against Lean `Wal/Delta.lean` (`--mode delta`).
+#[test]
+fn differential_rust_vs_lean_delta_chunks() {
+    use tempfile::TempDir;
+
+    const DIM: usize = 8;
+    const BASE: usize = 1024;
+    let vec_for = |vtag: usize| -> Vec<f32> {
+        (0..DIM)
+            .map(|d| ((((vtag * 131 + d * 17) % 41) as f32) - 20.0) + 0.25)
+            .collect()
+    };
+    let ref_codes = |vtag: usize| -> Vec<i16> {
+        let qs = VerifiedStore::in_memory(Some(DIM), Metric::Cosine).unwrap();
+        qs.upsert(vec![UpsertRecord::new(vec_for(vtag)).with_id(rid("q"))])
+            .unwrap();
+        qs.list_page(None, 1, None, true)
+            .unwrap()
+            .vectors
+            .unwrap()
+            .pop()
+            .unwrap()
+            .codes
+    };
+    let dirs = |dir: &std::path::Path, prefix: &str| -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| n.starts_with(prefix))
+            .collect();
+        v.sort();
+        v
+    };
+
+    // Precompute quantized codes for every vector tag (0..40) to prove vector integrity across
+    // payload patches, chunk merges, and disk folds.
+    let code_table: Vec<Vec<i16>> = (0..40).map(ref_codes).collect();
+    let code_to_tag: HashMap<Vec<i16>, usize> = code_table
+        .iter()
+        .enumerate()
+        .map(|(t, c)| (c.clone(), t))
+        .collect();
+    assert_eq!(code_to_tag.len(), code_table.len());
+
+    for mmap in [false, true] {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().join("delta_store");
+        let mut store = VerifiedStore::options()
+            .name("delta")
+            .dim(DIM)
+            .metric(Metric::Cosine)
+            .mmap(mmap)
+            .wal_max_ops(50_000)
+            .open_or_create(&dir)
+            .unwrap();
+
+        let mut script = String::new();
+        let mut snapshots: Vec<(String, Vec<String>)> = Vec::new();
+        let mut ptag_seq = 1usize;
+
+        // Track 80 representative ids spanning untouched Main, overwritten/patched/deleted Main,
+        // and chunk-added ids.
+        let mut tracked: Vec<String> = (0..60).map(|i| format!("k{i}")).collect();
+        tracked.extend((1024..1044).map(|i| format!("k{i}")));
+        let tracked_csv = tracked.join(",");
+
+        let record_query = |store: &VerifiedStore,
+                            label: &str,
+                            script: &mut String,
+                            snapshots: &mut Vec<(String, Vec<String>)>| {
+            script.push_str(&format!("Q\t{tracked_csv}\n"));
+            // Export all live records with exact vectors in one page to verify both vector and
+            // payload tags without storing the vector tag inside the payload.
+            let page = store.list_page(None, 1 << 20, None, true).unwrap();
+            let by_name: HashMap<String, (usize, u64)> = page
+                .records
+                .into_iter()
+                .zip(page.vectors.unwrap())
+                .map(|(r, v)| {
+                    (
+                        r.id.name(),
+                        (code_to_tag[&v.codes], r.payload["p"].as_u64().unwrap()),
+                    )
+                })
+                .collect();
+            let got: Vec<String> = tracked
+                .iter()
+                .filter_map(|id| by_name.get(id).map(|(vt, pt)| format!("{id}={vt}:{pt}")))
+                .collect();
+            snapshots.push((label.to_string(), got));
+        };
+
+        // Base Main: BASE = 1024 records (`>= DELTA_MIN`).
+        let mut base_recs = Vec::with_capacity(BASE);
+        for i in 0..BASE {
+            let id = format!("k{i}");
+            let vt = i % code_table.len();
+            let pt = ptag_seq;
+            ptag_seq += 1;
+            base_recs.push(
+                UpsertRecord::new(vec_for(vt))
+                    .with_id(rid(&id))
+                    .with_payload(payload!({ "p": pt })),
+            );
+            script.push_str(&format!("M\tU:{id}:{vt}:{pt}\n"));
+        }
+        store.upsert(base_recs).unwrap();
+        store.checkpoint().unwrap();
+        let mut cur_main = dirs(&dir, "gen_");
+        assert_eq!(cur_main.len(), 1);
+        assert!(dirs(&dir, "delta_").is_empty());
+        record_query(&store, "base", &mut script, &mut snapshots);
+
+        let mut next_new = BASE;
+        let mut lean_chunks = 0usize;
+        let mut max_chunks = 0usize;
+        let mut saw_partial_merge = false;
+        let mut saw_full_merge = false;
+        let mut saw_fold = false;
+
+        // Run a controlled delta batch: `n_new` inserts, `n_over` overwrites, `n_patch` payload
+        // updates, `n_del` deletes, then checkpoint + reopen.
+        let mut run_phase =
+            |label: &str,
+             n_new: usize,
+             over_range: std::ops::Range<usize>,
+             patch_range: std::ops::Range<usize>,
+             del_range: std::ops::Range<usize>,
+             store: &mut VerifiedStore,
+             script: &mut String,
+             snapshots: &mut Vec<(String, Vec<String>)>| {
+                script.push_str("NEW\n");
+                let mut batch = Vec::new();
+                for _ in 0..n_new {
+                    let id = format!("k{next_new}");
+                    next_new += 1;
+                    let vt = next_new % code_table.len();
+                    let pt = ptag_seq;
+                    ptag_seq += 1;
+                    batch.push(
+                        UpsertRecord::new(vec_for(vt))
+                            .with_id(rid(&id))
+                            .with_payload(payload!({ "p": pt })),
+                    );
+                    script.push_str(&format!("W\tU:{id}:{vt}:{pt}\n"));
+                }
+                for idx in over_range {
+                    let id = format!("k{idx}");
+                    let vt = (idx + ptag_seq) % code_table.len();
+                    let pt = ptag_seq;
+                    ptag_seq += 1;
+                    batch.push(
+                        UpsertRecord::new(vec_for(vt))
+                            .with_id(rid(&id))
+                            .with_payload(payload!({ "p": pt })),
+                    );
+                    script.push_str(&format!("W\tU:{id}:{vt}:{pt}\n"));
+                }
+                if !batch.is_empty() {
+                    store.upsert(batch).unwrap();
+                }
+                for idx in patch_range {
+                    let id = format!("k{idx}");
+                    let pt = ptag_seq;
+                    ptag_seq += 1;
+                    let _ = store
+                        .update_payload(rid(&id), payload!({ "p": pt }))
+                        .unwrap();
+                    script.push_str(&format!("W\tP:{id}:{pt}\n"));
+                }
+                let del_ids: Vec<RecordId> = del_range
+                    .map(|idx| {
+                        let id = format!("k{idx}");
+                        script.push_str(&format!("W\tD:{id}\n"));
+                        rid(&id)
+                    })
+                    .collect();
+                if !del_ids.is_empty() {
+                    store.delete(&del_ids).unwrap();
+                }
+                store.checkpoint().unwrap();
+
+                let new_main = dirs(&dir, "gen_");
+                let new_deltas = dirs(&dir, "delta_");
+                if new_main != cur_main {
+                    // Folded into a new Main generation.
+                    lean_chunks += 1;
+                    script.push_str(&format!("FOLD\t{lean_chunks}\n"));
+                    lean_chunks = 0;
+                    cur_main = new_main;
+                    saw_fold = true;
+                } else {
+                    lean_chunks += 1;
+                    let merges = lean_chunks.saturating_sub(new_deltas.len());
+                    for _ in 0..merges {
+                        script.push_str("MERGE\n");
+                    }
+                    if merges > 0 && new_deltas.len() >= 2 {
+                        saw_partial_merge = true;
+                    }
+                    if merges > 0 && new_deltas.len() == 1 {
+                        saw_full_merge = true;
+                    }
+                    lean_chunks = new_deltas.len();
+                    max_chunks = max_chunks.max(lean_chunks);
+                }
+                record_query(store, label, script, snapshots);
+                // Reopen from disk and check the exact same state.
+                store.close().unwrap();
+                *store = VerifiedStore::options()
+                    .mmap(mmap)
+                    .wal_max_ops(50_000)
+                    .load(&dir)
+                    .unwrap();
+                record_query(store, &format!("{label}_reopen"), script, snapshots);
+            };
+
+        // Phase 1: chunk 1 (size 200) -> 1 chunk.
+        run_phase(
+            "c1",
+            150,
+            0..30,
+            30..50,
+            50..55,
+            &mut store,
+            &mut script,
+            &mut snapshots,
+        );
+        // Phase 2: chunk 2 (size 60, 200 > 2*60) -> 2 chunks.
+        run_phase(
+            "c2",
+            40,
+            0..10,
+            35..45,
+            55..58,
+            &mut store,
+            &mut script,
+            &mut snapshots,
+        );
+        // Phase 3: chunk 3 (size 35, 60 <= 2*35 -> 95, 200 > 2*95) -> partial merge, still 2 chunks.
+        run_phase(
+            "c3",
+            20,
+            5..15,
+            40..45,
+            58..60,
+            &mut store,
+            &mut script,
+            &mut snapshots,
+        );
+        // Phase 4: chunk 4 (size 120, merges all into 1 chunk; deletes live + already-deleted).
+        run_phase(
+            "c4",
+            100,
+            10..20,
+            30..40,
+            48..52,
+            &mut store,
+            &mut script,
+            &mut snapshots,
+        );
+        // Phase 5: size 690 -> total > 1024 -> automatic disk fold into new Main!
+        run_phase(
+            "fold",
+            660,
+            0..20,
+            20..30,
+            1024..1030,
+            &mut store,
+            &mut script,
+            &mut snapshots,
+        );
+        // Phase 6: post-fold delta chunk (size 50).
+        run_phase(
+            "post_fold",
+            35,
+            1024..1034,
+            1034..1039,
+            1039..1042,
+            &mut store,
+            &mut script,
+            &mut snapshots,
+        );
+
+        // Phase 7: Clear (`Delta.keep = false`) + re-insert + checkpoint + reopen.
+        script.push_str("NEW\nW\tX\n");
+        store.clear().unwrap();
+        let mut after_clear = Vec::new();
+        for idx in 0..8 {
+            let id = format!("k{idx}");
+            let vt = (idx + 3) % code_table.len();
+            let pt = ptag_seq;
+            ptag_seq += 1;
+            after_clear.push(
+                UpsertRecord::new(vec_for(vt))
+                    .with_id(rid(&id))
+                    .with_payload(payload!({ "p": pt })),
+            );
+            script.push_str(&format!("W\tU:{id}:{vt}:{pt}\n"));
+        }
+        store.upsert(after_clear).unwrap();
+        store.checkpoint().unwrap();
+        lean_chunks += 1;
+        script.push_str(&format!("FOLD\t{lean_chunks}\n"));
+        record_query(&store, "post_clear", &mut script, &mut snapshots);
+        store.close().unwrap();
+        let reopened = VerifiedStore::options().mmap(mmap).load(&dir).unwrap();
+        record_query(&reopened, "post_clear_reopen", &mut script, &mut snapshots);
+
+        assert!(max_chunks >= 2, "mmap={mmap} max_chunks={max_chunks}");
+        assert!(saw_partial_merge, "mmap={mmap} partial merge");
+        assert!(saw_full_merge, "mmap={mmap} full merge");
+        assert!(saw_fold, "mmap={mmap} disk fold");
+
+        let lean_out = run_lean_script("delta", script);
+        assert_eq!(lean_out.len(), snapshots.len(), "mmap={mmap}");
+        for (line, (label, rust_entries)) in lean_out.iter().zip(&snapshots) {
+            let body = line.strip_prefix("R\t").unwrap_or_else(|| panic!("{line}"));
+            let lean_entries: Vec<String> = if body.is_empty() {
+                Vec::new()
+            } else {
+                body.split(' ').map(str::to_string).collect()
+            };
+            assert_eq!(
+                rust_entries, &lean_entries,
+                "delta mismatch mmap={mmap} phase={label}"
+            );
+        }
+    }
+}
+
+/// Layered 3-valued metadata filter evaluation (`MetaLayers`, `Plan3` / `overlay3`) and layered
+/// 2-valued expiry bitmaps (`ExpiryLayers`, `overlay`) across 0, 1, and 2 active delta layers
+/// (`main` + `frozen` + `active`) against Lean `Guard/Layers.lean` (`--mode layers`).
+#[test]
+fn differential_rust_vs_lean_meta_and_expiry_layers() {
+    use std::sync::Arc;
+    use ultrafine_vec::{FieldIndexType, ManualClock};
+
+    let clock = Arc::new(ManualClock::new(0));
+    let store = VerifiedStore::in_memory(Some(4), Metric::Cosine).unwrap();
+    store.set_clock(Arc::clone(&clock) as Arc<dyn ultrafine_vec::Clock>);
+    store
+        .create_payload_index("tag", FieldIndexType::Keyword)
+        .unwrap();
+    store
+        .create_payload_index("score", FieldIndexType::Integer)
+        .unwrap();
+    store
+        .create_payload_index("weight", FieldIndexType::Float)
+        .unwrap();
+    store
+        .create_payload_index("active", FieldIndexType::Bool)
+        .unwrap();
+    store
+        .create_payload_index("ts", FieldIndexType::Datetime)
+        .unwrap();
+
+    let tags = ["a", "b", "c"];
+    let make_rec = |i: usize,
+                    tag: &str,
+                    score: i64,
+                    weight: f64,
+                    active: bool,
+                    day: usize,
+                    notes: &str,
+                    exp: Option<u64>| {
+        let ts = format!("2025-01-{:02}T00:00:00Z", 1 + (day % 20));
+        let mut p = payload!({
+            "tag": tag,
+            "score": score,
+            "weight": weight,
+            "active": active,
+            "ts": ts,
+            "notes": notes,
+        });
+        if let Some(e) = exp {
+            p["expires_at_ms"] = json!(e);
+        }
+        UpsertRecord::new(vec![1.0, (i % 7) as f32, 0.5, -0.25])
+            .with_id(rid(format!("r{i}")))
+            .with_payload(p)
+    };
+
+    // Phase 0: Main only (0 delta layers).
+    let init: Vec<UpsertRecord> = (0usize..40)
+        .map(|i| {
+            let exp = match i % 5 {
+                0 => None,
+                1 => Some(500),
+                2 => Some(1000),
+                3 => Some(1500),
+                _ => Some(2500),
+            };
+            let notes = if i.is_multiple_of(3) { "hi" } else { "lo" };
+            make_rec(
+                i,
+                tags[i % 3],
+                (i as i64) - 10,
+                (i % 5) as f64 * 0.75,
+                i.is_multiple_of(2),
+                i,
+                notes,
+                exp,
+            )
+        })
+        .collect();
+    store.upsert(init).unwrap();
+
+    // Filters covering every indexed field type plus unindexed `notes` (3-valued `uncertain`).
+    let filters = [
+        FilterExpr::eq("tag", "a"),
+        FilterExpr::ne("tag", "b"),
+        FilterExpr::gt("score", 10),
+        FilterExpr::lte("score", 5),
+        FilterExpr::gte("weight", 1.5),
+        FilterExpr::eq("active", true),
+        FilterExpr::gte("ts", "2025-01-08T00:00:00Z"),
+        FilterExpr::eq("notes", "hi"),
+        FilterExpr::eq("tag", "a").and(FilterExpr::eq("notes", "hi")),
+        FilterExpr::eq("tag", "a").or(FilterExpr::eq("notes", "hi")),
+        FilterExpr::eq("tag", "a")
+            .or(FilterExpr::eq("notes", "hi"))
+            .not(),
+        FilterExpr::is_empty("tag"),
+        FilterExpr::is_in("tag", ["a", "c"]),
+        FilterExpr::icontains("tag", "a"),
+    ];
+    let times = [0u64, 499, 500, 900, 1000, 1500, 2000, 2500, 3000, 5000];
+
+    let mut payload = String::new();
+    enum LayerExp {
+        P3 {
+            id: String,
+            def: Vec<u32>,
+            unc: Vec<u32>,
+        },
+        P2 {
+            id: String,
+            exp: Vec<u32>,
+        },
+    }
+    let mut expected: Vec<LayerExp> = Vec::new();
+    let mut saw_both_def_and_unc = false;
+
+    let mut collect_phase = |phase: &str, want_layers: usize| {
+        // Read live records at t = 0 without a filter so auto-indexing never folds the layers.
+        clock.set(0);
+        let live_recs = store.list(None, None).unwrap();
+        for (fi, expr) in filters.iter().enumerate() {
+            let (n_slots, snap) = store.meta_layer_eval_snapshot(expr);
+            assert_eq!(snap.layers.len(), want_layers, "{phase} meta f{fi}");
+            if !snap.combined.0.is_empty() && !snap.combined.1.is_empty() {
+                saw_both_def_and_unc = true;
+            }
+            // Verify Plan3.Sound against actual live payloads at t = 0 (nothing expired):
+            // `definite <= actual <= definite + uncertain`.
+            let actual_count = live_recs
+                .iter()
+                .filter(|r| expr.matches(&r.payload))
+                .count();
+            assert!(
+                snap.combined.0.len() <= actual_count
+                    && actual_count <= snap.combined.0.len() + snap.combined.1.len(),
+                "{phase} f{fi} Plan3.Sound violated: def={} actual={} unc={}",
+                snap.combined.0.len(),
+                actual_count,
+                snap.combined.1.len()
+            );
+            if snap.combined.1.is_empty() {
+                assert_eq!(snap.combined.0.len(), actual_count, "{phase} f{fi} exact");
+                assert_eq!(
+                    store.count(Some(expr)).unwrap(),
+                    actual_count,
+                    "{phase} f{fi} count"
+                );
+            }
+            let id = format!("{phase}_m{fi}");
+            let layers_s: Vec<String> = snap
+                .layers
+                .iter()
+                .map(|(t, d, u)| format!("{}:{}:{}", join_csv(t), join_csv(d), join_csv(u)))
+                .collect();
+            payload.push_str(&format!(
+                "P3\t{id}\t{n_slots}\t{}:{}\t{}\n",
+                join_csv(&snap.main.0),
+                join_csv(&snap.main.1),
+                layers_s.join(";")
+            ));
+            expected.push(LayerExp::P3 {
+                id,
+                def: snap.combined.0,
+                unc: snap.combined.1,
+            });
+        }
+        for &t in &times {
+            let (n_slots, snap) = store.expiry_layer_snapshot(t);
+            assert_eq!(snap.layers.len(), want_layers, "{phase} expiry t={t}");
+            let id = format!("{phase}_e{t}");
+            let layers_s: Vec<String> = snap
+                .layers
+                .iter()
+                .map(|(touched, exp)| format!("{}:{}", join_csv(touched), join_csv(exp)))
+                .collect();
+            payload.push_str(&format!(
+                "P2\t{id}\t{n_slots}\t{}\t{}\n",
+                join_csv(&snap.main),
+                layers_s.join(";")
+            ));
+            expected.push(LayerExp::P2 {
+                id,
+                exp: snap.combined,
+            });
+        }
+    };
+
+    collect_phase("main_only", 0);
+
+    // Phase 1: Pin version so Main is shared -> writes go into `active` (1 delta layer).
+    let _pin = store.pin_version();
+    let wave1: Vec<UpsertRecord> = (40usize..55)
+        .map(|i| {
+            let exp = if i.is_multiple_of(2) {
+                Some(1200)
+            } else {
+                Some(2000)
+            };
+            make_rec(i, tags[i % 3], i as i64, 2.0, true, i, "hi", exp)
+        })
+        .collect();
+    store.upsert(wave1).unwrap();
+    // Overwrite Main records r0..r4.
+    let over1: Vec<UpsertRecord> = (0..5)
+        .map(|i| make_rec(i, "c", 100, 3.0, false, 15, "lo", Some(800)))
+        .collect();
+    store.upsert(over1).unwrap();
+    // Update payloads (changing indexed fields & expiries) on r5..r9.
+    for i in 5..10 {
+        let exp = if i == 6 { Some(2000) } else { None };
+        let mut p = payload!({
+            "tag": "a",
+            "score": 25,
+            "weight": 2.5,
+            "active": true,
+            "ts": "2025-01-12T00:00:00Z",
+            "notes": "hi",
+        });
+        if let Some(e) = exp {
+            p["expires_at_ms"] = json!(e);
+        }
+        assert!(store.update_payload(rid(format!("r{i}")), p).unwrap());
+    }
+    // Patch payloads on r10..r14 (dropping `tag` to empty on r10).
+    assert!(
+        store
+            .patch_payload(rid("r10"), payload!({ "tag": null, "notes": "hi" }))
+            .unwrap()
+    );
+    for i in 11..15 {
+        assert!(
+            store
+                .patch_payload(rid(format!("r{i}")), payload!({ "score": -5 }))
+                .unwrap()
+        );
+    }
+    // Delete Main records r15..r19.
+    let dels1: Vec<RecordId> = (15..20).map(|i| rid(format!("r{i}"))).collect();
+    assert_eq!(store.delete(&dels1).unwrap(), 5);
+
+    collect_phase("one_delta", 1);
+
+    // Phase 2: Freeze `active` -> `frozen`, then write a second overlapping wave into `active`
+    // (Main + frozen + active = 2 delta layers simultaneously).
+    assert_eq!(store.freeze_side_deltas_for_test(), (true, true));
+    let wave2: Vec<UpsertRecord> = (55..65)
+        .map(|i| {
+            make_rec(
+                i,
+                tags[i % 3],
+                i as i64 - 20,
+                1.5,
+                false,
+                i,
+                "hi",
+                Some(1800),
+            )
+        })
+        .collect();
+    store.upsert(wave2).unwrap();
+    // Override slots already touched in `frozen` (r5..r7), including clearing expiry on r6.
+    for i in 5..8 {
+        let p = payload!({
+            "tag": "b",
+            "score": -2,
+            "weight": 0.5,
+            "active": false,
+            "ts": "2025-01-02T00:00:00Z",
+            "notes": "lo",
+        });
+        assert!(store.update_payload(rid(format!("r{i}")), p).unwrap());
+    }
+    // Override slots only in `main` (r20..r24): extend r21 expiry to 3000, add r22 expiry 900.
+    for i in 20..25 {
+        let mut p = payload!({
+            "tag": "a",
+            "score": 40,
+            "weight": 2.25,
+            "active": true,
+            "ts": "2025-01-19T00:00:00Z",
+            "notes": "hi",
+        });
+        if i == 21 {
+            p["expires_at_ms"] = json!(3000);
+        } else if i == 22 {
+            p["expires_at_ms"] = json!(900);
+        }
+        assert!(store.update_payload(rid(format!("r{i}")), p).unwrap());
+    }
+    // Delete slots from `frozen` (r40..r42) and from `main` (r25..r27).
+    let dels2: Vec<RecordId> = [40, 41, 42, 25, 26, 27]
+        .into_iter()
+        .map(|i| rid(format!("r{i}")))
+        .collect();
+    assert_eq!(store.delete(&dels2).unwrap(), 6);
+
+    collect_phase("two_deltas", 2);
+    assert!(
+        saw_both_def_and_unc,
+        "expected 3-valued plans with both def and unc"
+    );
+
+    // Negative control rows: disjointness violation, P3 confinement violation, P2 confinement.
+    payload.push_str("P3\tctrl_disj\t4\t0,1:1\t\n");
+    payload.push_str("P3\tctrl_conf3\t4\t0:\t1:2:\n");
+    payload.push_str("P2\tctrl_conf2\t4\t0\t1:2\n");
+
+    let lines = run_lean_lines("layers", payload);
+    assert_eq!(lines.len(), expected.len() + 3);
+    let (body, ctrls) = lines.split_at(expected.len());
+    for (line, exp) in body.iter().zip(&expected) {
+        let cols: Vec<&str> = line.split('\t').collect();
+        match exp {
+            LayerExp::P3 { id, def, unc } => {
+                assert_eq!(cols.len(), 4, "{line}");
+                assert_eq!(cols[0], id.as_str());
+                assert_eq!(cols[1], "OK", "{line}");
+                let lean_def: Vec<u32> = parse_csv_usize(cols[2])
+                    .into_iter()
+                    .map(|x| x as u32)
+                    .collect();
+                let lean_unc: Vec<u32> = parse_csv_usize(cols[3])
+                    .into_iter()
+                    .map(|x| x as u32)
+                    .collect();
+                assert_eq!(def, &lean_def, "{id} definite");
+                assert_eq!(unc, &lean_unc, "{id} uncertain");
+            }
+            LayerExp::P2 { id, exp } => {
+                assert_eq!(cols.len(), 3, "{line}");
+                assert_eq!(cols[0], id.as_str());
+                assert_eq!(cols[1], "OK", "{line}");
+                let lean_exp: Vec<u32> = parse_csv_usize(cols[2])
+                    .into_iter()
+                    .map(|x| x as u32)
+                    .collect();
+                assert_eq!(exp, &lean_exp, "{id} expired");
+            }
+        }
+    }
+    assert_eq!(ctrls[0], "ctrl_disj\tFAIL\t0\t1");
+    assert_eq!(ctrls[1], "ctrl_conf3\tFAIL\t1\t0");
+    assert_eq!(ctrls[2], "ctrl_conf2\tFAIL");
 }

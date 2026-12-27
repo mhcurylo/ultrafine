@@ -204,4 +204,10 @@ theorem wal_compact_live_entries {Id Vec Pl : Type} (s : WalStore Id Vec Pl) :
     liveEntries (compact s) = liveEntries s :=
   liveEntries_compact s
 
+/-- `WalOp.clear` drops every prior entry; replay after it depends only on `tail`. -/
+theorem wal_clear_resets {Id Vec Pl : Type} [DecidableEq Id]
+    (s : WalStore Id Vec Pl) (head tail : List (WalOp Id Vec Pl)) (id : Id) :
+    lookup (replay s (head ++ .clear :: tail)) id = lookup (replay [] tail) id :=
+  congrArg (fun st => lookup st id) (clear_resets s head tail)
+
 end Ultrafine.Spec

@@ -248,6 +248,16 @@ pub(crate) struct ExpiryLayers {
     len: usize,
 }
 
+/// Per-layer expiry snapshot at one timestamp (`main`, each non-empty delta layer's
+/// `(touched, expired)`, and `combined`) for Lean differential tests.
+#[cfg(feature = "__internals")]
+#[derive(Debug, Clone)]
+pub struct ExpiryLayerSnapshot {
+    pub main: Vec<u32>,
+    pub layers: Vec<(Vec<u32>, Vec<u32>)>,
+    pub combined: Vec<u32>,
+}
+
 /// The next Main from [`ExpiryLayers::build_next_main`], with the layers it was built from.
 pub(crate) struct FoldedExpiry {
     from: Arc<ExpiryIndex>,
@@ -256,6 +266,32 @@ pub(crate) struct FoldedExpiry {
 }
 
 impl ExpiryLayers {
+    /// Snapshot `main`, each non-empty delta layer, and the combined expired bitmap at `now_ms`.
+    #[cfg(feature = "__internals")]
+    #[must_use]
+    pub(crate) fn layer_snapshot(&self, now_ms: u64) -> ExpiryLayerSnapshot {
+        let bm = |b: Option<RoaringBitmap>| b.map_or_else(Vec::new, |m| m.iter().collect());
+        let main = bm(self.main.expired_bitmap(now_ms));
+        let mut layers = Vec::new();
+        for layer in [&self.frozen, &self.active] {
+            if layer.len > 0 {
+                let mut touched = RoaringBitmap::new();
+                let mut expired = RoaringBitmap::new();
+                for d in layer.nonempty() {
+                    touched |= &d.touched;
+                    expired.extend(d.set.expired_iter(now_ms));
+                }
+                layers.push((touched.iter().collect(), expired.iter().collect()));
+            }
+        }
+        let combined = bm(self.expired_bitmap(now_ms));
+        ExpiryLayerSnapshot {
+            main,
+            layers,
+            combined,
+        }
+    }
+
     pub(crate) fn from_entries(entries: &[(u32, u64)]) -> Self {
         Self::from_main(ExpiryIndex::from_entries(entries))
     }

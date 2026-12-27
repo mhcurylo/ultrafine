@@ -302,8 +302,24 @@ engine's intervals: `SearchOk` is decidable, and it is all that `checked_search_
 
 /-- `floor` is the floor of the exact key by `P = 2^s`; `P = 1` for cosine. `first` and `second`
     are the intervals of the scan and of the refinement pass. -/
-example (doc : Keyed) (floor : Int) (first second : TrackedVal) : SearchDoc :=
-  { doc, floor, first, second }
+example (doc : Keyed) (floor : Int) (first second : TrackedVal) :
+    (SearchDoc.mk doc floor first second).doc = doc ∧
+      (SearchDoc.mk doc floor first second).floor = floor ∧
+      (SearchDoc.mk doc floor first second).first = first ∧
+      (SearchDoc.mk doc floor first second).second = second :=
+  ⟨rfl, rfl, rfl, rfl⟩
+example (d : SearchDoc) : d = ⟨d.doc, d.floor, d.first, d.second⟩ := rfl
+example (refined : Bool) (tau sigma : Int) (winners boundary : Nat) (top ties : List Keyed) :
+    (SearchOut.mk refined tau sigma winners boundary top ties).refined = refined ∧
+      (SearchOut.mk refined tau sigma winners boundary top ties).tau = tau ∧
+      (SearchOut.mk refined tau sigma winners boundary top ties).sigma = sigma ∧
+      (SearchOut.mk refined tau sigma winners boundary top ties).winners = winners ∧
+      (SearchOut.mk refined tau sigma winners boundary top ties).boundary = boundary ∧
+      (SearchOut.mk refined tau sigma winners boundary top ties).top = top ∧
+      (SearchOut.mk refined tau sigma winners boundary top ties).ties = ties :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+example (o : SearchOut) :
+    o = ⟨o.refined, o.tau, o.sigma, o.winners, o.boundary, o.top, o.ties⟩ := rfl
 example (P : Nat) (d : SearchDoc) :
     SearchDocOk P d ↔
       (FloorCert P d.doc.2 d.floor ∧ d.first.contains d.floor ∧ d.second.contains d.floor) :=
@@ -348,5 +364,26 @@ theorem checked_search_exact {P : Nat} (k limit : Nat) {ds : List SearchDoc} (h 
       (searchRun k limit ds).ties = tiesAfter ((sortK (ds.map SearchDoc.doc)).take k)
         ((sortK (ds.map SearchDoc.doc)).drop k) :=
   searchRun_exact k limit h
+
+/-- Certificate class bounds on checked inputs: at most `k` sure winners, and winners plus
+    boundary do not exceed the document count. -/
+theorem checked_search_cert {P : Nat} (k limit : Nat) {ds : List SearchDoc} (h : SearchOk P ds) :
+    (searchRun k limit ds).winners ≤ k ∧
+      (searchRun k limit ds).winners + (searchRun k limit ds).boundary ≤ ds.length :=
+  searchRun_cert k limit h
+
+/-- `searchRun` at `k = 0` returns empty hits and zeroed certificate fields. -/
+theorem checked_search_zero (limit : Nat) (ds : List SearchDoc) :
+    searchRun 0 limit ds =
+      { refined := false, tau := 0, sigma := 0, winners := 0, boundary := 0,
+        top := [], ties := [] } :=
+  searchRun_zero limit ds
+
+/-- `searchRun` on an empty document list returns empty hits and zeroed certificate fields. -/
+theorem checked_search_nil (k limit : Nat) :
+    searchRun k limit [] =
+      { refined := false, tau := 0, sigma := 0, winners := 0, boundary := 0,
+        top := [], ties := [] } :=
+  searchRun_nil k limit
 
 end Ultrafine.Spec

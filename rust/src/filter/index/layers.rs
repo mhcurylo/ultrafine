@@ -126,6 +126,16 @@ pub(crate) struct MetaLayers {
     active: DeltaShards,
 }
 
+/// Per-layer 3-valued evaluation snapshot (`main`, each non-empty delta layer's
+/// `(touched, definite, uncertain)`, and `combined`) for Lean differential tests.
+#[cfg(feature = "__internals")]
+#[derive(Debug, Clone)]
+pub struct MetaLayerEvalSnapshot {
+    pub main: (Vec<u32>, Vec<u32>),
+    pub layers: Vec<(Vec<u32>, Vec<u32>, Vec<u32>)>,
+    pub combined: (Vec<u32>, Vec<u32>),
+}
+
 /// The next Main from [`MetaLayers::build_next_main`], with the layers it was built from.
 pub(crate) struct FoldedMeta {
     from: Arc<MetadataIndex>,
@@ -134,6 +144,33 @@ pub(crate) struct FoldedMeta {
 }
 
 impl MetaLayers {
+    /// Snapshot `main`, each non-empty delta layer, and the combined `evaluate(expr)` plan.
+    #[cfg(feature = "__internals")]
+    #[must_use]
+    pub fn eval_layer_snapshot(&self, expr: &FilterExpr) -> MetaLayerEvalSnapshot {
+        let bm = |b: &RoaringBitmap| b.iter().collect::<Vec<u32>>();
+        let main_plan = self.main.evaluate(expr);
+        let mut layers = Vec::new();
+        for layer in [&self.frozen, &self.active] {
+            if layer.len > 0 {
+                let touched = layer.nonempty().map(|d| &d.touched).union();
+                let mut definite = Vec::new();
+                let mut uncertain = Vec::new();
+                for d in layer.nonempty() {
+                    let e = d.idx.evaluate(expr);
+                    definite.push(e.definite);
+                    uncertain.push(e.uncertain);
+                }
+                layers.push((bm(&touched), bm(&definite.union()), bm(&uncertain.union())));
+            }
+        }
+        let comb = self.evaluate(expr);
+        MetaLayerEvalSnapshot {
+            main: (bm(&main_plan.definite), bm(&main_plan.uncertain)),
+            layers,
+            combined: (bm(&comb.definite), bm(&comb.uncertain)),
+        }
+    }
     pub fn from_main(main: MetadataIndex) -> Self {
         let active = DeltaShards::of(&main);
         Self {

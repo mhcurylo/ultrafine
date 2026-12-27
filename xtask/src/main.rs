@@ -60,18 +60,30 @@ fn run_cmd(root: &Path, program: &Path, args: &[&str], extra_env: &[(&str, &str)
     run_cmd_in(root, root, program, args, extra_env);
 }
 
-fn run_cmd_capture(root: &Path, cwd: &Path, program: &Path, args: &[&str]) -> String {
+fn run_cmd_capture_both(
+    root: &Path,
+    cwd: &Path,
+    program: &Path,
+    args: &[&str],
+) -> (String, String) {
     let output = Command::new(program)
         .current_dir(cwd)
         .args(args)
         .env("PATH", augmented_path(root))
         .output()
         .unwrap_or_else(|e| panic!("failed to run {}: {e}", program.display()));
+    let stdout = String::from_utf8(output.stdout).expect("UTF-8 stdout");
+    let stderr = String::from_utf8(output.stderr).expect("UTF-8 stderr");
     if !output.status.success() {
-        eprintln!("{}", String::from_utf8_lossy(&output.stderr));
+        if !stdout.is_empty() {
+            eprintln!("{stdout}");
+        }
+        if !stderr.is_empty() {
+            eprintln!("{stderr}");
+        }
         std::process::exit(output.status.code().unwrap_or(1));
     }
-    String::from_utf8(output.stdout).expect("UTF-8 command output")
+    (stdout, stderr)
 }
 
 fn resolve_bin(root: &Path, local_rel: &Path, fallback: &str) -> PathBuf {
@@ -91,14 +103,93 @@ fn resolve_bin(root: &Path, local_rel: &Path, fallback: &str) -> PathBuf {
     PathBuf::from(fallback)
 }
 
+/// Exact number of `#print axioms` checks expected in `lean/AxiomCheck.lean`.
+const EXPECTED_AXIOM_CHECKS: usize = 623;
+
+fn collect_lean_modules(lean_dir: &Path, dir: &Path, out: &mut std::collections::BTreeSet<String>) {
+    for entry in fs::read_dir(dir).unwrap_or_else(|e| panic!("read_dir {}: {e}", dir.display())) {
+        let path = entry.expect("dir entry").path();
+        if path.is_dir() {
+            collect_lean_modules(lean_dir, &path, out);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("lean") {
+            let rel = path.strip_prefix(lean_dir).expect("under lean_dir");
+            let mod_name = rel
+                .with_extension("")
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join(".");
+            out.insert(mod_name);
+        }
+    }
+}
+
 fn verify_lean(root: &Path) {
+    use std::collections::BTreeSet;
+
     let lake = resolve_bin(root, Path::new(".tools/bin/lake"), "lake");
     let lean_dir = root.join("lean");
     run_cmd_in(root, &lean_dir, &lake, &["build"], &[]);
 
-    let axiom_out = run_cmd_capture(root, &lean_dir, &lake, &["env", "lean", "AxiomCheck.lean"]);
+    // 1. Validate `AxiomCheck.lean` declarations: exact count, no duplicates, every `Spec.*`
+    //    theorem explicitly listed.
+    let axiom_src =
+        fs::read_to_string(lean_dir.join("AxiomCheck.lean")).expect("read AxiomCheck.lean");
+    let mut declared_syms = BTreeSet::new();
+    let mut declared_lines = 0usize;
+    for line in axiom_src.lines() {
+        if let Some(rest) = line.strip_prefix("#print axioms ") {
+            let sym = rest.trim().to_string();
+            if !declared_syms.insert(sym.clone()) {
+                eprintln!("ERROR: Duplicate `#print axioms {sym}` in lean/AxiomCheck.lean");
+                std::process::exit(1);
+            }
+            declared_lines += 1;
+        }
+    }
+    if declared_lines != EXPECTED_AXIOM_CHECKS {
+        eprintln!(
+            "ERROR: lean/AxiomCheck.lean has {declared_lines} `#print axioms` entries, \
+             expected exactly {EXPECTED_AXIOM_CHECKS}"
+        );
+        std::process::exit(1);
+    }
+    for entry in fs::read_dir(lean_dir.join("Ultrafine/Spec")).expect("read Ultrafine/Spec") {
+        let path = entry.expect("spec entry").path();
+        if path.extension().and_then(|e| e.to_str()) != Some("lean") {
+            continue;
+        }
+        let text = fs::read_to_string(&path).expect("read Spec file");
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("theorem ") {
+                let name = rest
+                    .split(|c: char| c.is_whitespace() || c == '(' || c == '{' || c == ':')
+                    .next()
+                    .expect("theorem name");
+                let spec_sym = format!("Spec.{name}");
+                if !declared_syms.contains(&spec_sym) {
+                    eprintln!(
+                        "ERROR: Spec theorem `{spec_sym}` ({}) missing from lean/AxiomCheck.lean",
+                        path.display()
+                    );
+                    std::process::exit(1);
+                }
+            }
+        }
+    }
+
+    // 2. Run `AxiomCheck.lean` and enforce strict equality with `EXPECTED_AXIOM_CHECKS`.
+    let (axiom_out, axiom_err) =
+        run_cmd_capture_both(root, &lean_dir, &lake, &["env", "lean", "AxiomCheck.lean"]);
     print!("{axiom_out}");
-    if axiom_out.contains("depends on axioms") {
+    if !axiom_err.is_empty() {
+        eprint!("{axiom_err}");
+    }
+    if axiom_out.contains("depends on axioms")
+        || axiom_err.contains("depends on axioms")
+        || axiom_out.contains("uses 'sorry'")
+        || axiom_err.contains("uses 'sorry'")
+    {
         eprintln!("ERROR: Zero-axiom Lean 4 policy violated!");
         std::process::exit(1);
     }
@@ -106,11 +197,77 @@ fn verify_lean(root: &Path) {
         .lines()
         .filter(|line| line.contains("does not depend on any axioms"))
         .count();
-    if clean_count < 547 {
-        eprintln!("ERROR: Expected >= 547 clean axiom checks, found {clean_count}");
+    if clean_count != EXPECTED_AXIOM_CHECKS {
+        eprintln!(
+            "ERROR: Expected exactly {EXPECTED_AXIOM_CHECKS} clean axiom checks, found {clean_count}"
+        );
         std::process::exit(1);
     }
-    eprintln!(">> Lean 4 zero-axiom gate passed ({clean_count} clean symbols).");
+    eprintln!(
+        ">> Lean 4 AxiomCheck gate passed ({clean_count} / {EXPECTED_AXIOM_CHECKS} clean symbols)."
+    );
+
+    // 3. Run whole-environment audit over every `.lean` module under `Ultrafine/` and `Blur/`.
+    let mut disk_mods = BTreeSet::new();
+    for root_file in ["Ultrafine.lean", "Blur.lean"] {
+        if lean_dir.join(root_file).exists() {
+            disk_mods.insert(root_file.trim_end_matches(".lean").to_string());
+        }
+    }
+    collect_lean_modules(&lean_dir, &lean_dir.join("Ultrafine"), &mut disk_mods);
+    collect_lean_modules(&lean_dir, &lean_dir.join("Blur"), &mut disk_mods);
+
+    let (all_out, all_err) = run_cmd_capture_both(
+        root,
+        &lean_dir,
+        &lake,
+        &["env", "lean", "AllAxiomsCheck.lean"],
+    );
+    if !all_err.is_empty() {
+        eprint!("{all_err}");
+    }
+    if all_out.contains("uses 'sorry'") || all_err.contains("uses 'sorry'") {
+        eprintln!("ERROR: Whole-environment Lean audit saw 'sorry'!");
+        std::process::exit(1);
+    }
+    let mut loaded_mods = BTreeSet::new();
+    let mut all_clean: Option<(usize, usize)> = None;
+    for line in all_out.lines() {
+        if let Some(m) = line.strip_prefix("MODULE ") {
+            loaded_mods.insert(m.trim().to_string());
+        } else if let Some(rest) = line.strip_prefix("ALL_CLEAN ") {
+            let parts: Vec<&str> = rest.split_whitespace().collect();
+            if parts.len() == 2 {
+                all_clean = Some((
+                    parts[0].parse().expect("checked count"),
+                    parts[1].parse().expect("module count"),
+                ));
+            }
+        }
+    }
+    if loaded_mods != disk_mods {
+        let missing: Vec<_> = disk_mods.difference(&loaded_mods).collect();
+        let extra: Vec<_> = loaded_mods.difference(&disk_mods).collect();
+        eprintln!(
+            "ERROR: Whole-environment Lean audit module mismatch: missing={missing:?}, extra={extra:?}"
+        );
+        std::process::exit(1);
+    }
+    let Some((checked_consts, checked_mods)) = all_clean else {
+        eprintln!("ERROR: AllAxiomsCheck.lean did not emit ALL_CLEAN summary");
+        std::process::exit(1);
+    };
+    if checked_mods != disk_mods.len() || checked_consts == 0 {
+        eprintln!(
+            "ERROR: AllAxiomsCheck.lean reported {checked_consts} consts across {checked_mods} modules \
+             (expected {} modules)",
+            disk_mods.len()
+        );
+        std::process::exit(1);
+    }
+    eprintln!(
+        ">> Lean 4 whole-environment zero-axiom audit passed ({checked_consts} declarations across {checked_mods} modules)."
+    );
 
     let guard = root.join("lean/.lake/build/bin/ultrafine-guard");
     run_cmd(root, &guard, &["--self-test"], &[]);
