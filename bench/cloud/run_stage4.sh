@@ -8,7 +8,7 @@
 # STEP_TIMEOUT); bench/cache/cloud/stage4/DONE marks the end.
 #   env: MAX (default nproc), THREAD_LIST (space-separated thread counts, e.g. "4 1"),
 #        STEP_TIMEOUT (default 3h), SKIP_SETUP=1, ONLY=<space-separated step names>; it is also how
-#        the on-demand steps run (batch, batch_store, rig_sweep_1m, rig_sweep_100k, filtered,
+#        the on-demand steps run (batch, rig_sweep_1m, rig_sweep_100k, filtered,
 #        cluster_bench, cluster_bench_shared, tenant_load, pdx_head_to_head),
 #        TENANT_CELLS (tenant_load `--cells`, default every layout at m = 256, 1024, 4096, 16384),
 #        TENANT_MIN_DOCS (tenant_load `--min-docs`, default 8192,8192),
@@ -104,7 +104,6 @@ for t in "${THREADS[@]}"; do
     if [[ -n "${ONLY:-}" ]]; then
         if (( t > 1 || MAX == 1 )); then
             step "$t" batch $PY bench/bench_batch.py --cores "$t" arxiv768_100k arxiv768_1m dbpedia1536_100k
-            step "$t" batch_store $PY bench/bench_batch.py --cores "$t" --store arxiv768_100k arxiv768_1m
             step "$t" pdx_head_to_head $PY bench/bench_pdx_head_to_head.py --cores "$t" --include-large
         fi
         step "$t" rig_sweep_1m $PY bench/run_pinned.py --cores "$t" -- target/release/examples/bench_rig_concurrent \
@@ -125,7 +124,7 @@ for t in "${THREADS[@]}"; do
             # slots; one fan-out rule (8192 candidates) on both sides
             step "$t" tenant_load $PY bench/run_pinned.py --cores "$t" -- target/release/examples/fanout_load \
                 --queries bench/cache/cloud/arxiv768_1m/queries.f32 \
-                --gen bench/cache/cloud/arxiv768_1m/store/gen_000001 \
+                --src bench/cache/cloud/arxiv768_1m/store \
                 --cells "${TENANT_CELLS:-random:256,block:256,random:1024,block:1024,random:4096,block:4096,random:16384,block:16384}" \
                 --min-docs "${TENANT_MIN_DOCS:-8192,8192}" --mix filtered,both
         fi

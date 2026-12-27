@@ -1075,7 +1075,7 @@ pub mod lean_bridge {
     /// `q_i16` over all docs of `index`, the boundary size above which it refines, and its rows.
     ///
     /// # Errors
-    /// As [`VerifiedIndex::search_i16`].
+    /// `InvalidParameter` when the query has another dimension.
     pub fn search_rows(
         index: &VerifiedIndex,
         q_i16: &[i16],
@@ -1164,7 +1164,7 @@ pub mod lean_bridge {
     /// Stage-1.5 intervals for `q_i16` over every doc of `index`.
     ///
     /// # Errors
-    /// As [`VerifiedIndex::search_i16`].
+    /// `InvalidParameter` when the query has another dimension.
     pub fn dot_l2_rows(index: &VerifiedIndex, q_i16: &[i16]) -> Result<Vec<DotL2Row>> {
         let stage1 = index.tracked_scores_i16(q_i16)?;
         let q_padded = index.pad_i16_query(q_i16)?;

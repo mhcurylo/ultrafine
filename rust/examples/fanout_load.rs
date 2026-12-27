@@ -2,13 +2,14 @@
 //! (`--min-docs BASE,ALT[,ALT...]`, default `8192,0`: the engine's rule against always fanning out;
 //! see `set_gate` for the forms), with and without unfiltered traffic.
 //!
-//! Filtered requests (one allowed set of `m` ids per request, `--sets` sets round-robin, layout
-//! `random` or `block`, as a bitmap) are served by `--callers` threads (default: the rayon pool
-//! size), each calling `search_batch_bitmap_f32(.., None)` with `--nq` queries (default 1). In the
-//! `both` mix, unfiltered requests are served as the Rig adapter drains them: one thread takes
-//! every waiting request, up to 8, as one `search_batch_f32(.., None)` wave. Requests are due at
-//! fixed intervals; each latency is counted from its due time, so a late sender or server pays for
-//! every delayed request. A gate that repeats `BASE` (`8192:512:4096:1`) shows the noise.
+//! The store is in memory, cosine. Its payload field `sets` names the row sets that a row is in: per
+//! cell `--sets` sets of `m` rows, layout `random` or `block`. A filtered request is a search with
+//! the filter `sets in [name]` on the indexed field, one set per request, round-robin. `--callers`
+//! threads (default: the rayon pool size) serve them, each calling `search_batch` with `--nq`
+//! queries (default 1). In the `both` mix, unfiltered requests are served as the Rig adapter drains
+//! them: one thread takes every waiting request, up to 8, as one `search_batch` wave. Requests are
+//! due at fixed intervals; each latency is counted from its due time, so a late sender or server
+//! pays for every delayed request. A gate that repeats `BASE` (`8192:512:4096:1`) shows the noise.
 //!
 //! Load is a fraction of capacity, measured once per cell under `BASE`: filtered capacity is
 //! `--callers` threads back to back, unfiltered capacity is waves of 8 back to back. `filtered`
@@ -17,8 +18,8 @@
 //! and unfiltered) at every load, worst first. `gate cap` is the filtered capacity measured under
 //! the row's own gate.
 //!
-//! The index holds the first `--n` rows of `--docs`, or is the generation directory `--gen` of a
-//! store.
+//! The rows are the first `--n` of `--docs`, or those of the store `--src`, which is opened
+//! read-only, up to `--n`.
 //!
 //! ```sh
 //! RAYON_NUM_THREADS=8 cargo run --release -p ultrafine-vec --example fanout_load -- \
@@ -26,21 +27,24 @@
 //! ```
 
 use std::collections::VecDeque;
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use roaring::RoaringBitmap;
-use ultrafine_vec::INLINE;
-use ultrafine_vec::engine::VerifiedIndex;
 use ultrafine_vec::engine::{
     BATCH_SPLIT_MIN_DOCS_OVERRIDE, BATCH_SPLIT_MIN_WORK_OVERRIDE, CLUSTERED_RULE_OVERRIDE,
     SCAN_FILTERED_INLINE, SCAN_PAR_MIN_DOCS_OVERRIDE,
 };
+use ultrafine_vec::{
+    ExactRecord, FieldIndexType, FilterExpr, INLINE, Metric, Payload, SearchOptions, UpsertRecord,
+    VerifiedStore, payload,
+};
 
 const K: usize = 10;
 const WAVE: usize = 8;
+/// Records per upsert while the store is filled.
+const LOAD_ROWS: usize = 50_000;
 /// Sender wake-up period: requests due by each wake-up are sent together.
 const SEND_TICK: Duration = Duration::from_micros(50);
 
@@ -194,28 +198,37 @@ struct Point {
 }
 
 struct Ctx<'a> {
-    ix: &'a VerifiedIndex,
+    store: &'a VerifiedStore,
     queries: &'a [f32],
     dim: usize,
     /// Queries per filtered request.
     nq: usize,
-    sets: &'a [RoaringBitmap],
+    /// The filter of each row set.
+    filters: &'a [FilterExpr],
     callers: usize,
 }
 
 impl Ctx<'_> {
-    /// Filtered request `i`: set `i mod sets` of `ix`.
+    /// Filtered request `i`, with filter `i mod sets`.
     fn filtered(&self, i: usize) {
-        let ids = &self.sets[i % self.sets.len()];
-        let threads = (RIG.load(Ordering::Relaxed) && WAVE_RUNNING.load(Ordering::Acquire))
-            .then_some(INLINE)
-            .flatten();
-        let mut qs = Vec::with_capacity(self.nq * self.dim);
-        for j in 0..self.nq {
-            qs.extend_from_slice(self.query(i * self.nq + j));
-        }
-        let res = self.ix.search_batch_bitmap_f32(&qs, ids, K, threads);
-        std::hint::black_box(res.unwrap());
+        let inline = RIG.load(Ordering::Relaxed) && WAVE_RUNNING.load(Ordering::Acquire);
+        let opts = SearchOptions::default()
+            .with_k(K)
+            .with_filter(self.filters[i % self.filters.len()].clone())
+            .with_threads(if inline { INLINE } else { None });
+        let first = i * self.nq;
+        self.search((first..first + self.nq).map(|q| self.query(q)), &opts);
+    }
+
+    /// Unfiltered requests `ids` as one batch.
+    fn wave(&self, ids: impl Iterator<Item = usize>) {
+        let opts = SearchOptions::default().with_k(K);
+        self.search(ids.map(|i| self.query(i)), &opts);
+    }
+
+    fn search<'q>(&self, queries: impl Iterator<Item = &'q [f32]>, opts: &SearchOptions) {
+        let flat: Vec<f32> = queries.flatten().copied().collect();
+        std::hint::black_box(self.store.search_batch(&flat, self.dim, opts).unwrap());
     }
 
     fn query(&self, i: usize) -> &[f32] {
@@ -252,11 +265,7 @@ impl Ctx<'_> {
         let t0 = Instant::now();
         let mut n = 0;
         while t0.elapsed().as_secs_f64() < secs {
-            let mut qs = Vec::with_capacity(WAVE * self.dim);
-            for j in 0..WAVE {
-                qs.extend_from_slice(self.query(n + j));
-            }
-            std::hint::black_box(self.ix.search_batch_f32(&qs, K, None).unwrap());
+            self.wave(n..n + WAVE);
             n += WAVE;
         }
         n as f64 / t0.elapsed().as_secs_f64()
@@ -291,18 +300,13 @@ impl Ctx<'_> {
                 let uq = &uq;
                 s.spawn(move || {
                     let mut lat = Vec::new();
-                    let mut qs = Vec::with_capacity(WAVE * self.dim);
                     loop {
                         let got = uq.take(WAVE);
                         if got.is_empty() {
                             break;
                         }
-                        qs.clear();
-                        for &(i, _) in &got {
-                            qs.extend_from_slice(self.query(i));
-                        }
                         WAVE_RUNNING.store(true, Ordering::Release);
-                        std::hint::black_box(self.ix.search_batch_f32(&qs, K, None).unwrap());
+                        self.wave(got.iter().map(|g| g.0));
                         WAVE_RUNNING.store(false, Ordering::Release);
                         for &(_, due) in &got {
                             lat.push(due.elapsed().as_secs_f64() * 1e3);
@@ -345,6 +349,59 @@ impl Ctx<'_> {
     }
 }
 
+/// Row sets of one `layout:m` cell.
+fn row_sets(layout: &str, m: usize, n: usize, n_sets: usize) -> Vec<RoaringBitmap> {
+    (0..n_sets)
+        .map(|i| match layout {
+            "random" => random_ids(n, m, 2026 + m as u64 + 1000 * i as u64),
+            "block" => {
+                let start = (next(&mut (m as u64 * 7919 + i as u64)) as usize) % (n - m + 1);
+                (start as u32..(start + m) as u32).collect()
+            }
+            other => panic!("layout {other}"),
+        })
+        .collect()
+}
+
+fn set_name(layout: &str, m: usize, i: usize) -> String {
+    format!("{layout}:{m}/{i}")
+}
+
+/// An in-memory store with an indexed `sets` field.
+struct Loader<'a> {
+    store: VerifiedStore,
+    sets: &'a [(String, RoaringBitmap)],
+    rows: usize,
+}
+
+impl<'a> Loader<'a> {
+    fn new(dim: usize, sets: &'a [(String, RoaringBitmap)]) -> Self {
+        let store = VerifiedStore::in_memory(Some(dim), Metric::Cosine).unwrap();
+        store
+            .create_payload_index("sets", FieldIndexType::Keyword)
+            .unwrap();
+        Self {
+            store,
+            sets,
+            rows: 0,
+        }
+    }
+
+    /// Id and payload of the next row.
+    fn next_row(&mut self) -> (u64, Payload) {
+        let row = self.rows as u32;
+        self.rows += 1;
+        let of_row = self.sets.iter().filter(|(_, rows)| rows.contains(row));
+        let names: Vec<&str> = of_row.map(|(name, _)| name.as_str()).collect();
+        (u64::from(row), payload!({ "sets": names }))
+    }
+
+    fn finish(self) -> VerifiedStore {
+        self.store.compact().unwrap();
+        self.store
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let arg = |name: &str| -> Vec<String> {
@@ -364,18 +421,7 @@ fn main() {
     let num = |name: &str, default: usize| -> usize {
         arg(name).pop().map_or(default, |s| s.parse().unwrap())
     };
-    let (dim, n, nq) = (num("--dim", 768), num("--n", 100_000), num("--nq", 1));
-    let path = |name: &str| arg(name).pop().unwrap_or_else(|| panic!("{name} PATH"));
-    let queries = read_f32(&path("--queries"), 1000 * dim);
-    let ix = match arg("--gen").pop() {
-        Some(dir) => VerifiedIndex::load(Path::new(&dir), true).unwrap(),
-        None => {
-            let docs = read_f32(&path("--docs"), n * dim);
-            assert_eq!(docs.len(), n * dim, "the file holds fewer than --n rows");
-            VerifiedIndex::from_f32_in_memory(dim, &docs).unwrap()
-        }
-    };
-    let n = ix.len();
+    let nq = num("--nq", 1);
     let n_sets: usize = arg("--sets").pop().map_or(8, |s| s.parse().unwrap());
     let secs: f64 = arg("--seconds").pop().map_or(4.0, |s| s.parse().unwrap());
     let pool = rayon::current_num_threads();
@@ -395,6 +441,55 @@ fn main() {
         (l.to_owned(), m.parse().unwrap())
     })
     .collect();
+    let path = |name: &str| arg(name).pop().unwrap_or_else(|| panic!("{name} PATH"));
+    let source = arg("--src")
+        .pop()
+        .map(|dir| VerifiedStore::options().open_readonly(dir).unwrap());
+    let (dim, n) = match &source {
+        Some(s) => {
+            let n = s.count(None).unwrap();
+            (s.info().dim.expect("an empty store"), num("--n", n).min(n))
+        }
+        None => (num("--dim", 768), num("--n", 100_000)),
+    };
+    let queries = read_f32(&path("--queries"), 1000 * dim);
+    let sets: Vec<(String, RoaringBitmap)> = cells
+        .iter()
+        .flat_map(|(layout, m)| {
+            let sets = row_sets(layout, *m, n, n_sets).into_iter().enumerate();
+            sets.map(move |(i, rows)| (set_name(layout, *m, i), rows))
+        })
+        .collect();
+    let mut loader = Loader::new(dim, &sets);
+    if let Some(source) = source {
+        let mut cursor = None;
+        while loader.rows < n {
+            let limit = LOAD_ROWS.min(n - loader.rows);
+            let page = source.list_page(None, limit, cursor, true).unwrap();
+            let vectors = page.vectors.unwrap().into_iter();
+            let records = vectors.map(|v| {
+                let (id, payload) = loader.next_row();
+                ExactRecord::new(id, v).with_payload(payload)
+            });
+            let records = records.collect();
+            loader.store.upsert_exact(records).unwrap();
+            cursor = page.next;
+        }
+    } else {
+        let docs = read_f32(&path("--docs"), n * dim);
+        assert_eq!(docs.len(), n * dim, "the file holds fewer than --n rows");
+        for rows in docs.chunks(LOAD_ROWS * dim) {
+            let records = rows.chunks_exact(dim).map(|row| {
+                let (id, payload) = loader.next_row();
+                UpsertRecord::new(row.to_vec())
+                    .with_id(id)
+                    .with_payload(payload)
+            });
+            let records = records.collect();
+            loader.store.upsert(records).unwrap();
+        }
+    }
+    let store = loader.finish();
     let mixes = list("--mix", "filtered,both");
     let min_docs = list("--min-docs", "8192,0");
     assert!(min_docs.len() >= 2, "--min-docs BASE,ALT[,ALT...]");
@@ -412,22 +507,15 @@ fn main() {
     let mut flip = false;
     for (layout, m) in &cells {
         let m = *m;
-        let sets: Vec<RoaringBitmap> = (0..n_sets)
-            .map(|i| match layout.as_str() {
-                "random" => random_ids(n, m, 2026 + m as u64 + 1000 * i as u64),
-                "block" => {
-                    let start = (next(&mut (m as u64 * 7919 + i as u64)) as usize) % (n - m + 1);
-                    (start as u32..(start + m) as u32).collect()
-                }
-                other => panic!("layout {other}"),
-            })
+        let filters: Vec<FilterExpr> = (0..n_sets)
+            .map(|i| FilterExpr::is_in("sets", [set_name(layout, m, i)]))
             .collect();
         let ctx = Ctx {
-            ix: &ix,
+            store: &store,
             queries: &queries,
             dim,
             nq,
-            sets: &sets,
+            filters: &filters,
             callers,
         };
         let mut gate_cap = vec![0.0; g_n];

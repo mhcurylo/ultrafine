@@ -1419,7 +1419,6 @@ fn d090_bulk_upsert_matches_serial_across_types_alignment_and_threads() {
 fn d090_tile_parallel_compact_matches_inline_and_aligned_fast_path() {
     use std::num::NonZeroUsize;
     use ultrafine_vec::ThreadBudget;
-    use ultrafine_vec::engine::VerifiedIndex;
 
     let tmp = TempDir::new().unwrap();
     let dim = 48usize;
@@ -1513,45 +1512,6 @@ fn d090_tile_parallel_compact_matches_inline_and_aligned_fast_path() {
             mem_in.state_hash(None).unwrap()
         );
     }
-
-    // Also exercise public `VerifiedIndex::compact_in_memory` and `compact_streaming_to_dir` directly.
-    let flat_f32: Vec<f32> = (0..320)
-        .flat_map(|i| make_vec(dim, 50_000 + i, 1.0))
-        .collect();
-    let idx = VerifiedIndex::from_f32_in_memory(dim, &flat_f32).unwrap();
-    let live: Vec<usize> = (0..300).filter(|&i| i != 41 && i != 200).collect();
-    let cmp_mem = idx.compact_in_memory(&live).unwrap();
-    let cmp_dir = idx
-        .compact_streaming_to_dir(&live, &tmp.path().join("idx_dir"), true)
-        .unwrap();
-    assert_eq!(cmp_mem.len(), live.len());
-    assert_eq!(cmp_dir.len(), live.len());
-    // Out-of-range and repeated slots are errors, not panics.
-    let out_dir = tmp.path().join("bad_dir");
-    for (bad, want_dup) in [(vec![0, 320], false), (vec![5, 2, 5], true)] {
-        for err in [
-            idx.compact_in_memory(&bad).err().expect("rejected"),
-            idx.compact_streaming_to_dir(&bad, &out_dir, false)
-                .err()
-                .expect("rejected"),
-        ] {
-            assert!(
-                if want_dup {
-                    matches!(err, UltrafineError::DuplicateAllowedId { id: 5 })
-                } else {
-                    matches!(
-                        err,
-                        UltrafineError::OutOfBoundsId {
-                            id: 320,
-                            n_docs: 320
-                        }
-                    )
-                },
-                "{err:?}"
-            );
-        }
-    }
-    assert!(!out_dir.exists());
 }
 
 /// When every live record has a unique dedup key (`doc_id.unwrap_or(id)`),
@@ -1980,6 +1940,11 @@ fn search_batch_takes_flat_rows() {
     assert!(matches!(
         s.search_batch_filters(&q[..8], 4, &[None], &opts),
         Err(UltrafineError::InvalidParameter(_))
+    ));
+    q[9] = 2.0e6;
+    assert!(matches!(
+        s.search_batch(&q, 4, &opts),
+        Err(UltrafineError::NormOutOfRange { .. })
     ));
     let rows = s
         .search_batch(&[1.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0], 4, &opts)

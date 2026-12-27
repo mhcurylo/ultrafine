@@ -68,9 +68,7 @@ fn change(s: &VerifiedStore, tag: &str, n: usize) {
 /// Everything a store writes into `dir` is named by its manifest.
 fn assert_no_leftovers(dir: &Path, what: &str) {
     let m = read_manifest(dir).unwrap();
-    let mut named: BTreeSet<String> = [".lock", "manifest.json", "exact_i16.bin"]
-        .map(String::from)
-        .into();
+    let mut named: BTreeSet<String> = [".lock", "manifest.json"].map(String::from).into();
     named.insert(m.wal_file.clone());
     named.insert(format!("gen_{:06}", m.main_gen));
     named.extend(m.chunks.iter().map(|c| format!("delta_{c:06}")));

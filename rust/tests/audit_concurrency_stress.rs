@@ -215,12 +215,10 @@ fn scrub_clean(s: &VerifiedStore) {
     }
 }
 
-/// Only what the manifest names, `.lock`, the manifest and an mmap store's empty `exact_i16.bin`.
+/// Only what the manifest names, `.lock` and the manifest.
 fn assert_no_leftovers(dir: &Path) {
     let m = read_manifest(dir).unwrap();
-    let mut ok: BTreeSet<String> = [".lock", "manifest.json", "exact_i16.bin"]
-        .map(String::from)
-        .into();
+    let mut ok: BTreeSet<String> = [".lock", "manifest.json"].map(String::from).into();
     ok.insert(gen_dir_name(m.main_gen));
     ok.insert(m.wal_file.clone());
     ok.extend(m.chunks.iter().map(|&c| delta_dir_name(c)));

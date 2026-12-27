@@ -102,7 +102,7 @@ Format and rules: `.claude/skills/decisions/SKILL.md`. Grep before proposing; re
 **Decision:** Killed by its engine gate after a working prototype.
 **Why:** The prototype was exact and certified (integer Gershgorin, i64): 16–31% faster warm at 5–10T with 36–40% less RAM. But it was 33–49% slower at 1T, and cold it had 9× INT8's survivors (377 vs 42), so it tied or lost (dbpedia 1.9× slower). Prefix-only pruning died outright (arxiv k=128: 47k survivors). Plain INT4: "93% pruned" still means ~6,750 exact reads per query at 100k.
 **Revive if:** a kill test shows ~5× fewer survivors, or exact rows are RAM-resident.
-**Refs:** branch `v0.4-int4-proto`, [`bench/kill_lowrank_projection.py`](https://github.com/mhcurylo/ultrafine/blob/bench-archive/bench/kill_lowrank_projection.py), `bench/bench_pass_split.py`.
+**Refs:** branch `v0.4-int4-proto`, [`bench/kill_lowrank_projection.py`](https://github.com/mhcurylo/ultrafine/blob/bench-archive/bench/kill_lowrank_projection.py), [`bench/bench_pass_split.py`](https://github.com/mhcurylo/ultrafine/blob/bench-archive/bench/bench_pass_split.py).
 
 ## D-018 KILLED: Tile bounding boxes / zone maps (2026-12-12)
 **Decision:** Killed by measurement.

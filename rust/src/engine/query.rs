@@ -1,8 +1,6 @@
-//! Query preparation, padding, and per-document scoring.
+//! Query preparation and per-document scoring.
 
 use super::{VerifiedIndex, ceilsqrt_u64};
-use crate::error::{Result, UltrafineError};
-use crate::quant::FloatElem;
 use crate::simd::SimdTier;
 use crate::simd::quantize::fill_query;
 use crate::simd::rows::RowQuery;
@@ -53,59 +51,6 @@ pub(crate) struct PreparedQuery {
 }
 
 impl VerifiedIndex {
-    /// Validate that every `id` in `allowed_ids` is `< self.n_docs` and appears at most once.
-    pub(super) fn validate_allowed_ids(&self, allowed_ids: &[usize]) -> Result<()> {
-        // Fast path: strictly increasing ids below `n_docs` are in range and duplicate-free (one
-        // sequential pass; filters from a bitmap or `np.flatnonzero` are sorted). The bitmap
-        // check below costs ~1.7 ms at m = 1M.
-        if allowed_ids.windows(2).all(|w| w[0] < w[1])
-            && allowed_ids.last().is_none_or(|&last| last < self.n_docs)
-        {
-            return Ok(());
-        }
-        let words = self.n_docs.div_ceil(64);
-        let mut seen = vec![0u64; words];
-        for &id in allowed_ids {
-            if id >= self.n_docs {
-                return Err(UltrafineError::OutOfBoundsId {
-                    id,
-                    n_docs: self.n_docs,
-                });
-            }
-            let word = id >> 6;
-            let bit = 1u64 << (id & 63);
-            if (seen[word] & bit) != 0 {
-                return Err(UltrafineError::DuplicateAllowedId { id });
-            }
-            seen[word] |= bit;
-        }
-        Ok(())
-    }
-
-    pub(super) fn pad_i16_query(&self, q_i16: &[i16]) -> Result<Vec<i16>> {
-        if q_i16.len() != self.logical_dim {
-            return Err(UltrafineError::DimMismatch {
-                expected: self.logical_dim,
-                got: q_i16.len(),
-            });
-        }
-        let mut padded = vec![0i16; self.padded_dim];
-        padded[..self.logical_dim].copy_from_slice(q_i16);
-        Ok(padded)
-    }
-
-    pub(super) fn pad_float_query<T: FloatElem>(&self, query: &[T]) -> Result<Vec<i16>> {
-        if query.len() != self.logical_dim {
-            return Err(UltrafineError::DimMismatch {
-                expected: self.logical_dim,
-                got: query.len(),
-            });
-        }
-        let mut q_i16 = vec![0i16; self.padded_dim];
-        T::prepare_unit_into(query, &mut q_i16)?;
-        Ok(q_i16)
-    }
-
     /// Stage-1.5 `(centre, error bound)` of doc `doc_idx` for the exact `i16` query.
     #[inline]
     pub(crate) fn score_doc_i16_tracked(
@@ -143,45 +88,6 @@ impl VerifiedIndex {
             + prepared.q_l2 * u64::from(self.rows.r_l2[doc])
     }
 
-    /// Compute all Stage-1 `(val, err)` scores for an exact `i16` query (used for Lean differential tests).
-    ///
-    /// # Errors
-    /// As [`Self::search_i16`].
-    pub fn tracked_scores_i16(&self, q_i16: &[i16]) -> Result<Vec<(i64, u64)>> {
-        let q_padded = self.pad_i16_query(q_i16)?;
-        let prepared = self.prepare_query(&q_padded);
-        let mut out = vec![(0i64, 0u64); self.n_docs];
-        self.rows
-            .view()
-            .score(SimdTier::detect(), &prepared.codes, u32::MAX, 0, &mut out);
-        Ok(out)
-    }
-
-    /// Compute Stage-1 `(val, err)` scores strictly on `allowed_ids` (used for Lean differential tests).
-    ///
-    /// # Errors
-    /// As [`Self::search_filtered_i16`].
-    pub fn tracked_scores_filtered_i16(
-        &self,
-        q_i16: &[i16],
-        allowed_ids: &[usize],
-    ) -> Result<Vec<(i64, u64)>> {
-        let q_padded = self.pad_i16_query(q_i16)?;
-        self.validate_allowed_ids(allowed_ids)?;
-        let prepared = self.prepare_query(&q_padded);
-        let mut out = vec![(0i64, 0u64); allowed_ids.len()];
-        let tier = SimdTier::detect();
-        self.rows.view().score_ids(
-            tier,
-            &prepared.codes,
-            u32::MAX,
-            i64::MIN,
-            allowed_ids,
-            &mut out,
-        );
-        Ok(out)
-    }
-
     #[inline]
     pub(crate) fn prepare_query(&self, q_padded: &[i16]) -> PreparedQuery {
         let mut q_sums_i16 = SmallI32::zeroed(self.n_blocks);
@@ -197,24 +103,6 @@ impl VerifiedIndex {
             q_res_l2: codes.q_res_l2,
             codes,
         }
-    }
-
-    pub(super) fn pad_float_batch<T: FloatElem>(&self, queries: &[T]) -> Result<Vec<i16>> {
-        if self.logical_dim == 0 || !queries.len().is_multiple_of(self.logical_dim) {
-            return Err(UltrafineError::DimMismatch {
-                expected: self.logical_dim,
-                got: queries.len(),
-            });
-        }
-        let n = queries.len() / self.logical_dim;
-        let mut padded = vec![0i16; n * self.padded_dim];
-        for (q, dst) in queries
-            .chunks_exact(self.logical_dim)
-            .zip(padded.chunks_exact_mut(self.padded_dim))
-        {
-            T::prepare_unit_into(q, dst)?;
-        }
-        Ok(padded)
     }
 }
 

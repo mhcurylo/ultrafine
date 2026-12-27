@@ -7,7 +7,6 @@ mod certificate;
 mod convert;
 mod errors;
 mod ids;
-mod index;
 mod reads;
 mod results;
 mod store;
@@ -17,11 +16,9 @@ use crate::certificate::{_restore_certificate, PySearchCertificate};
 use crate::convert::arg;
 use crate::errors::{
     corrupt_index_error, exc, read_only_store_error, store_closed_error, store_locked_error,
-    store_poisoned_error, to_py_err, ultrafine_index_error, ultrafine_value_error,
-    unsupported_format_error, value_err,
+    store_poisoned_error, to_py_err, ultrafine_value_error, unsupported_format_error, value_err,
 };
 use crate::ids::{PyId, record_id_from_name, record_ids};
-use crate::index::PyVerifiedIndex;
 use crate::reads::PyStoreView;
 use crate::store::{_close_open_stores, PyVerifiedStore};
 
@@ -92,7 +89,6 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
     m.add("UltrafineError", py.get_type::<exc::UltrafineError>())?;
     m.add("UltrafineValueError", ultrafine_value_error(py)?)?;
-    m.add("UltrafineIndexError", ultrafine_index_error(py)?)?;
     m.add("StoreLockedError", store_locked_error(py)?)?;
     m.add("StoreClosedError", store_closed_error(py)?)?;
     m.add("StorePoisonedError", store_poisoned_error(py)?)?;
@@ -103,7 +99,6 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("ReadOnlyStoreError", read_only_store_error(py)?)?;
     m.add("CorruptIndexError", corrupt_index_error(py)?)?;
     m.add("UnsupportedFormatError", unsupported_format_error(py)?)?;
-    m.add_class::<PyVerifiedIndex>()?;
     m.add_class::<PyVerifiedStore>()?;
     m.add_class::<PyStoreView>()?;
     m.add_class::<PySearchCertificate>()?;

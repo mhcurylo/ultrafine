@@ -5,9 +5,8 @@ use super::exact::after_exact_reads;
 use super::metric::ScoreMap;
 use super::query::PreparedQuery;
 use super::scan::{PREFETCH_WINDOW, Seg};
-use super::{PassTimings, SearchResult, VerifiedIndex};
+use super::{SearchResult, VerifiedIndex};
 use crate::types::{S_REF, TiePolicy};
-use std::time::Instant;
 
 /// The refinement pass runs when Stage 1 leaves more boundary docs than this.
 pub(super) const STAGE15_REFINE_THRESHOLD: usize = 64;
@@ -35,21 +34,13 @@ impl VerifiedIndex {
         eff_k: usize,
         m: usize,
         part: StreamingPartition,
-        mut timing: Option<(&mut PassTimings, Instant)>,
         tie: &T,
     ) -> SearchResult {
-        let mut mark = |field: fn(&mut PassTimings) -> &mut u64| {
-            if let Some((t, last)) = timing.as_mut() {
-                let now = Instant::now();
-                *field(t) = now.duration_since(*last).as_nanos() as u64;
-                *last = now;
-            }
-        };
         let padded_dim = segs[0].index.padded_dim;
         // `(segment, local doc)` of a global scan position.
         let resolve = |pos: usize| -> (usize, usize) {
             let si = segs.partition_point(|s| s.pos_base <= pos) - 1;
-            (si, segs[si].doc_at(pos - segs[si].pos_base))
+            (si, pos - segs[si].pos_base)
         };
         let StreamingPartition {
             mut sure_winners,
@@ -90,7 +81,6 @@ impl VerifiedIndex {
             tau = part2.tau;
             sigma = part2.sigma;
         }
-        mark(|t| &mut t.refine_ns);
 
         let mut exact_reads = 0usize;
 
@@ -178,11 +168,9 @@ impl VerifiedIndex {
             final_pairs.extend_from_slice(&rest[..take]);
             ties_beyond_k = run - take;
         }
-        mark(|t| &mut t.exact_ns);
 
         let indices: Vec<usize> = final_pairs.iter().map(|&(i, _, _)| i).collect();
         let raw_scores_i64: Vec<i64> = final_pairs.iter().map(|&(_, s, _)| s).collect();
-        let scores: Vec<f32> = raw_scores_i64.iter().map(|&s| dot_score(s)).collect();
 
         let cert = SearchCertificate {
             k: eff_k,
@@ -199,7 +187,6 @@ impl VerifiedIndex {
 
         SearchResult {
             indices,
-            scores,
             raw_scores_i64,
             cert,
         }

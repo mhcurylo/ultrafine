@@ -11,7 +11,6 @@ use ultrafine_vec::Durability;
 use ultrafine_vec::disk::checksum::{
     BLOCK_BYTES, CHECKSUMS_FILE, COVERED_FILES, read_checksums, write_checksums,
 };
-use ultrafine_vec::engine::VerifiedIndex;
 use ultrafine_vec::{
     CheckStatus, Metric, ScrubCursor, SparseVector, UltrafineError, UpsertRecord, VerifiedStore,
     VerifyReport, payload,
@@ -490,20 +489,15 @@ fn open_rejects_a_sidecar_recording_another_index_length() {
     );
 }
 
-/// A store checks `index.ufv` against `checksums.bin` only: with a wrong trailer that the sidecar
-/// covers, it opens and verifies, while `VerifiedIndex::load` refuses the file. Every byte of the
-/// file is hashed once per open.
+/// A store checks `index.ufv` against `checksums.bin` only: with a wrong CRC32 at the end of the
+/// file that the sidecar covers, it opens and verifies.
 #[test]
 fn store_does_not_hash_the_index_twice() {
     let tmp = build(40, 48);
     let g = gen_dir(tmp.path());
     let ufv = g.join("index.ufv");
     let len = fs::metadata(&ufv).unwrap().len() as usize;
-    assert!(VerifiedIndex::load(&g, false).is_ok());
     flip(&ufv, len - 1);
-    assert!(
-        matches!(VerifiedIndex::load(&g, false), Err(UltrafineError::CorruptIndex(m)) if m.contains("CRC32"))
-    );
     assert!(!VerifiedStore::verify_dir(tmp.path()).unwrap().is_ok());
     write_checksums(&g).unwrap();
     assert!(VerifiedStore::verify_dir(tmp.path()).unwrap().is_ok());

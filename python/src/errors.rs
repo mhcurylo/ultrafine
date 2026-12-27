@@ -51,13 +51,6 @@ mixed_exception!(
     "Invalid argument or data; also a `ValueError`."
 );
 mixed_exception!(
-    INDEX_ERROR_TY,
-    ultrafine_index_error,
-    "UltrafineIndexError",
-    "IndexError",
-    "Document id out of range; also an `IndexError`."
-);
-mixed_exception!(
     LOCKED_ERROR_TY,
     store_locked_error,
     "StoreLockedError",
@@ -171,12 +164,8 @@ pub(crate) fn to_py_err(err: UltrafineError) -> PyErr {
         | E::NonFiniteVector { .. }
         | E::InvalidParameter(_)
         | E::NormOutOfRange { .. }
-        | E::BufferLengthMismatch { .. }
-        | E::MaskLengthMismatch { .. }
-        | E::DuplicateAllowedId { .. }
         | E::FilterError(_)
         | E::CollectionError(_) => value_err(msg),
-        E::OutOfBoundsId { .. } => raise(ultrafine_index_error, msg),
         E::StoreLocked { .. } => raise(store_locked_error, msg),
         E::StoreClosed { .. } => raise(store_closed_error, msg),
         E::ReadOnlyStore { .. } => raise(read_only_store_error, msg),

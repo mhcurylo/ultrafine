@@ -49,13 +49,6 @@ const TILE_BLOCK_BYTES: usize = TILE_DOCS * BLOCK_SIZE;
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-pub(super) fn create_parent_dir(path: &Path) -> Result<()> {
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::create_dir_all(parent)?;
-    }
-    Ok(())
-}
-
 pub(super) fn temp_sibling_path(target: &Path) -> PathBuf {
     let id = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
@@ -276,32 +269,14 @@ fn read_le_slice<T: LeInt, R: Read>(r: &mut R, slice: &mut [T]) -> std::io::Resu
     }
 }
 
-/// How a load checks the bytes of `index.ufv`. Each choice hashes them at most once.
+/// How a load checks the bytes of `index.ufv`.
 #[derive(Clone, Copy)]
 pub(crate) enum UfvCheck<'a> {
-    /// Against the file's own CRC32 trailer.
-    Trailer,
     /// Against the per-block CRC32s (of the given block size) that `checksums.bin` records for
-    /// the whole file, trailer included. The trailer is not compared.
+    /// the whole file.
     Blocks(&'a FileChecksums, usize),
     /// Not at all: this process just wrote the file, or the caller checks its blocks separately.
     Unchecked,
-}
-
-/// Hashes every byte read through it when `hasher` is set.
-struct CrcReader<R> {
-    inner: R,
-    hasher: Option<crc32fast::Hasher>,
-}
-
-impl<R: Read> Read for CrcReader<R> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let n = self.inner.read(buf)?;
-        if let Some(h) = &mut self.hasher {
-            h.update(&buf[..n]);
-        }
-        Ok(n)
-    }
 }
 
 /// Check that each per-row bound is one the quantizer can produce for `i16` rows of `padded_dim`
@@ -430,25 +405,13 @@ impl VerifiedIndex {
         Ok(())
     }
 
-    /// Load an index saved by [`Self::save`] from `dir` (`index.ufv` + `exact_i16.bin`).
-    ///
-    /// `index.ufv` ends in a CRC32 of its contents, which is checked here. That catches bit rot
-    /// and truncated or partial writes. It does not authenticate the file: whoever can edit it can
-    /// recompute the CRC32, and altered error bounds that pass the range checks give wrong results
-    /// without an error. Load only files from a source you trust.
-    ///
-    /// `exact_i16.bin` has no checksum here; only its length is checked. A
-    /// [`VerifiedStore`](crate::VerifiedStore) records checksums of both files.
+    /// Load an index saved by [`Self::save`] from `dir`, the bytes of `index.ufv` checked as
+    /// `check` says. Of `exact_i16.bin` only the length is checked; `scrub()` checks its bytes.
+    /// The CRC32 at the end of `index.ufv` is not compared.
     ///
     /// # Errors
-    /// `CorruptIndex` when `index.ufv` fails its CRC32, has a version that this build does not
-    /// read, or holds values no index has, and when a file has the wrong length; `Io`.
-    pub fn load(dir: &Path, use_mmap: bool) -> Result<Self> {
-        Self::load_checked(dir, use_mmap, UfvCheck::Trailer)
-    }
-
-    /// [`Self::load`] with the bytes of `index.ufv` checked as `check` says. `exact_i16.bin` is
-    /// not read here; `scrub()` checks it.
+    /// `CorruptIndex` when `index.ufv` fails `check`, has a version that this build does not read,
+    /// or holds values no index has, and when a file has the wrong length; `Io`.
     pub(crate) fn load_checked(dir: &Path, use_mmap: bool, check: UfvCheck<'_>) -> Result<Self> {
         let ufv_path = dir.join("index.ufv");
         let exact_path = dir.join("exact_i16.bin");
@@ -462,7 +425,7 @@ impl VerifiedIndex {
         }
         let blocks = match check {
             UfvCheck::Blocks(e, block_bytes) => Some((e, block_bytes)),
-            UfvCheck::Trailer | UfvCheck::Unchecked => None,
+            UfvCheck::Unchecked => None,
         };
         if let Some((e, _)) = blocks
             && e.file_len != ufv_len
@@ -482,14 +445,11 @@ impl VerifiedIndex {
                 libc::posix_fadvise(ufv_file.as_raw_fd(), 0, 0, libc::POSIX_FADV_SEQUENTIAL);
             }
         }
-        let mut reader = CrcReader {
-            inner: VerifyingReader::new(
-                ufv_file,
-                blocks.map(|(e, _)| e),
-                blocks.map_or(1, |(_, b)| b),
-            ),
-            hasher: matches!(check, UfvCheck::Trailer).then(crc32fast::Hasher::new),
-        };
+        let mut reader = VerifyingReader::new(
+            ufv_file,
+            blocks.map(|(e, _)| e),
+            blocks.map_or(1, |(_, b)| b),
+        );
         let mut magic = [0u8; 8];
         reader.read_exact(&mut magic)?;
 
@@ -555,15 +515,8 @@ impl VerifiedIndex {
             read_le_slice(&mut reader, &mut rows.r_l2)?;
             read_le_slice(&mut reader, &mut rows.d_hat_l2)?;
             read_le_slice(&mut reader, &mut rows.u_sq)?;
-            let crc = reader.hasher.take().map(crc32fast::Hasher::finalize);
-            let mut trailer = [0u8; UFV3_TRAILER_LEN];
-            reader.read_exact(&mut trailer)?;
-            if crc.is_some_and(|crc| crc != u32::from_le_bytes(trailer)) {
-                return Err(UltrafineError::CorruptIndex(
-                    "index.ufv fails its CRC32".to_string(),
-                ));
-            }
-            reader.inner.finish()?;
+            reader.read_exact(&mut [0; UFV3_TRAILER_LEN])?;
+            reader.finish()?;
 
             if let Some(step) = bad_step {
                 return Err(UltrafineError::CorruptIndex(format!(
@@ -621,8 +574,7 @@ mod tests {
             })
             .collect();
         let tmp = tempfile::TempDir::new().unwrap();
-        let idx =
-            VerifiedIndex::from_f32_mmap(dim, &docs, &tmp.path().join("exact_i16.bin")).unwrap();
+        let idx = VerifiedIndex::from_f32_in_memory(dim, &docs).unwrap();
         idx.save(tmp.path()).unwrap();
         for (name, idx) in [
             ("built", idx),

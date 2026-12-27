@@ -1,4 +1,4 @@
-"""Component tests for the native `_VerifiedIndex`, `VerifiedStore` and `SearchCertificate`."""
+"""Component tests for the native `VerifiedStore`, `StoreView` and `SearchCertificate`."""
 
 from __future__ import annotations
 
@@ -47,7 +47,6 @@ from ultrafine_vec import (
     set_fsync_enabled,
     store_from_texts,
 )
-from ultrafine_vec._native import UltrafineIndexError, _VerifiedIndex as VerifiedIndex
 
 FIXTURES_DIR = Path(__file__).resolve().parents[2] / "rust" / "tests" / "fixtures"
 
@@ -60,151 +59,36 @@ def _load_scifact_mini() -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
     ), meta
 
 
-def test_verified_index_scifact_mini_exact_and_props(tmp_path: Path) -> None:
+def test_search_equals_brute_force_over_the_exact_codes(tmp_path: Path) -> None:
     D, Q, _ = _load_scifact_mini()
     assert BLOCK_SIZE == 32
     assert S_REF == 32767
-
-    mmap_path = tmp_path / "exact.bin"
-    idx_mem = VerifiedIndex.from_numpy(D)
-    idx_mmap = VerifiedIndex.from_numpy(D, mmap_path=mmap_path)
-
-    assert not idx_mem.is_mmap_backed
-    assert idx_mmap.is_mmap_backed
-    assert len(idx_mmap) == 64
-    assert idx_mmap.dim == 384
-    assert idx_mmap.padded_dim == 384
-    assert idx_mmap.quantized_ram_bytes == 64 * 448
-    assert idx_mmap.exact_store_bytes == 64 * 384 * 2
-
-    for qi in range(Q.shape[0]):
-        gt_ids, gt_sc = idx_mmap.exact_brute_force(Q[qi], k=10)
-        for par in (False, True):
-            ids, sc, cert = idx_mmap.search(Q[qi], k=10, threads=None if par else 1)
-            assert isinstance(cert, SearchCertificate)
-            assert cert.total_docs == 64
-            assert 0.0 <= cert.pruning_rate <= 1.0
-            assert 0.0 <= cert.exact_read_savings <= 1.0
-            assert "SearchCertificate(" in repr(cert)
-            assert ids.tolist() == gt_ids.tolist()
-            np.testing.assert_allclose(sc, gt_sc, atol=1e-6)
-
-    for par in (False, True):
-        ids, sc, cert = idx_mmap.search(Q[0], k=10, threads=None if par else 1)
-        t_ids, t_sc, t_cert, t = idx_mmap.search_timed(Q[0], k=10, threads=None if par else 1)
-        assert t_ids.tolist() == ids.tolist() and t_sc.tolist() == sc.tolist()
-        assert t_cert.exact_reads_performed == cert.exact_reads_performed
-        assert set(t) == {"prepare_ns", "scan_ns", "refine_ns", "exact_ns", "total_ns"}
-        parts = t["prepare_ns"] + t["scan_ns"] + t["refine_ns"] + t["exact_ns"]
-        assert 0 < parts <= t["total_ns"]
-    with pytest.raises(UltrafineValueError):
-        idx_mmap.search_timed(Q[0][:10])
-
-    batch_ids, batch_sc, certs = idx_mmap.search_batch(Q, k=5, threads=None)
-    assert batch_ids.shape == (8, 5)
-    assert batch_sc.shape == (8, 5)
-    assert len(certs) == 8
-
-
-def test_arbitrary_dims_and_empty_index(tmp_path: Path) -> None:
     rng = np.random.default_rng(42)
-    for dim in (1, 6, 33, 384):
-        D = rng.normal(size=(24, dim)).astype(np.float32)
-        D /= np.linalg.norm(D, axis=1, keepdims=True)
-        q = rng.normal(size=(dim,)).astype(np.float32)
-        q /= np.linalg.norm(q)
-
-        idx = VerifiedIndex.from_numpy(D)
-        assert idx.dim == dim
-        assert idx.padded_dim == ((dim + 31) // 32) * 32
-        gt_ids, _ = idx.exact_brute_force(q, k=5)
-        ids, _, _ = idx.search(q, k=5)
-        assert ids.tolist() == gt_ids.tolist()
-
-        save_dir = tmp_path / f"d{dim}"
-        idx.save(save_dir)
-        loaded = VerifiedIndex.load(save_dir, mmap=True)
-        ids_l, _, _ = loaded.search(q, k=5)
-        assert ids_l.tolist() == gt_ids.tolist()
-
-    empty_D = np.zeros((0, 6), dtype=np.float32)
-    empty_idx = VerifiedIndex.from_numpy(empty_D, mmap_path=tmp_path / "empty.bin")
-    assert len(empty_idx) == 0
-    ids, sc, cert = empty_idx.search(np.zeros(6, dtype=np.float32), k=5)
-    assert ids.size == 0 and sc.size == 0
-    assert cert.pruning_rate == 1.0
-    assert cert.exact_read_savings == 1.0
-
-
-def test_filtered_and_input_validation_errors(tmp_path: Path) -> None:
-    D, Q, _ = _load_scifact_mini()
-    idx = VerifiedIndex.from_numpy(D)
-    q = Q[0]
-
-    ids_e, sc_e, cert_e = idx.search_filtered(q, np.array([], dtype=np.int64), k=10)
-    assert ids_e.size == 0 and sc_e.size == 0 and cert_e.boundary_empty
-
-    subset = np.array([0, 7, 15, 23, 31, 47, 63], dtype=np.int64)
-    sub_idx = VerifiedIndex.from_numpy(np.ascontiguousarray(D[subset]))
-    gt_local, _ = sub_idx.exact_brute_force(q, k=5)
-    gt_global = [int(subset[j]) for j in gt_local.tolist()]
-
-    ids_f, _, cert_f = idx.search_filtered(q, subset, k=5)
-    assert ids_f.tolist() == gt_global
-    assert cert_f.total_docs == len(subset)
-
-    mask = np.zeros(len(idx), dtype=bool)
-    mask[subset] = True
-    ids_m, _, _ = idx.search_filtered_mask(q, mask, k=5)
-    assert ids_m.tolist() == gt_global
-
-    with pytest.raises(ValueError):
-        VerifiedIndex.from_numpy(np.zeros((2, 0), dtype=np.float32))
-    with pytest.raises(ValueError):
-        VerifiedIndex.from_numpy(D[:, ::2])  # non-contiguous
-    with pytest.raises(ValueError):
-        idx.search(q[::2], k=5)
-    with pytest.raises(ValueError):
-        idx.search(np.zeros(10, dtype=np.float32), k=5)
-    with pytest.raises(ValueError):
-        idx.search_batch(Q[:, :10], k=5)
-    with pytest.raises(ValueError):
-        idx.search_batch(Q[:, ::2], k=5)
-    with pytest.raises(UltrafineIndexError):
-        idx.search_filtered(q, np.array([-1], dtype=np.int64), k=5)
-    with pytest.raises(UltrafineIndexError):
-        idx.search_filtered(q, np.array([64], dtype=np.int64), k=5)
-    with pytest.raises(ValueError):
-        idx.search_filtered(q, np.array([1, 2, 1], dtype=np.int64), k=5)
-    with pytest.raises(ValueError):
-        idx.search_filtered_mask(q, np.zeros(10, dtype=bool), k=5)
-    with pytest.raises(ValueError):
-        idx.exact_brute_force(np.zeros(10, dtype=np.float32), k=5)
-    bad_q = q.copy()
-    bad_q[0] = np.nan
-    with pytest.raises(ValueError):
-        idx.search(bad_q, k=5)
-    with pytest.raises(OSError):
-        VerifiedIndex.load(tmp_path / "missing_dir", mmap=True)
-
-
-def test_index_mmap_reload_and_gil_release_concurrency(tmp_path: Path) -> None:
-    D, Q, _ = _load_scifact_mini()
-    index = VerifiedIndex.from_numpy(D)
-    index.save(tmp_path / "idx")
-    loaded = VerifiedIndex.load(tmp_path / "idx", mmap=True)
-    assert loaded.is_mmap_backed
-
-    expected = [index.search(Q[qi], k=5)[0].tolist() for qi in range(8)]
-
-    def worker(qi: int) -> list[int]:
-        ids, _, _ = loaded.search(Q[qi], k=5)
-        return [int(i) for i in ids]
-
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        got = list(pool.map(worker, [i % 8 for i in range(32)]))
-    for i, res in enumerate(got):
-        assert res == expected[i % 8]
+    small = [(rng.standard_normal((24, dim)), rng.standard_normal((2, dim))) for dim in (1, 6, 33)]
+    for n, (docs, queries) in enumerate([(D, Q), *small]):
+        store = VerifiedStore.open_or_create(tmp_path / str(n), dim=docs.shape[1], mmap=True)
+        store.upsert(docs, ids=range(len(docs)))
+        store.checkpoint()
+        codes = store.list_page(with_vectors=True)["codes"].astype(np.int64)
+        unit = VerifiedStore.in_memory(dim=docs.shape[1])
+        unit.upsert(queries, ids=range(len(queries)))
+        q_codes = unit.list_page(with_vectors=True)["codes"].astype(np.int64)
+        rows = [0, 7, 15, 23]
+        for q, q_code in zip(queries, q_codes, strict=True):
+            dots = codes @ q_code
+            for allowed in (list(range(len(docs))), rows):
+                want = sorted(allowed, key=lambda i: (-dots[i], i))[:10]
+                for threads in (None, 1):
+                    hits, cert = store.search(q, k=10, allowed_ids=allowed, threads=threads)
+                    assert [h["id"] for h in hits] == want
+                    assert cert.total_docs == len(allowed)
+                    assert 0.0 <= cert.pruning_rate <= 1.0
+                    assert 0.0 <= cert.exact_read_savings <= 1.0
+                    assert "SearchCertificate(" in repr(cert)
+        hits, cert = store.search(queries[0], allowed_ids=[])
+        assert hits == [] and cert.boundary_empty
+        assert cert.pruning_rate == cert.exact_read_savings == 1.0
+        store.close()
 
 
 def test_verified_store_python_lifecycle_and_metrics(tmp_path: Path) -> None:
@@ -422,20 +306,17 @@ def test_verified_store_meta_index_patch_count_stats_and_snapshot(tmp_path: Path
 def test_exception_hierarchy(tmp_path: Path) -> None:
     assert issubclass(UltrafineError, Exception)
     assert issubclass(UltrafineValueError, (UltrafineError, ValueError))
-    assert issubclass(UltrafineIndexError, (UltrafineError, IndexError))
     assert issubclass(StoreLockedError, (UltrafineError, BlockingIOError))
     assert issubclass(CorruptIndexError, (UltrafineError, OSError))
 
-    D, Q, _ = _load_scifact_mini()
-    idx = VerifiedIndex.from_numpy(np.ascontiguousarray(D[:50]))
-    q = Q[0]
-    with pytest.raises(UltrafineIndexError):
-        idx.search_filtered(q, np.array([10_000], dtype=np.int64), k=1)
+    D, _, _ = _load_scifact_mini()
+    store = VerifiedStore.in_memory(dim=384)
+    store.upsert(D[:50])
     with pytest.raises(UltrafineValueError):
-        idx.search(np.zeros(10, dtype=np.float32), k=1)
+        store.search(np.zeros(10, dtype=np.float32), k=1)
     # Plain OSError (not an UltrafineError) for a missing directory.
     with pytest.raises(OSError) as missing:
-        VerifiedIndex.load(tmp_path / "missing_dir", mmap=True)
+        VerifiedStore.load(tmp_path / "missing_dir")
     assert not isinstance(missing.value, UltrafineError)
 
 
@@ -643,25 +524,6 @@ def test_maintenance_error_is_reported_until_a_compaction_succeeds(tmp_path: Pat
         store.compact()
         assert store.stats()["maintenance_error"] is None
         assert len(store) == 7
-
-
-def test_index_load_refuses_a_damaged_file(tmp_path: Path) -> None:
-    rng = np.random.default_rng(5)
-    rows = rng.standard_normal((40, 32)).astype(np.float32)
-    rows /= np.linalg.norm(rows, axis=1, keepdims=True)
-    index = VerifiedIndex.from_numpy(rows)
-    index.save(tmp_path)
-    assert len(VerifiedIndex.load(tmp_path)) == 40
-
-    ufv = tmp_path / "index.ufv"
-    good = ufv.read_bytes()
-    for damaged in (good[:-1], good[:200] + bytes([good[200] ^ 1]) + good[201:]):
-        ufv.write_bytes(damaged)
-        for mmap in (True, False):
-            with pytest.raises(CorruptIndexError):
-                VerifiedIndex.load(tmp_path, mmap=mmap)
-    ufv.write_bytes(good)
-    assert len(VerifiedIndex.load(tmp_path)) == 40
 
 
 def test_store_scrub_resumes_and_locates_bit_rot(tmp_path: Path) -> None:
@@ -1435,7 +1297,6 @@ def test_options_are_keyword_only(tmp_path: Path) -> None:
     store = VerifiedStore.in_memory(dim=2)
     eye = np.eye(2, dtype=np.float32)
     store.upsert(eye, ids=[1, 2])
-    index = VerifiedIndex.from_numpy(eye)
     calls: list[Callable[[], object]] = [
         lambda: VerifiedStore("s"),  # type: ignore[call-arg]
         lambda: VerifiedStore.in_memory("s"),  # type: ignore[call-arg]
@@ -1452,8 +1313,6 @@ def test_options_are_keyword_only(tmp_path: Path) -> None:
         lambda: store.state_hash(0),  # type: ignore[call-arg]
         lambda: store.set_clock(0),  # type: ignore[call-arg]
         lambda: store.get(id=1),  # type: ignore[call-arg]
-        lambda: index.search(eye[0], 1),  # type: ignore[call-arg]
-        lambda: VerifiedIndex.load(tmp_path, False),  # type: ignore[call-arg]
         lambda: rrf_fuse([[1]], 60),  # type: ignore[call-arg]
     ]
     for call in calls:
@@ -1590,9 +1449,7 @@ def test_out_of_range_numbers_are_value_errors(tmp_path: Path) -> None:
     store = VerifiedStore.in_memory(dim=2)
     v = np.eye(2, dtype=np.float32)
     store.upsert(v, ids=[1, 2], sparse=[([1], [1]), None])
-    index = VerifiedIndex.from_numpy(v)
     q = v[0]
-    rows = np.array([0], dtype=np.int64)
     calls: list[Callable[[int], object]] = [
         lambda n: store.search(q, k=n),
         lambda n: store.search(q, threads=n),
@@ -1615,9 +1472,6 @@ def test_out_of_range_numbers_are_value_errors(tmp_path: Path) -> None:
         lambda n: VerifiedStore.open_or_create(tmp_path / "s", wal_max_ops=n),
         lambda n: VerifiedStore.open_or_create(tmp_path / "s", sparse_scale=n),
         lambda n: VerifiedStore.open_readonly(tmp_path / "s", at_seq=n),
-        lambda n: index.search(q, k=n),
-        lambda n: index.search_filtered(q, rows, k=n),
-        lambda n: index.exact_brute_force(q, k=n),
         lambda n: rrf_fuse([[1]], k=n),
         lambda n: rrf_fuse([[1]], weights=[n]),
     ]
@@ -1833,8 +1687,6 @@ def test_bools_are_not_numbers() -> None:
     store = VerifiedStore.in_memory(dim=2)
     v = np.eye(2, dtype=np.float32)
     store.upsert(v, ids=[1, 2], sparse=[([1], [1]), None])
-    index = VerifiedIndex.from_numpy(v)
-    rows = np.zeros(1, dtype=np.int64)
     before = store.state_hash()
     calls: list[Callable[[], object]] = [
         lambda: VerifiedStore.in_memory(dim=True),
@@ -1852,8 +1704,6 @@ def test_bools_are_not_numbers() -> None:
         lambda: store.list(limit=True),
         lambda: store.set_clock(now_ms=True),
         lambda: store.get(True),
-        lambda: index.search(v[0], k=True),
-        lambda: index.search_filtered(v[0], rows, k=True),
         lambda: rrf_fuse([[1]], k=True),
         lambda: rrf_fuse([[1]], limit=True),
     ]
@@ -1890,9 +1740,6 @@ def test_vectors_are_float32_or_float64_arrays() -> None:
     store = VerifiedStore.in_memory(dim=2)
     v = np.eye(2, dtype=np.float32)
     store.upsert(v, ids=[1, 2])
-    index = VerifiedIndex.from_numpy(v)
-    rows = np.zeros(1, dtype=np.int64)
-    mask = np.ones(2, dtype=np.bool_)
     before = store.state_hash()
     for dtype in (np.bool_, np.int32, np.int64, np.uint8, np.float16):
         m: Any = np.eye(2, dtype=dtype)
@@ -1905,14 +1752,6 @@ def test_vectors_are_float32_or_float64_arrays() -> None:
             lambda: store.search_mmr(q),
             lambda: store.search_hybrid(q, ([1], [1.0])),
             lambda: store.search_batch(m),
-            lambda: VerifiedIndex.from_numpy(m),
-            lambda: index.search(q),
-            lambda: index.search_timed(q),
-            lambda: index.search_batch(m),
-            lambda: index.search_batch_filtered(m, rows),
-            lambda: index.search_filtered(q, rows),
-            lambda: index.search_filtered_mask(q, mask),
-            lambda: index.exact_brute_force(q),
         ]
         for call in calls:
             with pytest.raises(TypeError, match=f"float32 or float64 array, not .*{np.dtype(dtype)}"):
@@ -1920,41 +1759,7 @@ def test_vectors_are_float32_or_float64_arrays() -> None:
     wrong: Any = v
     with pytest.raises(TypeError, match="1-D float32 or float64 array, not a 2-D"):
         store.search(wrong)
-    not_an_array: Any = [1.0, 0.0]
-    with pytest.raises(TypeError, match="float64 array, not list"):
-        index.search(not_an_array)
     assert store.state_hash() == before
-
-
-def test_index_takes_float64_without_narrowing() -> None:
-    rng = np.random.default_rng(3)
-    d64 = rng.standard_normal((300, 24))
-    q64 = rng.standard_normal((4, 24))
-    mask = np.zeros(300, dtype=np.bool_)
-    mask[::3] = True
-    rows = np.flatnonzero(mask).astype(np.int64)
-    allowed = [int(i) for i in rows]
-    store = VerifiedStore.in_memory(dim=24)
-    store.upsert(d64, ids=list(range(300)))
-    index = VerifiedIndex.from_numpy(d64)
-    batch = index.search_batch(q64, k=7)
-    filtered = index.search_batch_filtered(q64, rows, k=7)
-    for i, q in enumerate(q64):
-        want = [h["id"] for h in store.search(q, k=7).hits]
-        assert index.search(q, k=7)[0].tolist() == want
-        timed = index.search_timed(q, k=7)
-        assert timed[0].tolist() == want
-        assert set(timed[3]) == {"prepare_ns", "scan_ns", "refine_ns", "exact_ns", "total_ns"}
-        assert index.exact_brute_force(q, k=7)[0].tolist() == want
-        assert batch[0][i].tolist() == want
-        some = [h["id"] for h in store.search(q, k=7, allowed_ids=allowed).hits]
-        assert index.search_filtered(q, rows, k=7)[0].tolist() == some
-        assert index.search_filtered_mask(q, mask, k=7)[0].tolist() == some
-        assert filtered[0][i].tolist() == some
-    with pytest.raises(UltrafineValueError, match="contiguous"):
-        index.search_batch(np.asfortranarray(q64))
-    with pytest.raises(UltrafineValueError, match="contiguous"):
-        index.search(np.repeat(q64[0], 2)[::2])
 
 
 def test_thresholds_and_filter_numbers_are_finite() -> None:
@@ -1990,8 +1795,6 @@ def test_update_needs_a_vector_or_a_payload() -> None:
 def test_matrices_not_in_row_major_order_are_refused() -> None:
     v = np.arange(1, 13, dtype=np.float32).reshape(3, 4)
     store = VerifiedStore.in_memory(dim=4)
-    index = VerifiedIndex.from_numpy(v)
-    rows = np.zeros(1, dtype=np.int64)
     # Every matrix has 4 columns, so only its layout is wrong.
     layouts: list[Callable[[np.ndarray], np.ndarray]] = [
         np.asfortranarray,
@@ -2005,11 +1808,7 @@ def test_matrices_not_in_row_major_order_are_refused() -> None:
         calls: list[Callable[[], object]] = [
             lambda: store.upsert(m),
             lambda: store.search_batch(m),
-            lambda: VerifiedIndex.from_numpy(m),
-            lambda: index.search_batch(m),
-            lambda: index.search_batch_filtered(m, rows),
             lambda: store.search(v[0, ::-1]),
-            lambda: index.search(v[0, ::-1]),
         ]
         for call in calls:
             with pytest.raises(UltrafineValueError, match=r"C-contiguous: use np\.ascontiguousarray"):
@@ -2058,15 +1857,10 @@ def test_oversized_dim_is_rejected(tmp_path: Path) -> None:
             VerifiedStore(path=tmp_path / f"s_{bad}", dim=bad)
 
 
-def test_verified_index_copies_numpy_buffers_before_releasing_gil() -> None:
-    # Flippers mutate arrays using Python-level writes that hold the GIL; if VerifiedIndex
-    # dereferenced borrowed slices after releasing the GIL, these loops would observe torn rows,
-    # torn masks, or torn query batches.
-    def run_race(
-        flip: Callable[[bool], None],
-        check: Callable[[], None],
-        iterations: int,
-    ) -> None:
+def test_numpy_buffers_are_copied_before_the_gil_is_released() -> None:
+    """A thread that keeps rewriting an array never makes a call see a row half written."""
+
+    def run_race(flip: Callable[[bool], None], check: Callable[[], None], iterations: int) -> None:
         stop = threading.Event()
 
         def worker() -> None:
@@ -2084,167 +1878,38 @@ def test_verified_index_copies_numpy_buffers_before_releasing_gil() -> None:
             stop.set()
             t.join()
 
-    # 1. from_numpy: spans multiple 12 MiB chunks so the flipper races across GIL
-    # release/re-acquire boundaries. memoryview slice assignment holds the GIL for the whole
-    # write (unlike ndarray.fill, which releases the GIL on large arrays); chunks may observe
-    # different flips, while whole-row GIL-protected copies keep every row untorn.
-    n, d = 20_000, 256
-    big = np.ones((n, d), dtype=np.float32)
-    q_ones = np.ones(d, dtype=np.float32)
-    big_mv = memoryview(big).cast("B")
-    pos_bytes = big.tobytes()
-    neg_bytes = (-big).tobytes()
+    # A memoryview slice assignment holds the GIL for the whole write; `ndarray.fill` does not.
+    def flipper(array: np.ndarray) -> Callable[[bool], None]:
+        view = memoryview(array).cast("B")
+        states = (-array).tobytes(), array.tobytes()
 
-    def flip_big(flag: bool) -> None:
-        big_mv[:] = pos_bytes if flag else neg_bytes
+        def flip(flag: bool) -> None:
+            view[:] = states[flag]
 
-    def check_from_numpy() -> None:
-        idx = VerifiedIndex.from_numpy(big)
-        _, scores, _ = idx.search(q_ones, k=n)
-        torn = scores[(scores > -0.95) & (scores < 0.95)]
-        assert len(torn) == 0
+        return flip
 
-    run_race(flip_big, check_from_numpy, 15)
+    n, d = 20_000, 64
+    rows = np.ones((n, d), dtype=np.float32)
+    ones = rows[0].copy()
 
-    # 2. search_filtered_mask (memoryview slice write holds the GIL, unlike ndarray.fill)
-    n_m, d_m = 40_000, 16
-    rng = np.random.default_rng(0)
-    idx_m = VerifiedIndex.from_numpy(rng.standard_normal((n_m, d_m)).astype(np.float32))
-    q_m = rng.standard_normal(d_m).astype(np.float32)
-    mask = np.ones(n_m, dtype=np.bool_)
-    mask_mv = memoryview(mask).cast("B")
-    mask_true = np.ones(n_m, dtype=np.bool_).tobytes()
-    mask_false = np.zeros(n_m, dtype=np.bool_).tobytes()
+    def check_upsert() -> None:
+        store = VerifiedStore.in_memory(dim=d)
+        store.upsert(rows, ids=range(n))
+        hits, _ = store.search(ones, k=n, with_payload=False)
+        assert len({h["raw_score"] for h in hits}) == 1
 
-    def flip_mask(flag: bool) -> None:
-        mask_mv[:] = mask_true if flag else mask_false
+    run_race(flipper(rows), check_upsert, 10)
 
-    def check_mask() -> None:
-        _, _, cert = idx_m.search_filtered_mask(q_m, mask, k=10)
-        assert cert.total_docs in (0, n_m)
-
-    run_race(flip_mask, check_mask, 20)
-
-    # 3. search_batch
-    q_count, d_b = 1_000, 32
-    queries = np.ones((q_count, d_b), dtype=np.float32)
-    idx_b = VerifiedIndex.from_numpy(np.array([[1.0] * d_b, [-1.0] * d_b], dtype=np.float32))
-    q_mv = memoryview(queries).cast("B")
-    q_pos = queries.tobytes()
-    q_neg = (-queries).tobytes()
-
-    def flip_queries(flag: bool) -> None:
-        q_mv[:] = q_pos if flag else q_neg
+    queries = np.ones((1_000, 32), dtype=np.float32)
+    signs = VerifiedStore.in_memory(dim=32)
+    signs.upsert(np.stack([queries[0], -queries[0]]), ids=[1, 2])
 
     def check_batch() -> None:
-        ids, scores, _ = idx_b.search_batch(queries, k=1)
-        torn = scores[(scores < 0.99) & (scores > -0.99)]
-        assert len(torn) == 0 and len(set(ids[:, 0].tolist())) == 1
+        best = [r.hits[0] for r in signs.search_batch(queries, k=1)]
+        assert len({h["id"] for h in best}) == 1
+        assert all(h["raw_score"] > 0.99 for h in best)
 
-    run_race(flip_queries, check_batch, 20)
-
-
-def test_from_numpy_chunked_bit_identical_and_large_dim(tmp_path: Path) -> None:
-    rng = np.random.default_rng(2026)
-
-    def save_bytes(idx: VerifiedIndex, name: str) -> tuple[bytes, bytes]:
-        out = tmp_path / name
-        idx.save(out)
-        return (out / "index.ufv").read_bytes(), (out / "exact_i16.bin").read_bytes()
-
-    # dim=768 -> 12 MiB scratch gives 4096 f32 rows / 2048 f64 rows per chunk.
-    # Test n divisible by chunk & TILE_DOCS (8192), divisible by TILE_DOCS only (4112),
-    # and non-divisible by both (4103).
-    dim = 768
-    for n in (8192, 4112, 4103):
-        d32 = np.ascontiguousarray(rng.standard_normal((n, dim)), dtype=np.float32)
-        d64 = np.ascontiguousarray(d32, dtype=np.float64)
-
-        idx_mem32 = VerifiedIndex.from_numpy(d32)
-        idx_mmap32 = VerifiedIndex.from_numpy(d32, mmap_path=tmp_path / f"m32_{n}.bin")
-        idx_mem64 = VerifiedIndex.from_numpy(d64)
-        idx_mmap64 = VerifiedIndex.from_numpy(d64, mmap_path=tmp_path / f"m64_{n}.bin")
-
-        want_ufv, want_exact = save_bytes(idx_mem32, f"mem32_{n}")
-        for tag, idx in (
-            ("mmap32", idx_mmap32),
-            ("mem64", idx_mem64),
-            ("mmap64", idx_mmap64),
-        ):
-            got_ufv, got_exact = save_bytes(idx, f"{tag}_{n}")
-            assert got_ufv == want_ufv, f"index.ufv mismatch for {tag} n={n}"
-            assert got_exact == want_exact, f"exact_i16.bin mismatch for {tag} n={n}"
-
-        if n == 4103:
-            q = np.ascontiguousarray(rng.standard_normal(dim), dtype=np.float32)
-            ids, scores, cert = idx_mem32.search(q, k=10)
-            bf_ids, bf_scores = idx_mem32.exact_brute_force(q, k=10)
-            assert cert.total_docs == n
-            assert np.array_equal(ids, bf_ids)
-            assert np.array_equal(scores, bf_scores)
-
-    # Large dim where 16 * dim * 4 > 12 MiB -> chunk_rows falls back to TILE_DOCS=16, clamped to n.
-    big_dim = 200_000
-    for n in (20, 5):
-        d_big = np.ascontiguousarray(rng.standard_normal((n, big_dim)), dtype=np.float32)
-        idx_mem = VerifiedIndex.from_numpy(d_big)
-        idx_mmap = VerifiedIndex.from_numpy(d_big, mmap_path=tmp_path / f"big_{n}.bin")
-        assert save_bytes(idx_mem, f"big_mem_{n}") == save_bytes(idx_mmap, f"big_mmap_{n}")
-
-
-def test_from_numpy_chunked_errors_preserve_global_lowest_index_and_mmap_atomicity(
-    tmp_path: Path,
-) -> None:
-    rng = np.random.default_rng(7)
-    n, dim = 5000, 768  # spans 2 f32 chunks (4096 + 904) and 3 f64 chunks (2048 + 2048 + 904)
-    d32 = np.ascontiguousarray(rng.standard_normal((n, dim)), dtype=np.float32)
-    nan_row, nan_col = 4500, 17
-    inf_row, inf_col = 4800, 3
-    norm_row = 4900
-    d32[nan_row, nan_col] = np.nan
-    d32[inf_row, inf_col] = np.inf
-    d32[norm_row, 0] = 2.0e6
-    d64 = np.ascontiguousarray(d32, dtype=np.float64)
-
-    existing_dir = tmp_path / "existing"
-    existing_dir.mkdir()
-    existing_path = existing_dir / "exact_i16.bin"
-    existing_path.write_bytes(b"keep")
-
-    absent_dir = tmp_path / "absent"
-    absent_dir.mkdir()
-    absent_path = absent_dir / "exact_i16.bin"
-
-    want_elem = nan_row * dim + nan_col
-    for arr in (d32, d64):
-        with pytest.raises(UltrafineValueError, match=f"element {want_elem}\\b"):
-            VerifiedIndex.from_numpy(arr)
-        with pytest.raises(UltrafineValueError, match=f"element {want_elem}\\b"):
-            VerifiedIndex.from_numpy(arr, mmap_path=existing_path)
-        with pytest.raises(UltrafineValueError, match=f"element {want_elem}\\b"):
-            VerifiedIndex.from_numpy(arr, mmap_path=absent_path)
-
-    assert existing_path.read_bytes() == b"keep"
-    assert [p.name for p in existing_dir.iterdir()] == ["exact_i16.bin"]
-    assert not absent_path.exists()
-    assert list(absent_dir.iterdir()) == []
-
-    # Clear NaN and Inf -> NormOutOfRange on row 4900 (chunk 2+ for both f32 and f64).
-    d32[nan_row, nan_col] = 0.0
-    d32[inf_row, inf_col] = 0.0
-    d64 = np.ascontiguousarray(d32, dtype=np.float64)
-    for arr in (d32, d64):
-        with pytest.raises(UltrafineValueError, match="outside the supported range"):
-            VerifiedIndex.from_numpy(arr)
-        with pytest.raises(UltrafineValueError, match="outside the supported range"):
-            VerifiedIndex.from_numpy(arr, mmap_path=existing_path)
-        with pytest.raises(UltrafineValueError, match="outside the supported range"):
-            VerifiedIndex.from_numpy(arr, mmap_path=absent_path)
-
-    assert existing_path.read_bytes() == b"keep"
-    assert [p.name for p in existing_dir.iterdir()] == ["exact_i16.bin"]
-    assert not absent_path.exists()
-    assert list(absent_dir.iterdir()) == []
+    run_race(flipper(queries), check_batch, 20)
 
 
 # Runs in a process of its own: whether rayon's global pool has started is process state.
@@ -2252,7 +1917,6 @@ _FORK_SCRIPT = """
 import os, signal, sys
 import numpy as np
 from ultrafine_vec import VerifiedStore
-from ultrafine_vec._native import _VerifiedIndex as VerifiedIndex
 
 case = sys.argv[1]
 threads = 2 if case == "own_pool" else None
@@ -2276,8 +1940,7 @@ def answers(store):
     out = [store.search(queries[0]), store.search_batch(queries)]
     out.append(store.search_batch(queries, filters=filters))
     store.upsert(rows[:300], ids=list(range(300)), payloads=groups[:300])
-    ids, scores, cert = VerifiedIndex.from_numpy(rows).search(queries[0])
-    return repr((out, store.search(queries[1]), ids.tolist(), scores.tolist(), cert))
+    return repr((out, store.search(queries[1])))
 
 
 def n_threads():

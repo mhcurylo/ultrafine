@@ -158,13 +158,6 @@ pub use ttl::{Clock, EXPIRES_AT_KEY, ManualClock, SystemClock};
 pub use types::{BLOCK_SIZE, Metric, S_REF, TiePolicy};
 pub use uuid::Uuid;
 
-/// The index inside a [`VerifiedStore`], for this project's Python bindings. Not part of the
-/// public API and not covered by semver.
-#[doc(hidden)]
-pub mod __engine {
-    pub use crate::engine::{PassTimings, SearchResult, VerifiedIndex, VerifiedIndexBuilder};
-}
-
 /// `serde_json` for the expansion of [`payload!`].
 #[doc(hidden)]
 pub use serde_json as __serde_json;

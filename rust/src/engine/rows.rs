@@ -179,19 +179,6 @@ impl<'a> RowsMut<'a> {
         (self.codes, self.metas)
     }
 
-    /// The first `n` rows.
-    pub(super) fn first(self, n: usize) -> Self {
-        let g = n * self.n_blocks.div_ceil(GROUP_BLOCKS);
-        Self {
-            n_blocks: self.n_blocks,
-            codes: &mut self.codes[..g * GROUP_CODES],
-            metas: &mut self.metas[..g * GROUP_METAS],
-            r_l2: &mut self.r_l2[..n],
-            d_hat_l2: &mut self.d_hat_l2[..n],
-            u_sq: &mut self.u_sq[..n],
-        }
-    }
-
     /// Codes and metadata of row `i`.
     #[inline]
     pub(super) fn row_mut(&mut self, i: usize) -> (&mut [u8], &mut [i16]) {

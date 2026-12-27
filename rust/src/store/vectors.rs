@@ -339,12 +339,8 @@ impl Vectors {
         Ok(())
     }
 
-    /// Per-part masks of a global `mask`, plus storage for rebased slot lists.
-    fn split_masks<'m>(
-        &self,
-        mask: ScanMask<'m>,
-        local: &'m mut Vec<Vec<usize>>,
-    ) -> Vec<ScanMask<'m>> {
+    /// Per-part masks of a global `mask`.
+    fn split_masks<'m>(&self, mask: ScanMask<'m>) -> Vec<ScanMask<'m>> {
         let ranges: Vec<Range<usize>> = self
             .parts
             .iter()
@@ -375,27 +371,6 @@ impl Vectors {
                         }
                     })
                     .collect()
-            }
-            ScanMask::Slots(ids) => {
-                let cuts: Vec<usize> = ranges
-                    .iter()
-                    .map(|r| ids.partition_point(|&s| s < r.start))
-                    .chain(std::iter::once(ids.len()))
-                    .collect();
-                *local = ranges
-                    .iter()
-                    .enumerate()
-                    .skip(1)
-                    .map(|(i, r)| {
-                        ids[cuts[i]..cuts[i + 1]]
-                            .iter()
-                            .map(|&s| s - r.start)
-                            .collect()
-                    })
-                    .collect();
-                let mut out = vec![ScanMask::Slots(&ids[cuts[0]..cuts[1]])];
-                out.extend(local.iter().map(|v| ScanMask::Slots(v)));
-                out
             }
             ScanMask::Bitmap { bitmap, base, .. } => {
                 debug_assert_eq!(base, 0);
@@ -433,8 +408,7 @@ impl Vectors {
                 .index
                 .search_padded_mapped(q_padded, n_q, mask, k, threads, &spec, tie);
         }
-        let mut local = Vec::new();
-        let masks = self.split_masks(mask, &mut local);
+        let masks = self.split_masks(mask);
         let specs: Vec<S> = self
             .parts
             .iter()
@@ -463,8 +437,7 @@ impl Vectors {
                 .index
                 .search_batch_mapped(queries, n_q, mask, k, threads, &spec, tie);
         }
-        let mut local = Vec::new();
-        let masks = self.split_masks(mask, &mut local);
+        let masks = self.split_masks(mask);
         let specs: Vec<S> = self
             .parts
             .iter()
@@ -635,7 +608,7 @@ mod tests {
         let live: Vec<usize> = (0..v.len()).filter(|i| i % 5 != 2).collect();
         let d = tmp.path().join("d");
         let e = tmp.path().join("e");
-        flat.compact_streaming_to_dir(&live, &d, false).unwrap();
+        VerifiedIndex::gather_to_dir(&[&flat], &[0], &live, &d, false, None).unwrap();
         v.gather_to_dir(&live, &e, true, None).unwrap();
         for f in ["index.ufv", "exact_i16.bin"] {
             assert!(std::fs::read(d.join(f)).unwrap() == std::fs::read(e.join(f)).unwrap());
@@ -656,7 +629,6 @@ mod tests {
                 expired: None,
                 visible_count: n - dead.count_ones(),
             },
-            ScanMask::Slots(&slots),
             ScanMask::Bitmap {
                 bitmap: &bm,
                 base: 0,
@@ -877,7 +849,7 @@ mod tests {
             let expired: roaring::RoaringBitmap =
                 (0..n as u32).filter(|i| !bm.contains(*i) && i % 2 == 1).collect();
             let some = |mask| (mask, slots.clone());
-            let masks: [(ScanMask<'_>, Vec<usize>); 4] = [
+            let masks: [(ScanMask<'_>, Vec<usize>); 3] = [
                 (ScanMask::All, (0..n).collect()),
                 some(ScanMask::DeadMask {
                     tombstones: &dead,
@@ -885,7 +857,6 @@ mod tests {
                     expired: Some(&expired),
                     visible_count: slots.len(),
                 }),
-                some(ScanMask::Slots(&slots)),
                 some(ScanMask::Bitmap { bitmap: &bm, base: 0, count: slots.len() }),
             ];
             let nq = [2usize, 3, 8, 9][next(4) as usize];

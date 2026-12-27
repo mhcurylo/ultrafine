@@ -20,15 +20,18 @@ sys.path.insert(0, {bench!r})
 from harness.cores import pin_cores
 desc = pin_cores({n}, {qos!r})
 import numpy as np
-from bench_pass_split import open_index
-idx, Q = open_index({name!r})
-Q = np.ascontiguousarray(Q[:100])
-idx.search_batch(Q, k=10, threads=None)  # warm
+from ultrafine_vec import VerifiedStore
+z = np.load({bench!r} + "/cache/{name}.npz")
+D, Q = (np.ascontiguousarray(z[key], dtype=np.float32) for key in ("D_fp32", "Q_fp32"))
+store = VerifiedStore.in_memory(dim=D.shape[1])
+store.upsert(D)
+Q = Q[:100]
+store.search_batch(Q, k=10, threads=None)  # warm
 best = 0.0
 for _ in range(5):
     t0 = time.perf_counter(); r = 0
     while time.perf_counter() - t0 < 1.0:
-        idx.search_batch(Q, k=10, threads=None); r += 1
+        store.search_batch(Q, k=10, threads=None); r += 1
     best = max(best, r * len(Q) / (time.perf_counter() - t0))
 print(json.dumps({{"desc": desc, "qps": best}}))
 """

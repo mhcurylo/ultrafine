@@ -71,7 +71,7 @@ def test_runtime_docs_equal_the_stub() -> None:
         checked += 1
 
     # Built at runtime: exceptions and NamedTuples carry their own short docstrings.
-    native_classes = {"SearchCertificate", "StoreView", "_VerifiedIndex", "VerifiedStore"}
+    native_classes = {"SearchCertificate", "StoreView", "VerifiedStore"}
     for node in ast.parse(STUB.read_text()).body:
         if isinstance(node, ast.ClassDef) and node.name in native_classes:
             cls = getattr(ultrafine_vec._native, node.name)

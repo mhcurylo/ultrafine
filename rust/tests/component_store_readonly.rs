@@ -353,7 +353,7 @@ fn open_leaves_directory_untouched() {
 
 #[test]
 fn mmap_store_whose_first_upsert_is_wal_only_stays_in_memory() {
-    // dim unknown at checkpoint time: a writer would create exact_i16.bin when replaying.
+    // The dimension is unknown at checkpoint time: replaying sets it.
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path().join("s");
     let w = open(&dir, None, true);

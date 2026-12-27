@@ -35,8 +35,6 @@ pub(crate) enum ScanMask<'a> {
         expired: Option<&'a RoaringBitmap>,
         visible_count: usize,
     },
-    /// Arbitrary subset of slot indices.
-    Slots(&'a [usize]),
     /// Sorted subset of local slots `0..n_docs` stored at offset `base` in `bitmap`.
     Bitmap {
         bitmap: &'a RoaringBitmap,
@@ -45,13 +43,12 @@ pub(crate) enum ScanMask<'a> {
     },
 }
 
-impl<'a> ScanMask<'a> {
+impl ScanMask<'_> {
     #[inline]
     pub(crate) fn candidate_count(self, n_docs: usize) -> usize {
         match self {
             Self::All => n_docs,
             Self::DeadMask { visible_count, .. } => visible_count,
-            Self::Slots(ids) => ids.len(),
             Self::Bitmap { count, .. } => count,
         }
     }
@@ -60,26 +57,7 @@ impl<'a> ScanMask<'a> {
     pub(crate) fn scan_len(self, n_docs: usize) -> usize {
         match self {
             Self::All | Self::DeadMask { .. } => n_docs,
-            Self::Slots(ids) => ids.len(),
             Self::Bitmap { count, .. } => count,
-        }
-    }
-
-    /// Width reserved in the global position space for this segment so `resolve(pos)` maps back
-    /// to `(si, local_doc)` in `O(1)`.
-    #[inline]
-    pub(crate) fn pos_span(self, n_docs: usize) -> usize {
-        match self {
-            Self::All | Self::DeadMask { .. } | Self::Bitmap { .. } => n_docs,
-            Self::Slots(ids) => ids.len(),
-        }
-    }
-
-    #[inline]
-    pub(crate) fn allowed_ids(self) -> Option<&'a [usize]> {
-        match self {
-            Self::All | Self::DeadMask { .. } | Self::Bitmap { .. } => None,
-            Self::Slots(ids) => Some(ids),
         }
     }
 }
@@ -163,14 +141,14 @@ pub static SCAN_FILTERED_INLINE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 /// Single-query Pass-1 chunk size: [`scan_chunk_size`], or inline when a bench set
-/// `SCAN_FILTERED_INLINE` and `segs` carry an id list.
+/// `SCAN_FILTERED_INLINE` and `segs` carry an id set.
 #[inline]
 fn single_chunk_size<M>(segs: &[Seg<'_, M>], threads: Threads, scan_len: usize) -> Option<usize> {
     #[cfg(feature = "__internals")]
     if SCAN_FILTERED_INLINE.load(std::sync::atomic::Ordering::Relaxed)
         && segs
             .iter()
-            .any(|s| matches!(s.mask, ScanMask::Slots(_) | ScanMask::Bitmap { .. }))
+            .any(|s| matches!(s.mask, ScanMask::Bitmap { .. }))
     {
         return None;
     }
@@ -274,7 +252,6 @@ impl<M: ScoreMap> Seg<'_, M> {
         acc: &mut StreamingTopK,
         tier: SimdTier,
         prepared: &PreparedQuery,
-        pos_of: impl Fn(usize) -> usize,
         ids: &[usize],
         count: usize,
         e_max: i64,
@@ -285,6 +262,7 @@ impl<M: ScoreMap> Seg<'_, M> {
         rows.gather_values(tier, &prepared.codes, self.index.max_rd().1, ids, vals);
         let tops = tile_tops(tier, vals);
         let err = |d| self.index.stage1_err(prepared, d);
+        let pos_of = |j| self.pos_base + ids[j];
         self.maps[0].push_ids(acc, pos_of, ids, vals, |t| tops[t], e_max, err);
     }
 
@@ -326,12 +304,6 @@ impl<M> Seg<'_, M> {
     #[inline]
     pub(super) fn scan_len(&self) -> usize {
         self.mask.scan_len(self.index.n_docs)
-    }
-
-    /// Local doc at local scan position `pos`.
-    #[inline]
-    pub(super) fn doc_at(&self, pos: usize) -> usize {
-        self.mask.allowed_ids().map_or(pos, |ids| ids[pos])
     }
 }
 
@@ -444,8 +416,7 @@ impl VerifiedIndex {
                             *dst = s as usize;
                         }
                         if push_ids {
-                            let pos_of = |j| seg.pos_base + ids[j];
-                            seg.push_ids(acc, tier, prepared, pos_of, ids, n, e_top, &mut vals);
+                            seg.push_ids(acc, tier, prepared, ids, n, e_top, &mut vals);
                             pos += n;
                             continue;
                         }
@@ -459,29 +430,6 @@ impl VerifiedIndex {
                             buf,
                         );
                         map.push_range(acc, |j| seg.pos_base + ids[j], |j| ids[j], buf);
-                        pos += n;
-                    }
-                    ScanMask::Slots(ids) => {
-                        let n = (end - pos).min(STREAM_BATCH_DOCS);
-                        if push_ids {
-                            let at = seg.pos_base + pos;
-                            let (ids, pos_of) = (&ids[pos..end], |j| at + j);
-                            seg.push_ids(acc, tier, prepared, pos_of, ids, n, e_top, &mut vals);
-                            pos += n;
-                            continue;
-                        }
-                        let buf = &mut batch[..n];
-                        let v_skip = lazy_v_skip::<M>(acc, e_max);
-                        rows.score_ids(
-                            tier,
-                            &prepared.codes,
-                            seg.index.max_rd().1,
-                            v_skip,
-                            &ids[pos..end],
-                            buf,
-                        );
-                        let at = seg.pos_base + pos;
-                        map.push_range(acc, |j| at + j, |j| ids[pos + j], buf);
                         pos += n;
                     }
                     ScanMask::All | ScanMask::DeadMask { .. } | ScanMask::Bitmap { .. } => {
@@ -585,9 +533,8 @@ impl VerifiedIndex {
                         let n = buffered.min(STREAM_BATCH_DOCS);
                         let ids = &id_buf[..buffered];
                         if push_ids {
-                            let pos_of = |j| seg.pos_base + ids[j];
                             let acc = &mut acc;
-                            seg.push_ids(acc, tier, prepared, pos_of, ids, n, e_top, &mut vals);
+                            seg.push_ids(acc, tier, prepared, ids, n, e_top, &mut vals);
                             id_buf.copy_within(n..buffered, 0);
                             buffered -= n;
                             continue;
@@ -695,8 +642,6 @@ impl VerifiedIndex {
             let seg = &segs[si];
             let rows = seg.index.rows.view();
             let run = bm_run[si];
-            let is_bitmap = matches!(seg.mask, ScanMask::Bitmap { .. });
-            let slots_ids = seg.mask.allowed_ids();
             let bm_ids = (!bm_u32[si].is_empty()).then_some(bm_u32[si].as_slice());
             let max_rd = seg.index.max_rd();
             let mut dead_scratch = [false; STREAM_BATCH_DOCS];
@@ -724,11 +669,9 @@ impl VerifiedIndex {
                         count,
                         &mut dead_scratch,
                     )),
-                    ScanMask::All | ScanMask::Slots(_) | ScanMask::Bitmap { .. } => None,
+                    ScanMask::All | ScanMask::Bitmap { .. } => None,
                 };
-                let ids: Option<&[usize]> = if let Some(ids) = slots_ids {
-                    Some(&ids[pos..end])
-                } else if let Some(bm) = bm_ids {
+                let ids: Option<&[usize]> = if let Some(bm) = bm_ids {
                     let lookahead = (end - pos).min(STREAM_BATCH_DOCS + GATHER_AHEAD);
                     let dst = &mut id_buf[..lookahead];
                     for (d, &s) in dst.iter_mut().zip(&bm[pos..pos + lookahead]) {
@@ -747,8 +690,7 @@ impl VerifiedIndex {
                         for (qi, (vals, tops)) in (q0..).zip(centres.iter().zip(tops)) {
                             let (p, vals) = (&prepared[qi], &vals[..count]);
                             if let Some(ids) = ids {
-                                let base = if is_bitmap { seg.pos_base } else { at };
-                                let pos_of = |j| base + if is_bitmap { ids[j] } else { j };
+                                let pos_of = |j| seg.pos_base + ids[j];
                                 let err = |d| seg.index.stage1_err(p, d);
                                 let e_max = e_max(p, max_rd);
                                 let (acc, map) = (&mut accs[qi], &seg.maps[qi]);
@@ -774,13 +716,7 @@ impl VerifiedIndex {
                         if let Some(dead) = dead {
                             map.push_range_masked(acc, at, doc_pos, dead, buf);
                         } else if let Some(ids) = ids {
-                            let pos_of = |j| {
-                                if is_bitmap {
-                                    seg.pos_base + ids[j]
-                                } else {
-                                    at + j
-                                }
-                            };
+                            let pos_of = |j| seg.pos_base + ids[j];
                             map.push_range(acc, pos_of, |j| ids[j], buf);
                         } else {
                             map.push_range(acc, |j| at + j, |j| doc_pos + j, buf);
@@ -906,9 +842,9 @@ mod tests {
         }
     }
 
-    /// The bench switch keeps a single query with an id list on one thread, and no other.
+    /// The bench switch keeps a single query with an id set on one thread, and no other.
     #[test]
-    fn the_inline_switch_applies_to_id_lists_only() {
+    fn the_inline_switch_applies_to_id_sets_only() {
         use std::sync::atomic::Ordering::Relaxed;
         let index = VerifiedIndex::from_i16_in_memory(4, vec![1; 4]).unwrap();
         let ids = RoaringBitmap::from_iter([0]);
@@ -929,10 +865,10 @@ mod tests {
             single_chunk_size(&[seg], None, SCAN_PAR_MIN_DOCS).is_some()
         };
         pool.unwrap().install(|| {
-            let got = || [ScanMask::All, ScanMask::Slots(&[0]), bitmap].map(fans_out);
-            assert_eq!(got(), [true; 3]);
+            let got = || [ScanMask::All, bitmap].map(fans_out);
+            assert_eq!(got(), [true; 2]);
             SCAN_FILTERED_INLINE.store(true, Relaxed);
-            assert_eq!(got(), [true, false, false]);
+            assert_eq!(got(), [true, false]);
             SCAN_FILTERED_INLINE.store(false, Relaxed);
         });
     }

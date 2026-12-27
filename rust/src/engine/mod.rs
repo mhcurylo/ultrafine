@@ -1,9 +1,9 @@
-//! Verified index, `mmap` exact-fallback store and Top-k engine.
+//! The dense engine inside a store: quantized rows, exact rows and the top-k search over them.
 
 use crate::error::{Result, UltrafineError};
 use std::sync::OnceLock;
-use std::time::Instant;
 
+#[cfg(feature = "__internals")]
 mod api;
 mod build;
 mod certify;
@@ -20,7 +20,8 @@ mod ufv;
 
 use crate::types::BLOCK_SIZE;
 
-pub use build::VerifiedIndexBuilder;
+#[cfg(feature = "__internals")]
+pub use api::search_segments_f32;
 #[cfg(test)]
 pub(crate) use certify::BySlot;
 pub use certify::SearchCertificate;
@@ -47,8 +48,6 @@ pub use scan::{
     FINISH_PAR_MIN_DOCS_OVERRIDE, SCAN_FILTERED_INLINE, SCAN_PAR_MIN_DOCS_OVERRIDE,
 };
 pub(crate) use scan::{SCAN_PAR_MIN_DOCS, ScanMask};
-#[cfg(feature = "__internals")]
-pub use segments::search_segments_f32;
 pub(crate) use segments::{Segment, search_segments, search_segments_batch};
 pub(crate) use ufv::UfvCheck;
 
@@ -88,35 +87,13 @@ pub fn ceilsqrt_u64(n: u64) -> u64 {
     s
 }
 
-/// Wall time per search pass, from [`VerifiedIndex::search_f32_timed`] (nanoseconds).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct PassTimings {
-    /// Query padding/quantization and per-query precomputation.
-    pub prepare_ns: u64,
-    /// Pass 1: the streaming quantized scan over all candidates (in-RAM codes).
-    pub scan_ns: u64,
-    /// Stage 1.5: in-RAM exact-query refinement of survivors (0 when it does not trigger).
-    pub refine_ns: u64,
-    /// Pass 2: exact `INT16` reads of boundary and winner rows.
-    pub exact_ns: u64,
-    /// End to end, including result assembly.
-    pub total_ns: u64,
-}
-
-fn elapsed_ns(t0: Instant) -> u64 {
-    t0.elapsed().as_nanos() as u64
-}
-
-/// Search output: exact Top-k indices, exact (or lower-bound) scores, and the [`SearchCertificate`].
+/// Search output: exact top-k rows and dot products, and the [`SearchCertificate`].
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct SearchResult {
     /// Document indices of the hits, best first.
     pub indices: Vec<usize>,
-    /// Exact `INT16`-ref cosine scores (`dot_i64 / S_REF^2`), best first.
-    pub scores: Vec<f32>,
-    /// Exact integer dot products, parallel to `indices`.
+    /// Exact integer dot products, parallel to `indices`: `S_REF^2` times the cosine of unit codes.
     pub raw_scores_i64: Vec<i64>,
     /// How the top-`k` set was decided.
     pub cert: SearchCertificate,
@@ -124,10 +101,9 @@ pub struct SearchResult {
 
 /// `INT8-block32-asym` vector index (`UFV3` on disk) with two-sided `L2` bounds,
 /// addressed by row slot. Top-k is exact relative to `INT16` brute force, ordered by
-/// (score desc, slot asc). The `f32` / `f64` constructors store unit codes and discard each
-/// row's norm, so scores are cosine; [`Self::from_i16_in_memory`] scores the given codes' raw dot
-/// product. [`crate::VerifiedStore`] adds `Dot` / `L2`, record ids, payloads and a WAL. A clone
-/// copies the in-RAM codes and shares the exact-row mapping.
+/// (score desc, slot asc). Scores are dot products of the given codes; [`crate::VerifiedStore`]
+/// adds norms (`Dot`, `L2`), record ids, payloads and a WAL. A clone copies the in-RAM codes and
+/// shares the exact-row mapping.
 #[derive(Clone)]
 pub struct VerifiedIndex {
     logical_dim: usize,
@@ -208,31 +184,5 @@ impl VerifiedIndex {
         scratch: &'a mut [i16],
     ) -> &'a [i16] {
         self.exact.doc_slice(doc_idx, self.padded_dim, scratch)
-    }
-
-    /// Exact `INT16`-ref dot products for a batch of document indices (used for exact rescoring).
-    ///
-    /// # Errors
-    /// As [`Self::search_i16`]; `OutOfBoundsId` for an index `>= len()`.
-    pub fn rescore_exact_i16(
-        &self,
-        q_i16: &[i16],
-        doc_indices: &[usize],
-    ) -> Result<Vec<(usize, i64)>> {
-        let q_padded = self.pad_i16_query(q_i16)?;
-        let mut out = Vec::with_capacity(doc_indices.len());
-        for &doc_idx in doc_indices {
-            if doc_idx >= self.n_docs {
-                return Err(UltrafineError::OutOfBoundsId {
-                    id: doc_idx,
-                    n_docs: self.n_docs,
-                });
-            }
-            out.push((
-                doc_idx,
-                self.exact.dot_i16(doc_idx, self.padded_dim, &q_padded),
-            ));
-        }
-        Ok(out)
     }
 }

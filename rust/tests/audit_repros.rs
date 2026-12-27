@@ -55,58 +55,6 @@ fn non_ascii_utc_offset_in_a_payload_keeps_the_store_usable() {
     );
 }
 
-/// `from_f32_mmap` with no rows must not shorten a file a live index maps. Run in a child process:
-/// the read past the shortened file is a SIGBUS.
-#[test]
-fn an_empty_mmap_build_leaves_a_live_index_readable() {
-    const DIR: &str = "ULTRAFINE_AUDIT_SIGBUS_DIR";
-    let name = "audit_repros::an_empty_mmap_build_leaves_a_live_index_readable";
-    if let Some(dir) = std::env::var_os(DIR) {
-        let path = std::path::Path::new(&dir).join("exact.bin");
-        let docs: Vec<f32> = (0..4096 * 32)
-            .map(|i| ((i * 7) % 13) as f32 - 6.0)
-            .collect();
-        let live = VerifiedIndex::from_f32_mmap(32, &docs, &path).unwrap();
-        let before = live.search_f32(&docs[..32], 5, None).unwrap().indices;
-        VerifiedIndex::from_f32_mmap(32, &[], &path).unwrap();
-        let after = live.search_f32(&docs[..32], 5, None).unwrap().indices;
-        assert_eq!(before, after);
-        return;
-    }
-    let dir = tempfile::tempdir().unwrap();
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", name, "--test-threads=1"])
-        .env(DIR, dir.path())
-        .output()
-        .unwrap()
-        .status;
-    assert!(status.success(), "child ended with {status}");
-}
-
-/// `save` writes this index's rows, also when another build replaced the file it maps.
-#[test]
-#[allow(clippy::disallowed_methods)] // any distinct rows do
-fn save_after_the_mapped_file_was_replaced_writes_its_own_rows() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("exact_i16.bin");
-    let n = 64usize;
-    let row = |i: usize, flip: bool| {
-        let a = (if flip { n - 1 - i } else { i }) as f32 * 0.02;
-        [a.cos(), a.sin()]
-    };
-    let docs = |flip| (0..n).flat_map(|i| row(i, flip)).collect::<Vec<f32>>();
-    let a = VerifiedIndex::from_f32_mmap(2, &docs(false), &path).unwrap();
-    let want = a.search_f32(&[1.0, 0.0], 5, None).unwrap();
-    let _b = VerifiedIndex::from_f32_mmap(2, &docs(true), &path).unwrap();
-    a.save(dir.path()).unwrap();
-    let got = VerifiedIndex::load(dir.path(), true)
-        .unwrap()
-        .search_f32(&[1.0, 0.0], 5, None)
-        .unwrap();
-    assert_eq!(got.raw_scores_i64, want.raw_scores_i64);
-    assert_eq!(got.indices, want.indices);
-}
-
 /// One ms per reading, as a wall clock may do between two groups.
 #[derive(Debug)]
 struct Ticking(AtomicU64);

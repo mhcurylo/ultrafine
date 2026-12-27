@@ -326,18 +326,9 @@ fn json_to_py(py: Python<'_>, val: &Value) -> PyResult<Py<PyAny>> {
 }
 
 /// A `float32` or `float64` NumPy array; `TypeError` for anything else.
-pub(super) enum FloatArray<'py, D: Dimension> {
+enum FloatArray<'py, D: Dimension> {
     F32(PyReadonlyArray<'py, f32, D>),
     F64(PyReadonlyArray<'py, f64, D>),
-}
-
-impl<D: Dimension> FloatArray<'_, D> {
-    pub(super) fn shape(&self) -> &[usize] {
-        match self {
-            Self::F32(a) => a.shape(),
-            Self::F64(a) => a.shape(),
-        }
-    }
 }
 
 impl<'py, D: Dimension + 'static> FromPyObject<'_, 'py> for FloatArray<'py, D> {
@@ -422,7 +413,7 @@ impl Vectors2D {
 
 /// The values of `arr` in row-major order; `UltrafineValueError` naming the array as `what` unless
 /// they are laid out that way. `as_slice` alone also takes a Fortran-ordered matrix, in column order.
-pub(super) fn c_slice<'a, T: numpy::Element, D: Dimension>(
+fn c_slice<'a, T: numpy::Element, D: Dimension>(
     arr: &'a PyReadonlyArray<'_, T, D>,
     what: &str,
 ) -> PyResult<&'a [T]> {

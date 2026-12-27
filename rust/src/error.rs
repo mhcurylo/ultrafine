@@ -17,51 +17,13 @@ pub enum UltrafineError {
         dim: usize,
     },
 
-    /// A vector, query or batch row width differs from the store's or index's dimension.
+    /// A vector, query or batch row width differs from the store's dimension.
     #[error("dimension mismatch: index expects {expected}, got {got}")]
     DimMismatch {
         /// The dimension in force.
         expected: usize,
         /// The dimension given.
         got: usize,
-    },
-
-    /// A flat buffer given to the engine is not a whole number of rows. No store call returns it.
-    #[doc(hidden)]
-    #[error("vector buffer length {len} is not a multiple of dim {dim}")]
-    BufferLengthMismatch {
-        /// Values in the buffer.
-        len: usize,
-        /// Row width.
-        dim: usize,
-    },
-
-    /// An engine candidate mask whose length is not the document count. No store call returns it.
-    #[doc(hidden)]
-    #[error("mask length {got} does not match document count {expected}")]
-    MaskLengthMismatch {
-        /// Documents in the index.
-        expected: usize,
-        /// Mask length given.
-        got: usize,
-    },
-
-    /// An engine row index at or past the document count. No store call returns it.
-    #[doc(hidden)]
-    #[error("allowed_id {id} out of range [0, {n_docs})")]
-    OutOfBoundsId {
-        /// The rejected index.
-        id: usize,
-        /// Documents in the index.
-        n_docs: usize,
-    },
-
-    /// An engine allowed-row list names one row twice. No store call returns it.
-    #[doc(hidden)]
-    #[error("duplicate allowed_id {id} in filtered search")]
-    DuplicateAllowedId {
-        /// The repeated index.
-        id: usize,
     },
 
     /// A `NaN` or infinite coordinate.

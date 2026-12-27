@@ -73,15 +73,6 @@ impl VerifiedIndex {
         rows
     }
 
-    /// Compact live slots into a new in-memory `VerifiedIndex` without re-quantizing.
-    ///
-    /// # Errors
-    /// `OutOfBoundsId` / `DuplicateAllowedId` for a slot `>= len()` or a repeated slot.
-    pub fn compact_in_memory(&self, live_slots: &[usize]) -> Result<Self> {
-        self.validate_allowed_ids(live_slots)?;
-        Self::gather_in_memory(&[self], &[0], live_slots, None)
-    }
-
     /// One in-memory index of the rows `live_slots` of `parts` (laid out as in
     /// [`Self::gather_quantized`]), without re-quantizing.
     pub(crate) fn gather_in_memory(
@@ -107,21 +98,6 @@ impl VerifiedIndex {
             max_rd: OnceLock::new(),
             exact: ExactStore::Memory(exact_buf),
         })
-    }
-
-    /// Stream-compact live slots directly into `out_dir` (`index.ufv` + `exact_i16.bin`) using
-    /// `O(padded_dim)` exact-vector scratch RAM and zero re-quantization.
-    ///
-    /// # Errors
-    /// As [`Self::compact_in_memory`]; `Io` when a file cannot be written, synced or renamed.
-    pub fn compact_streaming_to_dir(
-        &self,
-        live_slots: &[usize],
-        out_dir: &Path,
-        use_mmap: bool,
-    ) -> Result<Self> {
-        self.validate_allowed_ids(live_slots)?;
-        Self::gather_to_dir(&[self], &[0], live_slots, out_dir, use_mmap, None)
     }
 
     /// Write the rows `live_slots` of `parts` (laid out as in [`Self::gather_quantized`]) to

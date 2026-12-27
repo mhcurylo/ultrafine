@@ -1,5 +1,5 @@
-//! Component tests for `VerifiedIndex` across arbitrary dims, Rayon thresholds, mmap vs memory,
-//! MMR, `f64` inputs, typed errors, and concurrent multi-threaded reads.
+//! Tests of the engine inside a store: arbitrary dims, Rayon thresholds, mapped and in-memory exact
+//! rows, batches, and concurrent reads.
 
 use crate::ids;
 use ids::{IdName, rid};
@@ -9,10 +9,10 @@ use std::path::PathBuf;
 use ultrafine_vec::{INLINE, Threads};
 
 use tempfile::TempDir;
-use ultrafine_vec::engine::{VerifiedIndex, VerifiedIndexBuilder};
+use ultrafine_vec::engine::VerifiedIndex;
 use ultrafine_vec::{
-    BLOCK_SIZE, MAX_DIM, Metric, S_REF, SearchOptions, TILE_DOCS, UltrafineError, UpsertRecord,
-    VerifiedStore, quantize_f32_to_i16, quantize_f32_to_i16_padded, quantize_f64_to_i16_padded,
+    BLOCK_SIZE, Metric, S_REF, SearchOptions, UltrafineError, UpsertRecord, VerifiedStore,
+    quantize_f32_to_i16, quantize_f32_to_i16_padded, quantize_f64_to_i16_padded,
 };
 
 /// `parallel` as a thread cap: the whole pool, or inline.
@@ -57,7 +57,7 @@ fn gen_unit_f32(n: usize, dim: usize, seed: u64) -> Vec<f32> {
 }
 
 #[test]
-fn component_scifact_mini_exact_and_mmr() {
+fn component_scifact_mini_exact() {
     let docs = load_f32_fixture("scifact_mini_bge_docs.f32");
     let queries = load_f32_fixture("scifact_mini_bge_queries.f32");
     let dim = 384usize;
@@ -65,10 +65,9 @@ fn component_scifact_mini_exact_and_mmr() {
     let n_queries = 8usize;
 
     let tmp = TempDir::new().unwrap();
-    let mmap_path = tmp.path().join("exact_scifact.bin");
 
     let idx_mem = VerifiedIndex::from_f32_in_memory(dim, &docs).unwrap();
-    let idx_mmap = VerifiedIndex::from_f32_mmap(dim, &docs, &mmap_path).unwrap();
+    let idx_mmap = VerifiedIndex::from_f32_mapped(dim, &docs, tmp.path()).unwrap();
     assert_eq!(idx_mem.dim(), dim);
     assert_eq!(idx_mem.padded_dim(), 384);
     assert_eq!(idx_mem.len(), n_docs);
@@ -81,12 +80,8 @@ fn component_scifact_mini_exact_and_mmr() {
     );
     assert_eq!(idx_mmap.exact_store_bytes(), n_docs * 384 * 2);
 
-    let docs_f64: Vec<f64> = docs.iter().map(|&x| x as f64).collect();
-    let idx_f64 = VerifiedIndex::from_f64_in_memory(dim, &docs_f64).unwrap();
-
     for qi in 0..n_queries {
         let q = &queries[qi * dim..(qi + 1) * dim];
-        let q_f64: Vec<f64> = q.iter().map(|&x| x as f64).collect();
         let mut q_i16 = vec![0i16; dim];
         quantize_f32_to_i16(q, &mut q_i16).unwrap();
 
@@ -97,9 +92,7 @@ fn component_scifact_mini_exact_and_mmr() {
             for parallel in [false, true] {
                 let r_mem = idx_mem.search_f32(q, k, threads(parallel)).unwrap();
                 let r_mmap = idx_mmap.search_f32(q, k, threads(parallel)).unwrap();
-                let r_f64 = idx_f64.search_f64(&q_f64, k, threads(parallel)).unwrap();
                 assert_eq!(r_mem.indices, r_mmap.indices);
-                assert_eq!(r_mem.indices, r_f64.indices);
                 assert_eq!(r_mem.cert, r_mmap.cert);
                 let pred_set: HashSet<usize> = r_mem.indices.iter().copied().collect();
                 assert_eq!(pred_set, gt_set);
@@ -109,21 +102,6 @@ fn component_scifact_mini_exact_and_mmr() {
                 assert_eq!(r_mem.raw_scores_i64, gt_raw);
             }
         }
-
-        let mmr_0 = idx_mem.search_mmr_f32(q, None, 0, 10, 0.5, INLINE).unwrap();
-        assert!(mmr_0.indices.is_empty());
-        let mmr_5 = idx_mem.search_mmr_f32(q, None, 5, 20, 0.5, INLINE).unwrap();
-        assert_eq!(mmr_5.indices.len(), 5);
-        assert_eq!(
-            mmr_5.indices.iter().copied().collect::<HashSet<_>>().len(),
-            5
-        );
-        let mmr_f64 = idx_f64
-            .search_mmr_f64(&q_f64, Some(&[0, 2, 4, 6, 8, 10]), 3, 6, 0.7, INLINE)
-            .unwrap();
-        assert_eq!(mmr_f64.indices.len(), 3);
-        let top1 = idx_mem.search_f32(q, 1, INLINE).unwrap();
-        assert_eq!(mmr_5.indices[0], top1.indices[0]);
     }
 }
 
@@ -135,10 +113,9 @@ fn component_arbitrary_dims_and_i16_construction() {
         let queries = gen_unit_f32(4, dim, 500 + dim as u64);
 
         let tmp = TempDir::new().unwrap();
-        let mmap_path = tmp.path().join(format!("exact_{dim}.bin"));
 
         let idx_mem = VerifiedIndex::from_f32_in_memory(dim, &docs).unwrap();
-        let idx_mmap = VerifiedIndex::from_f32_mmap(dim, &docs, &mmap_path).unwrap();
+        let idx_mmap = VerifiedIndex::from_f32_mapped(dim, &docs, tmp.path()).unwrap();
         assert_eq!(idx_mem.dim(), dim);
         assert_eq!(idx_mem.padded_dim(), dim.next_multiple_of(BLOCK_SIZE));
 
@@ -168,10 +145,9 @@ fn component_rayon_threshold_and_filtered_scans() {
         let docs = gen_unit_f32(n_docs, dim, 700 + n_docs as u64);
         let q = gen_unit_f32(1, dim, 999);
         let tmp = TempDir::new().unwrap();
-        let mmap_path = tmp.path().join("exact.bin");
 
         let idx_mem = VerifiedIndex::from_f32_in_memory(dim, &docs).unwrap();
-        let idx_mmap = VerifiedIndex::from_f32_mmap(dim, &docs, &mmap_path).unwrap();
+        let idx_mmap = VerifiedIndex::from_f32_mapped(dim, &docs, tmp.path()).unwrap();
 
         let mut q_i16 = vec![0i16; dim];
         quantize_f32_to_i16(&q, &mut q_i16).unwrap();
@@ -187,68 +163,27 @@ fn component_rayon_threshold_and_filtered_scans() {
 
         if n_docs >= 10 {
             let subset: Vec<usize> = (0..n_docs).step_by(3).collect();
-            let mut mask = vec![false; n_docs];
-            for &id in &subset {
-                mask[id] = true;
-            }
             let rf = idx_mmap.search_filtered_f32(&q, &subset, 5, None).unwrap();
-            let rm = idx_mmap
-                .search_filtered_mask_f32(&q, &mask, 5, None)
+            let want = idx_mem
+                .exact_brute_force_filtered_i16(&q_i16, &subset, 5)
                 .unwrap();
-            assert_eq!(rf.indices, rm.indices);
-            assert_eq!(rf.cert, rm.cert);
-
-            let q_f64: Vec<f64> = q.iter().map(|&x| x as f64).collect();
-            let rf64 = idx_mem
-                .search_filtered_f64(&q_f64, &subset, 5, INLINE)
-                .unwrap();
-            assert_eq!(rf.indices, rf64.indices);
+            assert_eq!(rf.indices, want.iter().map(|w| w.0).collect::<Vec<_>>());
+            assert_eq!(
+                rf.raw_scores_i64,
+                want.iter().map(|w| w.1).collect::<Vec<_>>()
+            );
         }
     }
 }
 
 #[test]
-fn component_error_variants_and_zero_vectors() {
-    assert!(matches!(
-        VerifiedIndex::empty(0),
-        Err(UltrafineError::InvalidDim { dim: 0 })
-    ));
-    for bad in [ultrafine_vec::MAX_DIM + 1, 1usize << 32, usize::MAX] {
+fn component_bad_dims_bad_values_and_zero_vectors() {
+    for bad in [0, ultrafine_vec::MAX_DIM + 1, 1usize << 32, usize::MAX] {
         assert!(matches!(
             VerifiedIndex::empty(bad),
             Err(UltrafineError::InvalidDim { dim }) if dim == bad
         ));
-        assert!(matches!(
-            VerifiedIndex::from_f32_in_memory(bad, &[]),
-            Err(UltrafineError::InvalidDim { dim }) if dim == bad
-        ));
     }
-    assert!(matches!(
-        VerifiedIndex::from_i16_in_memory(6, vec![0i16; 7]),
-        Err(UltrafineError::BufferLengthMismatch { len: 7, dim: 6 })
-    ));
-    assert!(matches!(
-        VerifiedIndex::from_f32_in_memory(6, &[0.0f32; 5]),
-        Err(UltrafineError::BufferLengthMismatch { len: 5, dim: 6 })
-    ));
-    assert!(matches!(
-        VerifiedIndex::from_f64_in_memory(6, &[0.0f64; 5]),
-        Err(UltrafineError::BufferLengthMismatch { len: 5, dim: 6 })
-    ));
-    let tmp = TempDir::new().unwrap();
-    assert!(matches!(
-        VerifiedIndex::from_f32_mmap(6, &[0.0f32; 5], &tmp.path().join("x.bin")),
-        Err(UltrafineError::BufferLengthMismatch { len: 5, dim: 6 })
-    ));
-
-    assert!(matches!(
-        VerifiedIndex::from_f32_in_memory(4, &[1.0, f32::NAN, 0.0, 0.0]),
-        Err(UltrafineError::NonFiniteVector { index: 1 })
-    ));
-    assert!(matches!(
-        VerifiedIndex::from_f64_in_memory(4, &[1.0, 0.0, f64::INFINITY, 0.0]),
-        Err(UltrafineError::NonFiniteVector { index: 2 })
-    ));
 
     // All-zero vectors are valid and yield exact 0 scores
     let docs = vec![0.0f32; 4 * 6];
@@ -256,94 +191,21 @@ fn component_error_variants_and_zero_vectors() {
     let res = idx.search_f32(&[0.0f32; 6], 3, INLINE).unwrap();
     assert_eq!(res.indices, vec![0, 1, 2]);
     assert_eq!(res.raw_scores_i64, vec![0, 0, 0]);
-    assert_eq!(res.scores, vec![0.0, 0.0, 0.0]);
 
-    assert!(matches!(
-        idx.search_f32(&[1.0f32; 5], 2, INLINE),
-        Err(UltrafineError::DimMismatch {
-            expected: 6,
-            got: 5
-        })
-    ));
-    assert!(matches!(
-        idx.search_f64(&[1.0f64; 5], 2, INLINE),
-        Err(UltrafineError::DimMismatch {
-            expected: 6,
-            got: 5
-        })
-    ));
-    assert!(matches!(
-        idx.search_i16(&[1i16; 5], 2, INLINE),
-        Err(UltrafineError::DimMismatch {
-            expected: 6,
-            got: 5
-        })
-    ));
-    assert!(matches!(
-        idx.search_f32(&[1.0, f32::NEG_INFINITY, 0.0, 0.0, 0.0, 0.0], 2, INLINE),
-        Err(UltrafineError::NonFiniteVector { index: 1 })
-    ));
-    assert!(matches!(
-        idx.search_filtered_f32(&[1.0; 6], &[4], 2, INLINE),
-        Err(UltrafineError::OutOfBoundsId { id: 4, n_docs: 4 })
-    ));
-    assert!(matches!(
-        idx.search_filtered_f32(&[1.0; 6], &[1, 2, 1], 2, INLINE),
-        Err(UltrafineError::DuplicateAllowedId { id: 1 })
-    ));
-    // Sorted inputs take the no-bitmap fast path only when strictly increasing and in range.
-    assert!(matches!(
-        idx.search_filtered_f32(&[1.0; 6], &[0, 2, 4], 2, INLINE),
-        Err(UltrafineError::OutOfBoundsId { id: 4, n_docs: 4 })
-    ));
-    assert!(matches!(
-        idx.search_filtered_f32(&[1.0; 6], &[0, 2, 2, 3], 2, INLINE),
-        Err(UltrafineError::DuplicateAllowedId { id: 2 })
-    ));
-    let sorted = idx
-        .search_filtered_f32(&[1.0; 6], &[0, 2, 3], 2, INLINE)
-        .unwrap();
-    let unsorted = idx
-        .search_filtered_f32(&[1.0; 6], &[3, 0, 2], 2, INLINE)
-        .unwrap();
-    let mut a = sorted.indices.clone();
-    let mut b = unsorted.indices.clone();
-    a.sort_unstable();
-    b.sort_unstable();
-    assert_eq!(a, b);
-    assert!(matches!(
-        idx.search_filtered_mask_f32(&[1.0; 6], &[true, false], 2, INLINE),
-        Err(UltrafineError::MaskLengthMismatch {
-            expected: 4,
-            got: 2
-        })
-    ));
-    assert!(matches!(
-        idx.search_mmr_f32(&[1.0; 6], None, 2, 4, 1.5, INLINE),
-        Err(UltrafineError::InvalidParameter(_))
-    ));
     let mut small = [0i16; 3];
-    assert!(matches!(
+    for refused in [
         quantize_f32_to_i16(&[0.0; 4], &mut small),
-        Err(UltrafineError::DimMismatch {
-            expected: 4,
-            got: 3
-        })
-    ));
-    assert!(matches!(
         quantize_f32_to_i16_padded(&[0.0; 4], &mut small),
-        Err(UltrafineError::DimMismatch {
-            expected: 4,
-            got: 3
-        })
-    ));
-    assert!(matches!(
         quantize_f64_to_i16_padded(&[0.0; 4], &mut small),
-        Err(UltrafineError::DimMismatch {
-            expected: 4,
-            got: 3
-        })
-    ));
+    ] {
+        assert!(matches!(
+            refused,
+            Err(UltrafineError::DimMismatch {
+                expected: 4,
+                got: 3
+            })
+        ));
+    }
     let mut exact4 = [0i16; 4];
     assert!(matches!(
         quantize_f32_to_i16_padded(&[0.0, f32::NAN, 0.0, 0.0], &mut exact4),
@@ -353,21 +215,6 @@ fn component_error_variants_and_zero_vectors() {
         quantize_f64_to_i16_padded(&[0.0, 0.0, f64::NEG_INFINITY, 0.0], &mut exact4),
         Err(UltrafineError::NonFiniteVector { index: 2 })
     ));
-    assert!(matches!(
-        idx.tracked_scores_i16(&[0i16; 3]),
-        Err(UltrafineError::DimMismatch {
-            expected: 6,
-            got: 3
-        })
-    ));
-    assert!(matches!(
-        idx.tracked_scores_filtered_i16(&[0i16; 6], &[99]),
-        Err(UltrafineError::OutOfBoundsId { id: 99, n_docs: 4 })
-    ));
-    assert!(matches!(
-        idx.exact_brute_force_filtered_i16(&[0i16; 6], &[0, 0], 1),
-        Err(UltrafineError::DuplicateAllowedId { id: 0 })
-    ));
     assert_eq!(S_REF, 32767);
 }
 
@@ -376,7 +223,7 @@ fn component_multithread_concurrent_reads() {
     let docs = load_f32_fixture("scifact_mini_bge_docs.f32");
     let queries = load_f32_fixture("scifact_mini_bge_queries.f32");
     let tmp = TempDir::new().unwrap();
-    let idx = VerifiedIndex::from_f32_mmap(384, &docs, &tmp.path().join("mt.bin")).unwrap();
+    let idx = VerifiedIndex::from_f32_mapped(384, &docs, tmp.path()).unwrap();
 
     let expected: Vec<Vec<usize>> = (0..8)
         .map(|qi| {
@@ -415,15 +262,13 @@ fn component_engine_boundary_branches_and_exact_store_bytes() {
     assert_eq!(p_empty.pruned_count, 0);
 
     let tmp = TempDir::new().unwrap();
-    let empty_nested = tmp.path().join("nested_empty/sub/exact.bin");
-    let empty_idx = VerifiedIndex::from_f32_mmap(6, &[], &empty_nested).unwrap();
+    let empty_idx = VerifiedIndex::from_f32_mapped(6, &[], &tmp.path().join("a/empty")).unwrap();
     assert_eq!(empty_idx.exact_store_bytes(), 0);
     assert!(!empty_idx.is_mmap_backed());
 
     let docs = load_f32_fixture("scifact_mini_bge_docs.f32");
     let queries = load_f32_fixture("scifact_mini_bge_queries.f32");
-    let full_nested = tmp.path().join("nested_full/sub/exact.bin");
-    let mmap_idx = VerifiedIndex::from_f32_mmap(384, &docs, &full_nested).unwrap();
+    let mmap_idx = VerifiedIndex::from_f32_mapped(384, &docs, &tmp.path().join("full")).unwrap();
     assert_eq!(mmap_idx.exact_store_bytes(), 64 * 384 * 2);
     assert!(mmap_idx.is_mmap_backed());
 
@@ -441,17 +286,6 @@ fn component_engine_boundary_branches_and_exact_store_bytes() {
     let large_idx = VerifiedIndex::from_f32_in_memory(32, &large).unwrap();
     let res_all = large_idx.search_f32(&large[..32], 9000, None).unwrap();
     assert_eq!(res_all.indices.len(), 8192);
-
-    // MMR with an all-zero vector in the corpus (denom == 0.0 branch)
-    let mut with_zero = vec![0.0f32; 3 * 32];
-    with_zero[0] = 1.0;
-    with_zero[32] = 0.8;
-    with_zero[33] = 0.6;
-    let z_idx = VerifiedIndex::from_f32_in_memory(32, &with_zero).unwrap();
-    let mmr = z_idx
-        .search_mmr_f32(&with_zero[..32], None, 3, 3, 0.5, INLINE)
-        .unwrap();
-    assert_eq!(mmr.indices.len(), 3);
 }
 
 fn build_bimodal_stage15_corpus(n_docs: usize, dim: usize) -> (Vec<f32>, Vec<f32>) {
@@ -567,32 +401,6 @@ fn component_stage15_mixed_sure_winners_and_wide_boundary_store_metrics() {
 }
 
 #[test]
-fn search_f32_timed_matches_search_and_reports_passes() {
-    let dim = 96;
-    let docs = gen_unit_f32(20_000, dim, 7);
-    let idx = VerifiedIndex::from_f32_in_memory(dim, &docs).unwrap();
-    let qs = gen_unit_f32(4, dim, 99);
-    for q in qs.chunks(dim) {
-        for parallel in [true, false] {
-            let plain = idx.search_f32(q, 10, threads(parallel)).unwrap();
-            let (res, t) = idx.search_f32_timed(q, 10, threads(parallel)).unwrap();
-            assert_eq!(res.indices, plain.indices);
-            assert_eq!(res.raw_scores_i64, plain.raw_scores_i64);
-            assert_eq!(
-                res.cert.exact_reads_performed,
-                plain.cert.exact_reads_performed
-            );
-            assert!(t.scan_ns > 0);
-            assert!(t.prepare_ns + t.scan_ns + t.refine_ns + t.exact_ns <= t.total_ns);
-        }
-    }
-    // k = 0 returns before any pass: only the total is set.
-    let (res, t) = idx.search_f32_timed(&qs[..dim], 0, None).unwrap();
-    assert!(res.indices.is_empty() && t.scan_ns == 0 && t.exact_ns == 0);
-    assert!(idx.search_f32_timed(&qs[..3], 10, None).is_err());
-}
-
-#[test]
 fn mmap_many_survivor_query_hints_in_windows_and_stays_exact() {
     // 3000 near-duplicates: (almost) every doc survives pass 1, so the exact pass spans many
     // 256-row prefetch windows over contiguous rows (coalesced hints).
@@ -605,7 +413,7 @@ fn mmap_many_survivor_query_hints_in_windows_and_stays_exact() {
         }
     }
     let tmp = TempDir::new().unwrap();
-    let idx = VerifiedIndex::from_f32_mmap(dim, &docs, &tmp.path().join("x.bin")).unwrap();
+    let idx = VerifiedIndex::from_f32_mapped(dim, &docs, tmp.path()).unwrap();
     let mem = VerifiedIndex::from_f32_in_memory(dim, &docs).unwrap();
     {
         let a = idx.search_f32(&base, 10, INLINE).unwrap();
@@ -659,9 +467,6 @@ fn check_batch_parity(idx: &VerifiedIndex, queries: &[f32], d: usize, k: usize) 
                     let w = idx.search_f32(q, k, threads(parallel)).unwrap();
                     assert_eq!(g.indices, w.indices, "q{i} parallel={parallel}");
                     assert_eq!(g.raw_scores_i64, w.raw_scores_i64);
-                    let gb: Vec<u32> = g.scores.iter().map(|s| s.to_bits()).collect();
-                    let wb: Vec<u32> = w.scores.iter().map(|s| s.to_bits()).collect();
-                    assert_eq!(gb, wb);
                     assert_eq!(g.cert, w.cert);
                 }
                 for (fi, allowed) in filters.iter().enumerate() {
@@ -678,9 +483,6 @@ fn check_batch_parity(idx: &VerifiedIndex, queries: &[f32], d: usize, k: usize) 
                             .unwrap();
                         assert_eq!(g.indices, w.indices, "filter {fi} q{i} parallel={parallel}");
                         assert_eq!(g.raw_scores_i64, w.raw_scores_i64);
-                        let gb: Vec<u32> = g.scores.iter().map(|s| s.to_bits()).collect();
-                        let wb: Vec<u32> = w.scores.iter().map(|s| s.to_bits()).collect();
-                        assert_eq!(gb, wb);
                         assert_eq!(g.cert, w.cert);
                     }
                 }
@@ -766,63 +568,6 @@ fn search_batch_parity_k_above_n_wide_boundary_and_errors() {
     );
 }
 
-/// Every `f64` entry point returns what its `f32` form returns for the same values: ids, score
-/// bits, certificate, and errors.
-#[test]
-fn f64_entry_points_equal_f32() {
-    let (dim, n) = (40, 700);
-    let docs = gen_unit_f32(n, dim, 3);
-    let qs = gen_unit_f32(9, dim, 4);
-    let wide = |v: &[f32]| v.iter().map(|&x| f64::from(x)).collect::<Vec<f64>>();
-    let (docs64, qs64) = (wide(&docs), wide(&qs));
-    let tmp = tempfile::TempDir::new().unwrap();
-    let a = VerifiedIndex::from_f32_mmap(dim, &docs, &tmp.path().join("a.bin")).unwrap();
-    let b = VerifiedIndex::from_f64_mmap(dim, &docs64, &tmp.path().join("b.bin")).unwrap();
-    assert!(b.is_mmap_backed());
-    assert_eq!(
-        std::fs::read(tmp.path().join("a.bin")).unwrap(),
-        std::fs::read(tmp.path().join("b.bin")).unwrap()
-    );
-    let same = |x: &ultrafine_vec::engine::SearchResult,
-                y: &ultrafine_vec::engine::SearchResult| {
-        let bits = |r: &ultrafine_vec::engine::SearchResult| -> Vec<u32> {
-            r.scores.iter().map(|s| s.to_bits()).collect()
-        };
-        assert_eq!((&x.indices, bits(x)), (&y.indices, bits(y)));
-        assert_eq!(format!("{:?}", x.cert), format!("{:?}", y.cert));
-    };
-    let ids: Vec<usize> = (0..n).step_by(3).collect();
-    let mask: Vec<bool> = (0..n).map(|i| i % 3 == 0).collect();
-    let (q, q64) = (&qs[..dim], &qs64[..dim]);
-    same(
-        &a.search_f32_timed(q, 7, None).unwrap().0,
-        &b.search_f64_timed(q64, 7, None).unwrap().0,
-    );
-    same(
-        &a.search_filtered_mask_f32(q, &mask, 7, None).unwrap(),
-        &b.search_filtered_mask_f64(q64, &mask, 7, None).unwrap(),
-    );
-    for (x, y) in [
-        (
-            a.search_batch_f32(&qs, 7, None).unwrap(),
-            b.search_batch_f64(&qs64, 7, None).unwrap(),
-        ),
-        (
-            a.search_batch_filtered_f32(&qs, &ids, 7, None).unwrap(),
-            b.search_batch_filtered_f64(&qs64, &ids, 7, None).unwrap(),
-        ),
-    ] {
-        assert_eq!((x.len(), y.len()), (9, 9));
-        x.iter().zip(&y).for_each(|(x, y)| same(x, y));
-    }
-    assert!(b.search_batch_f64(&qs64[..dim + 1], 7, None).is_err());
-    assert!(b.search_f64_timed(&vec![f64::NAN; dim], 7, None).is_err());
-    assert!(
-        b.search_filtered_mask_f64(q64, &mask[1..], 7, None)
-            .is_err()
-    );
-}
-
 /// Sparse scratch-tile packing, direct `run >= 4` tile streaks, and medium/large batch chunking
 /// stay bit-identical to single-query `search_filtered_f32` across ragged sizes, unsorted IDs,
 /// and thread budgets.
@@ -852,7 +597,6 @@ fn batches_are_identical_under_every_split_limit() {
         (0..n as u32).collect(),
     ] {
         let allowed: Vec<usize> = ids.iter().map(|&i| i as usize).collect();
-        let bitmap: roaring::RoaringBitmap = ids.iter().copied().collect();
         for nq in [1, 2, 9, 33] {
             let qs = &queries[..nq * dim];
             let want = idx
@@ -862,7 +606,9 @@ fn batches_are_identical_under_every_split_limit() {
                 for (i, (limit, values)) in limits.iter().enumerate() {
                     limit.store(values[(combination >> i) & 1], Ordering::Relaxed);
                 }
-                let got = idx.search_batch_bitmap_f32(qs, &bitmap, 10, None).unwrap();
+                let got = idx
+                    .search_batch_filtered_f32(qs, &allowed, 10, None)
+                    .unwrap();
                 assert_eq!(got.len(), nq);
                 for (g, w) in got.iter().zip(&want) {
                     let at = (ids.len(), nq, combination);
@@ -872,11 +618,6 @@ fn batches_are_identical_under_every_split_limit() {
             }
         }
     }
-    let outside = roaring::RoaringBitmap::from_iter([n as u32]);
-    assert!(matches!(
-        idx.search_batch_bitmap_f32(&queries[..dim], &outside, 10, None),
-        Err(UltrafineError::OutOfBoundsId { id, n_docs }) if id == n && n_docs == n
-    ));
 }
 
 #[test]
@@ -948,9 +689,6 @@ fn search_batch_filtered_sparse_scratch_and_dense_streak_parity() {
                         allowed.len()
                     );
                     assert_eq!(g.raw_scores_i64, w.raw_scores_i64);
-                    let gb: Vec<u32> = g.scores.iter().map(|s| s.to_bits()).collect();
-                    let wb: Vec<u32> = w.scores.iter().map(|s| s.to_bits()).collect();
-                    assert_eq!(gb, wb);
                     assert_eq!(g.cert, w.cert);
                 }
             }
@@ -995,20 +733,14 @@ fn non_unit_rows(n: usize, dim: usize) -> Vec<f32> {
     docs
 }
 
-/// Every build path stores the unit-rule codes of non-unit `f32` / `f64` input. Querying with the
+/// The stored codes of non-unit `f32` input are those of the unit rule. Querying with the
 /// basis vector `e_j` (code `32767` at `j`) returns `code_j · 32767` per row, which pins each
 /// stored code, not only the ranking.
 #[test]
-fn component_build_paths_store_unit_rule_codes_for_non_unit_input() {
+fn component_unit_rule_codes_for_non_unit_input() {
     let (n, dim) = (40usize, 16usize);
     let docs = non_unit_rows(n, dim);
-    let docs_f64: Vec<f64> = docs.iter().map(|&x| f64::from(x)).collect();
-    let tmp = TempDir::new().unwrap();
-    let built = [
-        VerifiedIndex::from_f32_in_memory(dim, &docs).unwrap(),
-        VerifiedIndex::from_f64_in_memory(dim, &docs_f64).unwrap(),
-        VerifiedIndex::from_f32_mmap(dim, &docs, &tmp.path().join("x.bin")).unwrap(),
-    ];
+    let idx = VerifiedIndex::from_f32_in_memory(dim, &docs).unwrap();
     let expected: Vec<Vec<i16>> = docs.chunks(dim).map(reference_unit_codes).collect();
     assert!(
         expected.iter().flatten().any(|&c| c.abs() < S_REF as i16)
@@ -1018,16 +750,14 @@ fn component_build_paths_store_unit_rule_codes_for_non_unit_input() {
     for j in 0..dim {
         let mut q = vec![0i16; dim];
         q[j] = S_REF as i16;
-        for idx in &built {
-            let mut got = idx.exact_brute_force_i16(&q, n).unwrap();
-            got.sort_unstable_by_key(|&(i, _)| i);
-            let want: Vec<(usize, i64)> = expected
-                .iter()
-                .enumerate()
-                .map(|(i, row)| (i, i64::from(row[j]) * S_REF))
-                .collect();
-            assert_eq!(got, want, "coordinate {j}");
-        }
+        let mut got = idx.exact_brute_force_i16(&q, n).unwrap();
+        got.sort_unstable_by_key(|&(i, _)| i);
+        let want: Vec<(usize, i64)> = expected
+            .iter()
+            .enumerate()
+            .map(|(i, row)| (i, i64::from(row[j]) * S_REF))
+            .collect();
+        assert_eq!(got, want, "coordinate {j}");
     }
 }
 
@@ -1073,54 +803,6 @@ fn component_index_and_store_agree_on_non_unit_input() {
             .collect();
         assert_eq!(from_index, from_store);
     }
-}
-
-/// A rejected row fails every build path with the error of the lowest failing row
-/// (`NonFiniteVector::index` into the whole buffer), and a rejected `from_f32_mmap` leaves an
-/// existing `exact_path` and its directory as they were.
-#[test]
-fn component_build_rejects_rows_and_mmap_keeps_existing_file() {
-    let (n, dim) = (5000usize, 8usize); // > one 4096-doc mmap chunk
-    let mut docs = gen_unit_f32(n, dim, 17);
-    docs[4100 * dim + 3] = f32::NAN;
-    docs[4200 * dim] = 2.0e6; // ‖row‖ >= 2^20
-    let docs_f64: Vec<f64> = docs.iter().map(|&x| f64::from(x)).collect();
-    let nan_at = 4100 * dim + 3;
-
-    let tmp = TempDir::new().unwrap();
-    let exact_path = tmp.path().join("exact_i16.bin");
-    std::fs::write(&exact_path, b"keep").unwrap();
-    assert!(matches!(
-        VerifiedIndex::from_f32_in_memory(dim, &docs),
-        Err(UltrafineError::NonFiniteVector { index }) if index == nan_at
-    ));
-    assert!(matches!(
-        VerifiedIndex::from_f64_in_memory(dim, &docs_f64),
-        Err(UltrafineError::NonFiniteVector { index }) if index == nan_at
-    ));
-    assert!(matches!(
-        VerifiedIndex::from_f32_mmap(dim, &docs, &exact_path),
-        Err(UltrafineError::NonFiniteVector { index }) if index == nan_at
-    ));
-
-    docs[nan_at] = 0.0;
-    assert!(matches!(
-        VerifiedIndex::from_f32_in_memory(dim, &docs),
-        Err(UltrafineError::NormOutOfRange { .. })
-    ));
-    assert!(matches!(
-        VerifiedIndex::from_f32_mmap(dim, &docs, &exact_path),
-        Err(UltrafineError::NormOutOfRange { .. })
-    ));
-
-    assert_eq!(std::fs::read(&exact_path).unwrap(), b"keep");
-    let entries: Vec<_> = std::fs::read_dir(tmp.path()).unwrap().collect();
-    assert_eq!(entries.len(), 1, "no temp file left behind");
-
-    assert!(matches!(
-        VerifiedIndex::from_f32_mmap(dim, &docs[..dim], &tmp.path().join("..")),
-        Err(UltrafineError::Io(_))
-    ));
 }
 
 /// Codes at `i16::MIN` / `i16::MAX` (the dot of two `i16::MIN` codes overflows a 32-bit lane
@@ -1212,260 +894,4 @@ fn search_i16_with_extreme_codes_equals_scalar_brute_force() {
             );
         }
     }
-}
-
-#[test]
-fn component_builder_chunk_rows_for_budget_bounds() {
-    let budget = 12 * 1024 * 1024;
-    assert_eq!(
-        VerifiedIndexBuilder::chunk_rows_for_budget(0, 768, 4, budget),
-        0
-    );
-    assert_eq!(
-        VerifiedIndexBuilder::chunk_rows_for_budget(5, 768, 4, budget),
-        5
-    );
-    assert_eq!(
-        VerifiedIndexBuilder::chunk_rows_for_budget(100_000, 768, 4, budget),
-        4096
-    );
-    assert_eq!(
-        VerifiedIndexBuilder::chunk_rows_for_budget(100_000, 768, 8, budget),
-        2048
-    );
-    assert_eq!(
-        VerifiedIndexBuilder::chunk_rows_for_budget(100_000, 1000, 4, budget),
-        3136
-    );
-    // Large dim: 16 * 1_000_000 * 4 > 12 MiB -> minimum TILE_DOCS, clamped to n_docs.
-    assert_eq!(
-        VerifiedIndexBuilder::chunk_rows_for_budget(100, 1_000_000, 4, budget),
-        TILE_DOCS
-    );
-    assert_eq!(
-        VerifiedIndexBuilder::chunk_rows_for_budget(7, 1_000_000, 4, budget),
-        7
-    );
-    // Overflow safety on dim * elem_bytes.
-    assert_eq!(
-        VerifiedIndexBuilder::chunk_rows_for_budget(100, usize::MAX, 8, budget),
-        TILE_DOCS
-    );
-    assert_eq!(
-        VerifiedIndexBuilder::chunk_rows_for_budget(3, usize::MAX, 8, budget),
-        3
-    );
-}
-
-/// Chunked `VerifiedIndexBuilder` (in-memory and mmap, `f32` and `f64`) produces bit-identical
-/// `index.ufv` and `exact_i16.bin` files to single-shot builds across `n_docs` both divisible and
-/// non-divisible by `chunk_rows` and `TILE_DOCS`, and across mmap subchunk boundaries.
-#[test]
-fn component_builder_bit_identical_to_single_shot() {
-    let save_bytes = |idx: &VerifiedIndex, dir: &std::path::Path| -> (Vec<u8>, Vec<u8>) {
-        idx.save(dir).unwrap();
-        (
-            std::fs::read(dir.join("index.ufv")).unwrap(),
-            std::fs::read(dir.join("exact_i16.bin")).unwrap(),
-        )
-    };
-
-    let tmp = TempDir::new().unwrap();
-    // Cases: empty, divisible by chunk_rows & TILE_DOCS, divisible by TILE_DOCS only,
-    // non-divisible by both, plus non-block-aligned dim and crossing the 6 MiB mmap subchunk.
-    let cases: &[(usize, usize, usize)] = &[
-        (0, 40, 32),
-        (64, 40, 32),
-        (80, 40, 32),
-        (73, 40, 32),
-        (64, 64, 16),
-        (73, 64, 32),
-        (4200, 768, 2048),
-    ];
-
-    for (ci, &(n, dim, chunk_rows)) in cases.iter().enumerate() {
-        let docs = gen_unit_f32(n, dim, 100 + ci as u64);
-        let docs64: Vec<f64> = docs.iter().map(|&x| f64::from(x)).collect();
-
-        let single_mem = VerifiedIndex::from_f32_in_memory(dim, &docs).unwrap();
-        let single_mmap = VerifiedIndex::from_f32_mmap(
-            dim,
-            &docs,
-            &tmp.path().join(format!("single_mmap_{ci}.bin")),
-        )
-        .unwrap();
-
-        let mut b_mem_f32 = VerifiedIndexBuilder::in_memory(dim, n).unwrap();
-        let mut b_mem_f64 = VerifiedIndexBuilder::in_memory(dim, n).unwrap();
-        let mut b_mmap_f32 =
-            VerifiedIndexBuilder::mmap(dim, n, &tmp.path().join(format!("b_mmap32_{ci}.bin")))
-                .unwrap();
-        let mut b_mmap_f64 =
-            VerifiedIndexBuilder::mmap(dim, n, &tmp.path().join(format!("b_mmap64_{ci}.bin")))
-                .unwrap();
-
-        for start in (0..n).step_by(chunk_rows) {
-            let end = (start + chunk_rows).min(n);
-            b_mem_f32.push_f32(&docs[start * dim..end * dim]).unwrap();
-            b_mem_f64.push_f64(&docs64[start * dim..end * dim]).unwrap();
-            b_mmap_f32.push_f32(&docs[start * dim..end * dim]).unwrap();
-            b_mmap_f64
-                .push_f64(&docs64[start * dim..end * dim])
-                .unwrap();
-        }
-
-        let want = save_bytes(&single_mem, &tmp.path().join(format!("want_{ci}")));
-        for (label, idx) in [
-            ("single_mmap", single_mmap),
-            ("builder_mem_f32", b_mem_f32.finish().unwrap()),
-            ("builder_mem_f64", b_mem_f64.finish().unwrap()),
-            ("builder_mmap_f32", b_mmap_f32.finish().unwrap()),
-            ("builder_mmap_f64", b_mmap_f64.finish().unwrap()),
-        ] {
-            let got = save_bytes(&idx, &tmp.path().join(format!("{label}_{ci}")));
-            assert_eq!(got.0, want.0, "index.ufv mismatch for {label} case {ci}");
-            assert_eq!(
-                got.1, want.1,
-                "exact_i16.bin mismatch for {label} case {ci}"
-            );
-        }
-    }
-}
-
-/// Chunked `VerifiedIndexBuilder` preserves global, lowest-row error indices across chunks,
-/// rejects misused pushes/finishes, and cleans up temp files on every failure path.
-#[test]
-fn component_builder_errors_and_global_indices() {
-    let (n, dim, chunk_rows) = (80usize, 8usize, 32usize);
-    let mut docs = gen_unit_f32(n, dim, 55);
-    // Chunk 0 (0..32) clean; chunk 1 (32..64) has NaN at row 49 coord 5 and +Inf at row 55 coord 1;
-    // chunk 2 (64..80) has norm >= 2^20 at row 70.
-    let nan_at = 49 * dim + 5;
-    let inf_at = 55 * dim + 1;
-    docs[nan_at] = f32::NAN;
-    docs[inf_at] = f32::INFINITY;
-    docs[70 * dim] = 2.0e6;
-    let docs64: Vec<f64> = docs.iter().map(|&x| f64::from(x)).collect();
-
-    let tmp = TempDir::new().unwrap();
-    let existing = tmp.path().join("existing.bin");
-    std::fs::write(&existing, b"keep").unwrap();
-    let absent_dir = TempDir::new().unwrap();
-    let absent = absent_dir.path().join("absent.bin");
-
-    let run_chunks_f32 = |mut b: VerifiedIndexBuilder, d: &[f32]| -> ultrafine_vec::Result<()> {
-        for start in (0..n).step_by(chunk_rows) {
-            let end = (start + chunk_rows).min(n);
-            b.push_f32(&d[start * dim..end * dim])?;
-        }
-        b.finish().map(|_| ())
-    };
-    let run_chunks_f64 = |mut b: VerifiedIndexBuilder, d: &[f64]| -> ultrafine_vec::Result<()> {
-        for start in (0..n).step_by(chunk_rows) {
-            let end = (start + chunk_rows).min(n);
-            b.push_f64(&d[start * dim..end * dim])?;
-        }
-        b.finish().map(|_| ())
-    };
-
-    // Lowest failing row in chunk 1 is row 49 coord 5.
-    assert!(matches!(
-        run_chunks_f32(VerifiedIndexBuilder::in_memory(dim, n).unwrap(), &docs),
-        Err(UltrafineError::NonFiniteVector { index }) if index == nan_at
-    ));
-    assert!(matches!(
-        run_chunks_f64(VerifiedIndexBuilder::in_memory(dim, n).unwrap(), &docs64),
-        Err(UltrafineError::NonFiniteVector { index }) if index == nan_at
-    ));
-    assert!(matches!(
-        run_chunks_f32(VerifiedIndexBuilder::mmap(dim, n, &existing).unwrap(), &docs),
-        Err(UltrafineError::NonFiniteVector { index }) if index == nan_at
-    ));
-    assert!(matches!(
-        run_chunks_f64(VerifiedIndexBuilder::mmap(dim, n, &absent).unwrap(), &docs64),
-        Err(UltrafineError::NonFiniteVector { index }) if index == nan_at
-    ));
-    assert_eq!(std::fs::read(&existing).unwrap(), b"keep");
-    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
-    assert!(!absent.exists());
-    assert_eq!(std::fs::read_dir(absent_dir.path()).unwrap().count(), 0);
-
-    // Fix row 49 -> row 55 (+Inf) is now lowest failing.
-    docs[nan_at] = 0.0;
-    assert!(matches!(
-        run_chunks_f32(VerifiedIndexBuilder::in_memory(dim, n).unwrap(), &docs),
-        Err(UltrafineError::NonFiniteVector { index }) if index == inf_at
-    ));
-
-    // Fix row 55 -> row 70 in chunk 2 (partial final chunk) fails with NormOutOfRange.
-    docs[inf_at] = 0.0;
-    assert!(matches!(
-        run_chunks_f32(VerifiedIndexBuilder::in_memory(dim, n).unwrap(), &docs),
-        Err(UltrafineError::NormOutOfRange { .. })
-    ));
-    assert!(matches!(
-        run_chunks_f32(
-            VerifiedIndexBuilder::mmap(dim, n, &existing).unwrap(),
-            &docs
-        ),
-        Err(UltrafineError::NormOutOfRange { .. })
-    ));
-    assert_eq!(std::fs::read(&existing).unwrap(), b"keep");
-    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
-
-    // Builder contract / misuse errors.
-    assert!(matches!(
-        VerifiedIndexBuilder::in_memory(0, 1),
-        Err(UltrafineError::InvalidDim { dim: 0 })
-    ));
-    assert!(matches!(
-        VerifiedIndexBuilder::in_memory(MAX_DIM + 1, 1),
-        Err(UltrafineError::InvalidDim { .. })
-    ));
-    assert!(matches!(
-        VerifiedIndexBuilder::in_memory(32, usize::MAX),
-        Err(UltrafineError::InvalidParameter(_))
-    ));
-    assert!(matches!(
-        VerifiedIndexBuilder::mmap(0, 1, &existing),
-        Err(UltrafineError::InvalidDim { dim: 0 })
-    ));
-    assert!(matches!(
-        VerifiedIndexBuilder::mmap(32, 1, &tmp.path().join("..")),
-        Err(UltrafineError::Io(_))
-    ));
-
-    let clean = gen_unit_f32(25, dim, 77);
-    let mut b = VerifiedIndexBuilder::in_memory(dim, 25).unwrap();
-    assert!(matches!(
-        b.push_f32(&clean[..dim + 1]),
-        Err(UltrafineError::BufferLengthMismatch { .. })
-    ));
-    b.push_f32(&[]).unwrap();
-    // Pushing > n_docs fails.
-    assert!(matches!(
-        b.push_f32(&gen_unit_f32(26, dim, 78)),
-        Err(UltrafineError::InvalidParameter(_))
-    ));
-    // Pushing a partial tile then pushing more fails.
-    b.push_f32(&clean[..10 * dim]).unwrap();
-    assert!(matches!(
-        b.push_f32(&clean[10 * dim..]),
-        Err(UltrafineError::InvalidParameter(_))
-    ));
-    // Finishing early fails.
-    assert!(matches!(
-        b.finish(),
-        Err(UltrafineError::InvalidParameter(_))
-    ));
-
-    // Finishing an mmap builder early also cleans up its temp file.
-    let early_path = absent_dir.path().join("early.bin");
-    let b_early = VerifiedIndexBuilder::mmap(dim, 25, &early_path).unwrap();
-    assert!(matches!(
-        b_early.finish(),
-        Err(UltrafineError::InvalidParameter(_))
-    ));
-    assert!(!early_path.exists());
-    assert_eq!(std::fs::read_dir(absent_dir.path()).unwrap().count(), 0);
 }

@@ -22,7 +22,7 @@ use ultrafine_vec::simd::{
     SimdTier, dot_i16_i16, dot_i16_i16_scalar, dot_i16_le_bytes, dot_i16_le_bytes_scalar,
 };
 use ultrafine_vec::{INLINE, Threads, payload};
-use ultrafine_vec::{Metric, SearchOptions, UltrafineError, UpsertRecord, VerifiedStore};
+use ultrafine_vec::{Metric, SearchOptions, UpsertRecord, VerifiedStore};
 
 /// `parallel` as a thread cap: the whole pool, or inline.
 fn threads(parallel: bool) -> Threads {
@@ -297,8 +297,6 @@ proptest! {
         prop_assert_eq!(&orig.indices, &r_mem.indices);
         prop_assert_eq!(&orig.raw_scores_i64, &r_mmap.raw_scores_i64);
         prop_assert_eq!(&orig.raw_scores_i64, &r_mem.raw_scores_i64);
-        prop_assert_eq!(&orig.scores, &r_mmap.scores);
-        prop_assert_eq!(&orig.scores, &r_mem.scores);
         prop_assert_eq!(&orig.cert, &r_mmap.cert);
         prop_assert_eq!(&orig.cert, &r_mem.cert);
 
@@ -310,15 +308,6 @@ proptest! {
         prop_assert_eq!(&orig_f.indices, &mmap_f.indices);
         prop_assert_eq!(&orig_f.raw_scores_i64, &mmap_f.raw_scores_i64);
         prop_assert_eq!(&orig_f.cert, &mmap_f.cert);
-
-        let rescored_orig = idx.rescore_exact_i16(&q, &orig.indices).unwrap();
-        let rescored_mmap = loaded_mmap.rescore_exact_i16(&q, &orig.indices).unwrap();
-        prop_assert_eq!(rescored_orig, rescored_mmap);
-        if n_docs > 0 {
-            let err = loaded_mmap.rescore_exact_i16(&q, &[n_docs]).unwrap_err();
-            let is_oob = matches!(err, UltrafineError::OutOfBoundsId { .. });
-            prop_assert!(is_oob);
-        }
     }
 
     #[test]
@@ -391,8 +380,7 @@ fn test_stage15_boundary_refinement_exactness() {
 
     let tmp = TempDir::new().unwrap();
     let idx_mem = VerifiedIndex::from_f32_in_memory(dim, &docs).unwrap();
-    let idx_mmap =
-        VerifiedIndex::from_f32_mmap(dim, &docs, &tmp.path().join("exact_s15.bin")).unwrap();
+    let idx_mmap = VerifiedIndex::from_f32_mapped(dim, &docs, tmp.path()).unwrap();
 
     let gt = idx_mem.exact_brute_force_i16(&q_i16, 10).unwrap();
     let gt_ids: Vec<usize> = gt.iter().map(|&(id, _)| id).collect();

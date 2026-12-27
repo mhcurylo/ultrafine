@@ -16,9 +16,8 @@ use ultrafine_vec::disk::manifest::{
 };
 use ultrafine_vec::disk::wal::{WalOp, WalVector, WalWriter, replay_wal};
 use ultrafine_vec::engine::ExactStore;
-use ultrafine_vec::engine::VerifiedIndex;
 use ultrafine_vec::{
-    CheckStatus, ExactRecord, FieldIndexType, FilterExpr, FsyncPolicy, HybridSearchOptions, INLINE,
+    CheckStatus, ExactRecord, FieldIndexType, FilterExpr, FsyncPolicy, HybridSearchOptions,
     MAX_PAYLOAD_DEPTH, Metric, Payload, ScrubCursor, SearchOptions, SparseSearchOptions,
     SparseVector, UltrafineError, UpsertRecord, VerifiedStore, payload,
 };
@@ -291,30 +290,6 @@ fn scrub_resumes_from_a_cursor_in_an_unknown_chunk() {
     assert!(!again.restarted);
 }
 
-/// A query `allowed_ids` list is checked against the index size.
-#[test]
-fn index_mmr_rejects_out_of_range_allowed_ids() {
-    let docs: Vec<f32> = (0..32).map(|i| (i % 7) as f32 - 3.0).collect();
-    let idx = VerifiedIndex::from_f32_in_memory(4, &docs).unwrap();
-    let q = [1.0f32, 0.5, 0.0, 0.0];
-    let q64 = [1.0f64, 0.5, 0.0, 0.0];
-    assert!(matches!(
-        idx.search_mmr_f32(&q, Some(&[0, 99]), 2, 4, 0.5, INLINE),
-        Err(UltrafineError::OutOfBoundsId { .. })
-    ));
-    assert!(matches!(
-        idx.search_mmr_f64(&q64, Some(&[0, 0]), 2, 4, 0.5, INLINE),
-        Err(UltrafineError::DuplicateAllowedId { .. })
-    ));
-    assert_eq!(
-        idx.search_mmr_f64(&q64, Some(&[0, 1, 2, 3]), 2, 4, 0.5, INLINE)
-            .unwrap()
-            .indices
-            .len(),
-        2
-    );
-}
-
 /// Prefetching rows of an in-memory exact store is a no-op.
 #[test]
 fn prefetch_of_in_memory_rows_does_nothing() {
@@ -376,19 +351,6 @@ fn verify_dir_without_a_manifest_checks_nothing_else() {
     assert_eq!(report.checks[0].file, "manifest.json");
     assert_eq!(report.checks[0].status, CheckStatus::Unchecked);
     assert_eq!(report.wal_frames, 0);
-}
-
-/// MMR over every row (no allowed-id list) in both float widths.
-#[test]
-fn index_mmr_without_an_allowed_list_ranks_every_row() {
-    let docs: Vec<f32> = (0..32).map(|i| (i % 7) as f32 - 3.0).collect();
-    let idx = VerifiedIndex::from_f32_in_memory(4, &docs).unwrap();
-    let q32 = [1.0f32, 0.5, 0.0, 0.0];
-    let q64 = [1.0f64, 0.5, 0.0, 0.0];
-    let a = idx.search_mmr_f32(&q32, None, 3, 6, 0.7, INLINE).unwrap();
-    let b = idx.search_mmr_f64(&q64, None, 3, 6, 0.7, INLINE).unwrap();
-    assert_eq!(a.indices, b.indices);
-    assert_eq!(a.indices.len(), 3);
 }
 
 /// Every rejected MMR or hybrid query names its cause, and a store without vectors answers a

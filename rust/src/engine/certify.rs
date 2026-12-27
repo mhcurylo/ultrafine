@@ -17,9 +17,11 @@ pub(crate) trait TieOrder: Sync {
     }
 }
 
-/// `VerifiedIndex` order: the slot is the identifier at this layer.
+/// Ascending row slot, for tests: a store breaks ties by record id.
+#[cfg(feature = "__internals")]
 pub(crate) struct BySlot;
 
+#[cfg(feature = "__internals")]
 impl TieOrder for BySlot {
     #[inline]
     fn tie_cmp(&self, a: usize, b: usize) -> std::cmp::Ordering {

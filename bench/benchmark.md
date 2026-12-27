@@ -42,7 +42,7 @@ cores; the 1-core pass reuses them.
 
 - On a machine with more than 4 cores a 4-core pass runs the first two steps for ultrafine and FAISS Flat only: a
   scaling check, not a competitor comparison.
-- On demand (`ONLY=<step>`): `batch`, `batch_store`, `rig_sweep_1m`, `rig_sweep_100k`, `filtered`, `cluster_bench`,
+- On demand (`ONLY=<step>`): `batch`, `rig_sweep_1m`, `rig_sweep_100k`, `filtered`, `cluster_bench`,
   `cluster_bench_shared`, `tenant_load`, `pdx_head_to_head`.
 - `batch_competitors` runs Q=1, 8 and 256. It times an exact scan on 256 queries (per caller, too) and an ANN engine on
   1,024. Every engine is graded on the first 256.
@@ -149,7 +149,7 @@ the cloud VMs.
   and after a 64Ki-row uncompacted tail. Q=8 shares one tenant; Q=256 mixes the band's tenants.
   Linux: resident and peak MB of each compaction. `cluster_bench_shared`: 10% of rows belong to
   two tenants (array-valued `tenant`).
-- `tenant_load`: open-loop single filtered queries (`fanout_load`) with a block of `m` slots
+- `tenant_load`: open-loop single filtered queries (`fanout_load`, an in-memory store with the tenant field indexed) with a block of `m` slots
   (clustered tenant) and `m` random slots (scattered tenant), one fan-out rule on both sides
   (8192 candidates).
   p50 and p99 at 10/30/50/80/95% of each layout's own capacity; capacity is in the row. `TENANT_CELLS`

@@ -98,15 +98,6 @@ fn component_ufv_save_load_roundtrip_and_inplace() {
     }
 }
 
-/// `index.ufv` bytes with the CRC32 trailer recomputed, so a changed value reaches the checks
-/// behind it.
-fn reseal_ufv(mut b: Vec<u8>) -> Vec<u8> {
-    let n = b.len() - 4;
-    let crc = crc32fast::hash(&b[..n]);
-    b[n..].copy_from_slice(&crc.to_le_bytes());
-    b
-}
-
 /// Where the codes start in `index.ufv`: a 44-byte header and 20 zeros.
 const UFV_CODES: usize = 64;
 
@@ -127,51 +118,10 @@ fn corrupt_message(dir: &std::path::Path) -> String {
     }
 }
 
-/// `VerifiedIndex::load` checks the CRC32 at the end of `index.ufv`: one flipped bit in any column
-/// or in the trailer fails the load, zeroed error bounds included.
-#[test]
-fn index_load_rejects_flipped_bytes() {
-    let docs = load_f32_fixture("scifact_mini_bge_docs.f32");
-    let tmp = TempDir::new().unwrap();
-    let (n, dim) = (40, 384);
-    let idx = VerifiedIndex::from_f32_in_memory(dim, &docs[..dim * n]).unwrap();
-    idx.save(tmp.path()).unwrap();
-    let ufv = tmp.path().join("index.ufv");
-    let good = std::fs::read(&ufv).unwrap();
-    let cols = ufv_columns(n, dim);
-    assert_eq!(cols[3] + 8 * n + 4, good.len());
-
-    for at in [
-        UFV_CODES - 1,
-        UFV_CODES,
-        5000,
-        cols[0],
-        cols[0] + 8,
-        cols[1],
-        cols[2],
-        cols[3],
-        good.len() - 1,
-    ] {
-        for bit in [0x01, 0x80] {
-            let mut b = good.clone();
-            b[at] ^= bit;
-            std::fs::write(&ufv, &b).unwrap();
-            assert!(corrupt_message(tmp.path()).contains("CRC32"), "byte {at}");
-        }
-    }
-    let mut b = good.clone();
-    b[cols[1]..cols[3]].fill(0);
-    std::fs::write(&ufv, &b).unwrap();
-    assert!(corrupt_message(tmp.path()).contains("CRC32"));
-
-    std::fs::write(&ufv, &good).unwrap();
-    assert_eq!(VerifiedIndex::load(tmp.path(), true).unwrap().len(), n);
-}
-
-/// Values no index has are refused even under a matching CRC32, and a file of the previous
+/// Values no index has are refused also where no checksum is compared, and a file of an unknown
 /// version is named as such.
 #[test]
-fn index_load_range_checks_resealed_columns() {
+fn index_load_range_checks_the_columns() {
     let docs = load_f32_fixture("scifact_mini_bge_docs.f32");
     let tmp = TempDir::new().unwrap();
     let (n, dim) = (20, 384);
@@ -179,7 +129,8 @@ fn index_load_range_checks_resealed_columns() {
     idx.save(tmp.path()).unwrap();
     let ufv = tmp.path().join("index.ufv");
     let good = std::fs::read(&ufv).unwrap();
-    assert_eq!(reseal_ufv(good.clone()), good, "the trailer is the CRC32");
+    let (body, trailer) = good.split_at(good.len() - 4);
+    assert_eq!(trailer, crc32fast::hash(body).to_le_bytes());
     let [metas, r, d_hat, u_sq] = ufv_columns(n, dim);
     let steps = metas + 8;
     let last = 4 * (n - 1);
@@ -194,9 +145,9 @@ fn index_load_range_checks_resealed_columns() {
     for (what, at, value) in cases {
         let mut b = good.clone();
         b[at..at + value.len()].copy_from_slice(&value);
-        std::fs::write(&ufv, reseal_ufv(b)).unwrap();
+        std::fs::write(&ufv, &b).unwrap();
         let m = corrupt_message(tmp.path());
-        assert!(m.contains(what) && !m.contains("CRC32"), "{what}: {m}");
+        assert!(m.contains(what), "{what}: {m}");
     }
 
     // Version 3 had no trailer.
@@ -243,12 +194,10 @@ fn index_load_reads_version_4() {
     let mut damaged = old.to_vec();
     damaged[steps..steps + 2].copy_from_slice(&258u16.to_le_bytes());
     std::fs::write(dir.join("index.ufv"), &damaged).unwrap();
-    assert!(corrupt_message(&dir).contains("CRC32"));
-    std::fs::write(dir.join("index.ufv"), reseal_ufv(damaged)).unwrap();
     assert!(corrupt_message(&dir).contains("block step 258"));
     let mut wrong_tile = old.to_vec();
     wrong_tile[32..36].copy_from_slice(&8u32.to_le_bytes());
-    std::fs::write(dir.join("index.ufv"), reseal_ufv(wrong_tile)).unwrap();
+    std::fs::write(dir.join("index.ufv"), &wrong_tile).unwrap();
     assert!(corrupt_message(&dir).contains("tile_docs"));
 }
 
@@ -268,7 +217,7 @@ fn index_load_checks_the_steps_of_a_partial_group() {
     for b in 0..4 {
         let mut bad = good.clone();
         bad[steps + 2 * b..][..2].copy_from_slice(&300u16.to_le_bytes());
-        std::fs::write(&ufv, reseal_ufv(bad)).unwrap();
+        std::fs::write(&ufv, &bad).unwrap();
         if b < 3 {
             assert!(corrupt_message(tmp.path()).contains("block step 300"));
             continue;
@@ -404,7 +353,7 @@ fn component_hostile_corrupt_files_rejected() {
     let steps_offset = ufv_columns(8, 384)[0] + 8;
     let mut zero_step = orig_ufv.clone();
     zero_step[steps_offset..steps_offset + 2].copy_from_slice(&0u16.to_le_bytes());
-    try_corrupt("zero_step", &reseal_ufv(zero_step), Some(&orig_exact));
+    try_corrupt("zero_step", &zero_step, Some(&orig_exact));
     // Missing exact_i16.bin
     try_corrupt("missing_exact", &orig_ufv, None);
     // Mismatched exact_i16.bin size
@@ -550,16 +499,11 @@ fn component_store_persistence_delta_compact_and_corrupt_state() {
 
     let idx_dir_a = tmp.path().join("idx_a");
     let idx_dir_b = tmp.path().join("idx_b");
-    let idx_a = ultrafine_vec::engine::VerifiedIndex::from_f32_mmap(
-        384,
-        &docs[..8 * 384],
-        &idx_dir_a.join("exact_i16.bin"),
-    )
-    .unwrap();
+    let idx_a = VerifiedIndex::from_f32_in_memory(384, &docs[..8 * 384]).unwrap();
     idx_a.save(&idx_dir_a).unwrap();
-    let idx_mmap = ultrafine_vec::engine::VerifiedIndex::load(&idx_dir_a, true).unwrap();
+    let idx_mmap = VerifiedIndex::load(&idx_dir_a, true).unwrap();
     idx_mmap.save(&idx_dir_b).unwrap();
-    let idx_b = ultrafine_vec::engine::VerifiedIndex::load(&idx_dir_b, true).unwrap();
+    let idx_b = VerifiedIndex::load(&idx_dir_b, true).unwrap();
     assert_eq!(idx_b.len(), 8);
 
     let mut overflow_ufv = std::fs::read(idx_dir_a.join("index.ufv")).unwrap();
@@ -568,7 +512,7 @@ fn component_store_persistence_delta_compact_and_corrupt_state() {
     std::fs::create_dir_all(&overflow_dir).unwrap();
     std::fs::write(overflow_dir.join("index.ufv"), &overflow_ufv).unwrap();
     assert!(matches!(
-        ultrafine_vec::engine::VerifiedIndex::load(&overflow_dir, false),
+        VerifiedIndex::load(&overflow_dir, false),
         Err(UltrafineError::CorruptIndex(_))
     ));
 

@@ -79,7 +79,7 @@ Rows have 768 dimensions unless the table says otherwise, and the tenants' rows 
   - The result is a cosine store. The ids are the row numbers, the payloads are empty, and searches return the same rows in the same order.
   - The index did not keep the lengths of the vectors, so every record gets norm 1 (a zero vector 0).
   - An index with rows that are not unit vectors is refused, because its scores were not cosines. `0.3.0` and earlier stored vectors as they were given. Build a store from the original vectors instead.
-- **What belonged to it:** in Python `SearchTimings` and `UltrafineIndexError`; in Rust `VerifiedIndexBuilder`, `PassTimings` and `SearchResult`. The Rust error variants `BufferLengthMismatch`, `MaskLengthMismatch`, `OutOfBoundsId` and `DuplicateAllowedId` still exist but are hidden from the documentation, because no store call returns them.
+- **What belonged to it:** in Python `SearchTimings` and `UltrafineIndexError`; in Rust `VerifiedIndexBuilder`, `PassTimings` and `SearchResult`. The Rust error variants `BufferLengthMismatch`, `MaskLengthMismatch`, `OutOfBoundsId` and `DuplicateAllowedId` are gone too: no store call returned them.
 
 ### Fixed
 - **Documentation of `save()` and `snapshot()`:** they replace a store that is already in the target directory, and the documentation did not say so. `backup()` refuses a directory that is not empty.

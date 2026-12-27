@@ -43,7 +43,6 @@ from .types import (
 __all__ = [
     "UltrafineError",
     "UltrafineValueError",
-    "UltrafineIndexError",
     "StoreLockedError",
     "StoreClosedError",
     "StorePoisonedError",
@@ -52,7 +51,6 @@ __all__ = [
     "ReadOnlyStoreError",
     "CorruptIndexError",
     "UnsupportedFormatError",
-    "_VerifiedIndex",
     "VerifiedStore",
     "StoreView",
     "SearchCertificate",
@@ -76,9 +74,6 @@ class UltrafineError(Exception):
 
 class UltrafineValueError(UltrafineError, builtins.ValueError):
     """Invalid dimension, vector, record id, parameter, mask or filter."""
-
-class UltrafineIndexError(UltrafineError, builtins.IndexError):
-    """A ``_VerifiedIndex`` row position is out of range. No public call raises it."""
 
 class StoreLockedError(UltrafineError, builtins.BlockingIOError):
     """The store directory is locked by another writer."""
@@ -186,173 +181,6 @@ class HybridSearchResult(NamedTuple):
 
     hits: list[HybridHit]
     certificate: SearchCertificate
-
-class _SearchTimings(TypedDict):
-    """Wall time of each pass of ``_VerifiedIndex.search_timed``, in nanoseconds."""
-
-    prepare_ns: int
-    """Query quantization."""
-    scan_ns: int
-    """INT8 scan of the codes."""
-    refine_ns: int
-    """Tighter bounds for the documents the scan left undecided."""
-    exact_ns: int
-    """Exact INT16 reads."""
-    total_ns: int
-    """The whole call."""
-
-@final
-class _VerifiedIndex:
-    """Immutable Top-k index over float32 or float64 vectors, addressed by row position. Not part
-    of the public API: it is for this project's tests and benchmarks, and can change in any release.
-
-    Each row is stored as unit-length INT16 codes and its length is discarded, so scores are
-    cosine, exact relative to `INT16` brute force; equal scores go to the lower row. Use
-    ``VerifiedStore`` for dot or L2, record ids, payload filters or a WAL.
-
-    Raises:
-        TypeError: an array has another dtype or number of dimensions.
-        UltrafineValueError: an array is not contiguous, a query is not finite or has another
-            dimension than the index, ``threads`` is ``0``, or an option is out of range.
-    """
-
-    @staticmethod
-    def from_numpy(
-        embeddings: FloatArray,
-        /,
-        *,
-        mmap_path: str | os.PathLike[str] | None = None,
-    ) -> _VerifiedIndex:
-        """Build an index from `(N, dim)` rows; with `mmap_path` the exact rows live in that file.
-
-        Raises:
-            UltrafineValueError: ``dim`` is ``0``, or `embeddings` is not C-contiguous or finite.
-            OSError: `mmap_path` cannot be written.
-        """
-    def save(self, path: str | os.PathLike[str], /) -> None:
-        """Write `index.ufv` and `exact_i16.bin` to the directory `path`.
-
-        Raises:
-            OSError: a file cannot be written.
-        """
-    @staticmethod
-    def load(path: str | os.PathLike[str], /, *, mmap: bool = True) -> _VerifiedIndex:
-        """Load the index saved in the directory `path`.
-
-        The CRC32 of `index.ufv` is checked, which finds damage but not a deliberate edit that
-        updates it. `exact_i16.bin` is checked for its length only.
-
-        Raises:
-            CorruptIndexError: `index.ufv` is damaged or of another version, or `exact_i16.bin`
-                has the wrong length.
-            OSError: a file is missing or cannot be read.
-        """
-    @property
-    def dim(self) -> int:
-        """Dimension of the rows."""
-    @property
-    def padded_dim(self) -> int:
-        """``dim`` rounded up to a multiple of ``BLOCK_SIZE``."""
-    @property
-    def quantized_ram_bytes(self) -> int:
-        """Bytes of memory the INT8 codes and their per-row bounds take."""
-    @property
-    def exact_store_bytes(self) -> int:
-        """Bytes of the exact INT16 rows, in memory or in the mapped file."""
-    @property
-    def is_mmap_backed(self) -> bool:
-        """True if the exact INT16 rows are read from a memory-mapped file."""
-    def __len__(self) -> int: ...
-    def search(
-        self,
-        query: FloatArray,
-        /,
-        *,
-        k: int = 10,
-        threads: int | None = None,
-    ) -> tuple[NDArray[np.int64], NDArray[np.float32], SearchCertificate]:
-        """Top-k for one query `(dim,)`, exact relative to `INT16` brute force."""
-    def search_timed(
-        self,
-        query: FloatArray,
-        /,
-        *,
-        k: int = 10,
-        threads: int | None = None,
-    ) -> tuple[NDArray[np.int64], NDArray[np.float32], SearchCertificate, _SearchTimings]:
-        """`search` plus the wall time of each pass.
-
-        A benchmarking aid; the ids, scores and certificate equal `search`.
-        """
-    def search_batch(
-        self,
-        queries: FloatArray,
-        /,
-        *,
-        k: int = 10,
-        threads: int | None = None,
-    ) -> tuple[NDArray[np.int64], NDArray[np.float32], list[SearchCertificate]]:
-        """Top-k for each row of a batch `(Q, dim)`, exact relative to `INT16` brute force.
-
-        Pass 1 reads the codes once for up to 8 queries; every row equals `search`.
-        """
-    def search_batch_filtered(
-        self,
-        queries: FloatArray,
-        allowed_ids: NDArray[np.int64],
-        /,
-        *,
-        k: int = 10,
-        threads: int | None = None,
-    ) -> tuple[NDArray[np.int64], NDArray[np.float32], list[SearchCertificate]]:
-        """Batched `search_filtered` over `(Q, dim)` queries sharing one `allowed_ids`.
-
-        Each 128-candidate slice is scored for every query while its codes are cached;
-        every row equals `search_filtered` on that query.
-
-        Raises:
-            UltrafineIndexError: a row in `allowed_ids` is out of range.
-            UltrafineValueError: `allowed_ids` repeats a row.
-        """
-    def search_filtered(
-        self,
-        query: FloatArray,
-        allowed_ids: NDArray[np.int64],
-        /,
-        *,
-        k: int = 10,
-        threads: int | None = None,
-    ) -> tuple[NDArray[np.int64], NDArray[np.float32], SearchCertificate]:
-        """Top-k over the rows in `allowed_ids` (1D int64 array), exact relative to `INT16`
-        brute force over those rows.
-
-        Raises:
-            UltrafineIndexError: a row in `allowed_ids` is out of range.
-            UltrafineValueError: `allowed_ids` repeats a row.
-        """
-    def search_filtered_mask(
-        self,
-        query: FloatArray,
-        mask: NDArray[np.bool_],
-        /,
-        *,
-        k: int = 10,
-        threads: int | None = None,
-    ) -> tuple[NDArray[np.int64], NDArray[np.float32], SearchCertificate]:
-        """Top-k over the rows where `mask` (1D bool, length `len(index)`) is true, exact
-        relative to `INT16` brute force.
-
-        Raises:
-            UltrafineValueError: `mask` has another length than the index.
-        """
-    def exact_brute_force(
-        self,
-        query: FloatArray,
-        /,
-        *,
-        k: int = 10,
-    ) -> tuple[NDArray[np.int64], NDArray[np.float32]]:
-        """Exact brute-force `INT16`-ref Top-k search (ground-truth oracle for verification/benchmarking)."""
 
 @final
 class VerifiedStore:

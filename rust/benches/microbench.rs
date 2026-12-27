@@ -1,7 +1,6 @@
 //! Tight `divan` microbenchmarks for `ultrafine-vec`'s core primitives:
 //! 1. Exact integer SIMD kernels (`i16 · u8` block/doc & `i16 · i16` across `384d / 768d / 1536d`)
 //! 2. `(tau, sigma)` Fishburn interval-order trichotomy pass (`5k / 100k` docs, `k = 10`)
-//! 3. `mmap` exact-rescore step (`1` doc & `13` docs across `384d / 768d / 1536d`, zero-copy vs RAM)
 //! 4. Metadata-indexed filtered search (`10k × 384d`, ~1% compound `Eq AND Gte` filter)
 //! 5. WAL durability (`UFW1` framing/CRC32, `FsyncPolicy` & batching, `O(1)` vs `O(N)` checkpoint, crash replay)
 //! 6. Pass-1 scan kernels per supported SIMD tier (range, batch Q = 4 / 8, id lists),
@@ -10,7 +9,6 @@
 use divan::{Bencher, black_box};
 use tempfile::TempDir;
 use ultrafine_vec::Durability;
-use ultrafine_vec::engine::VerifiedIndex;
 use ultrafine_vec::engine::{certify_topk_scores, partition_with_thresholds};
 use ultrafine_vec::payload;
 use ultrafine_vec::simd::{SimdTier, dot_i16_i16, dot_i16_i16_scalar};
@@ -113,19 +111,12 @@ mod simd_kernels {
 mod trichotomy {
     use super::*;
 
+    /// Stage-1 `(centre, error bound)` pairs of one query against `n` rows.
     fn build_tracked_scores(n: usize) -> Vec<(i64, u64)> {
-        let dim = 384usize;
-        let docs = gen_unit_f32(n.min(2048), dim, 0xabcd);
-        let q = gen_unit_f32(1, dim, 0xdcba);
-        let idx = VerifiedIndex::from_f32_in_memory(dim, &docs).unwrap();
-        let mut q_i16 = vec![0i16; dim];
-        ultrafine_vec::quantize_f32_to_i16(&q, &mut q_i16).unwrap();
-        let base = idx.tracked_scores_i16(&q_i16).unwrap();
-        let mut scores = Vec::with_capacity(n);
-        for i in 0..n {
-            scores.push(base[i % base.len()]);
-        }
-        scores
+        let mut rng = Lcg(0xabcd);
+        let rows = Rows::random(&mut rng, n.min(2048), 384 / ultrafine_vec::BLOCK_SIZE);
+        let base = Query::random(&mut rng, 384 / ultrafine_vec::BLOCK_SIZE).scores(&rows);
+        base.iter().copied().cycle().take(n).collect()
     }
 
     #[divan::bench(args = [5_000, 100_000])]
@@ -145,54 +136,6 @@ mod trichotomy {
                 black_box(part.sigma),
                 black_box(&scores),
             )
-        });
-    }
-}
-
-#[divan::bench_group(name = "3_mmap_exact_rescore")]
-mod mmap_exact_rescore {
-    use super::*;
-
-    #[divan::bench(args = [384, 768, 1536])]
-    fn mmap_13docs_zero_copy(bencher: Bencher, dim: usize) {
-        let n_docs = 256usize;
-        let docs = gen_unit_f32(n_docs, dim, 0xfeed_face);
-        let q = gen_i16(dim, 0xcafe_babe);
-        let tmp = TempDir::new().unwrap();
-        let idx =
-            VerifiedIndex::from_f32_mmap(dim, &docs, &tmp.path().join("exact_i16.bin")).unwrap();
-        let cand_ids: Vec<usize> = (0..13).map(|i| (i * 19) % n_docs).collect();
-        bencher.bench_local(|| {
-            idx.rescore_exact_i16(black_box(&q), black_box(&cand_ids))
-                .unwrap()
-        });
-    }
-
-    #[divan::bench(args = [384, 768, 1536])]
-    fn mmap_1doc_zero_copy(bencher: Bencher, dim: usize) {
-        let n_docs = 256usize;
-        let docs = gen_unit_f32(n_docs, dim, 0xfeed_face);
-        let q = gen_i16(dim, 0xcafe_babe);
-        let tmp = TempDir::new().unwrap();
-        let idx =
-            VerifiedIndex::from_f32_mmap(dim, &docs, &tmp.path().join("exact_i16.bin")).unwrap();
-        let cand_ids = [137usize];
-        bencher.bench_local(|| {
-            idx.rescore_exact_i16(black_box(&q), black_box(&cand_ids))
-                .unwrap()
-        });
-    }
-
-    #[divan::bench(args = [384, 768, 1536])]
-    fn memory_13docs_exact(bencher: Bencher, dim: usize) {
-        let n_docs = 256usize;
-        let docs = gen_unit_f32(n_docs, dim, 0xfeed_face);
-        let q = gen_i16(dim, 0xcafe_babe);
-        let idx = VerifiedIndex::from_f32_in_memory(dim, &docs).unwrap();
-        let cand_ids: Vec<usize> = (0..13).map(|i| (i * 19) % n_docs).collect();
-        bencher.bench_local(|| {
-            idx.rescore_exact_i16(black_box(&q), black_box(&cand_ids))
-                .unwrap()
         });
     }
 }

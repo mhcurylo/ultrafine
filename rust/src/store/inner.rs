@@ -334,19 +334,8 @@ impl StoreInner {
         if self.dim.is_some() {
             return Ok(());
         }
-        let _ = padded_dim_for(dim)?;
-        let idx = if self.use_mmap && !self.read_only {
-            if let Some(ref dir) = self.persist_dir {
-                fs::create_dir_all(dir)?;
-                VerifiedIndex::from_f32_mmap(dim, &[], &dir.join("exact_i16.bin"))?
-            } else {
-                VerifiedIndex::empty(dim)?
-            }
-        } else {
-            VerifiedIndex::empty(dim)?
-        };
+        self.vectors = Some(Vectors::new(VerifiedIndex::empty(dim)?, &[])?);
         self.dim = Some(dim);
-        self.vectors = Some(Vectors::new(idx, &[])?);
         Ok(())
     }
 
