@@ -307,7 +307,8 @@ theorem topk_tie_class_survives (k : Nat) (scores : List TrackedVal) (trues : Li
     ¬ Mem i (certifyTopK k scores).sureWinners ∧ Mem i (certifyTopK k scores).boundary :=
   tie_class_survives k scores trues hpw i ti hat hge hgt
 
-/-- Dot / L2 / hybrid: a sure winner's whole tie class fits inside the top `k`. -/
+/-- Dot / L2 / hybrid: a sure winner's whole tie class fits inside the top `k`. The statement of
+    `metric_topk_winners_sound` (`Spec/Metric`), listed here with the other tie-class theorems. -/
 theorem metric_winner_class_sound (P k : Nat) (scores : List TrackedVal) (keys floors : List Int)
     (hpw : PointwiseContains scores floors) (hf : FloorOf P keys floors)
     (i : Nat) (Ki : Int) (hat : AtIdx keys i Ki) (hw : Mem i (certifyTopK k scores).sureWinners) :

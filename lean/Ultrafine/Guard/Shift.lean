@@ -2,7 +2,7 @@ import Ultrafine.Arith.Int
 import Ultrafine.Guard.Interval
 
 /-!
-# Step 17.2: the per-query floor shift is an exact enclosure
+# The per-query floor shift is an exact enclosure
 
 Integer Dot / L2 map every Stage-1 dot interval `D ∈ [v − e, v + e]` to an exact `i128`
 interval `K ∈ [c − r, c + r]` (Dot `K = N_d·D`; L2 `K = 2N_q·N_d·D − N_d²·U_d`). Because
@@ -91,7 +91,7 @@ theorem shift_side (P : Nat) (x y : Int) (xr yr rq rr : Nat) (hyr : yr < P) (hrr
   rw [int_mul_add]
   exact h3
 
-/-- **The 17.2 shift enclosure.** With floor decompositions `c = P·cq + cr`, `r = P·rq + rr`,
+/-- The shift enclosure. With floor decompositions `c = P·cq + cr`, `r = P·rq + rr`,
     `K = P·kq + kr` (remainders in `[0, P)`) and `K ∈ [c − r, c + r]`, the shifted tracked value
     `⟨cq, rq + 2⟩` contains `kq = ⌊K / P⌋`. -/
 theorem shift_encloses (P : Nat) (c K cq kq : Int) (cr kr r rq rr : Nat)

@@ -11,7 +11,8 @@ first, compared by cross-multiplication; equal values sort by smaller id. Ids ar
 Rust: `rust/src/rrf.rs`, whose overflow check is `rrf_no_overflow` (flooring `W` at `1` when
 all weights are zero; see `rrf_zero_weight_fits`). `rrf_sum_is_rational_sum` shows `sumTerms`
 equals the exact rational sum `Σ w_i / q_i` over `∏ q_i`, and `rrf_add_scale_invariant` shows
-that gcd reduction between terms preserves the fraction value.
+that scaling the accumulated fraction does not change the value of the sum. The engine reduces
+by the gcd once, after the last term.
 -/
 
 namespace Ultrafine.Spec

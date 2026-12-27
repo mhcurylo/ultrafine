@@ -18,4 +18,5 @@ import Ultrafine.Guard.SearchCheck
 import Ultrafine.Guard.Segments
 import Ultrafine.Guard.Layers
 
-/-! Soundness of the search engine: interval scores, top-k certificates, metric maps, vertical tiles, RRF order, tie classes, and the result of a whole dense search. -/
+/-! Soundness of the search engine: interval scores, top-k certificates, metric maps,
+shifted-code kernels, RRF order, tie classes, and the result of a whole dense search. -/

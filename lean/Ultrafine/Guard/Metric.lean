@@ -4,7 +4,7 @@ import Ultrafine.Guard.Shift
 import Ultrafine.Guard.TopK
 
 /-!
-# Step 17.4: the integer Dot / L2 maps preserve containment
+# The integer Dot / L2 maps preserve containment
 
 Stage 1 certifies the exact dot `D = ⟨u_q, u_d⟩` inside `⟨v, e⟩`. The engine
 (`rust/src/engine/metric.rs`, `IntMap`) maps it to the exact ranking key:
@@ -18,12 +18,13 @@ Since `N, a ≥ 0` both maps are monotone in `D`, and:
 * `dot_map_encloses` / `l2_map_encloses`: the mapped interval contains the mapped key, so with
   `shifted_intervalLt_sound` (`Guard/Shift.lean`) the `Guard/TopK.lean` trichotomy certifies Dot / L2
   exactly as it certifies cosine;
-* `lazy_prune_sound`: the hot-path test `key(v + e) < cutoff·2^s` (lazy upper-bound pruning)
-  only discards docs whose exact key is strictly below a key already held.
+* `lazy_prune_sound`: for any `cut` at most the floored key of a held doc, the test
+  `key(v + e) < cut·2^s` (lazy upper-bound pruning) only discards docs whose exact key is strictly
+  below a key already held. The engine tests with `cut = cutoff − 2` (`skipSpec`,
+  `Guard/MetricCheck.lean`), so that it skips only docs the accumulator would drop itself.
 
-* `lazy_prune_floor_iff`: the hot-path test on the unshifted bound, `ub < cutoff·2^s`, is
-  exactly the shifted test `⌊ub / 2^s⌋ < cutoff`, so the Rust inner-loop skip is the shifted
-  prune, not only something implied by it.
+* `lazy_prune_floor_iff`: the test on the unshifted bound, `ub < cut·2^s`, is exactly the
+  shifted test `⌊ub / 2^s⌋ < cut`.
 * `metric_pruned_sound` / `metric_winners_sound`: end to end into `Guard/TopK.lean`. Run the
   trichotomy on the shifted intervals (`dot_shifted_contains` / `l2_shifted_contains` give the
   containment of the floored keys). Then a pruned doc has at least `k` docs with a strictly
@@ -93,7 +94,7 @@ theorem lazy_prune_sound (P : Nat) (k ub cut kq : Int) (kr : Nat) (Kheld : Int)
     (int_lt_of_lt_of_le hub
       (int_le_trans (int_ofNat_mul_le_mul P hcut) (int_le_add_ofNat_right _ kr)))
 
-/-- Lazy pruning for L2 as the engine runs it: `ub = key(v + e)`. -/
+/-- Lazy pruning for L2: `ub = key(v + e)`. The engine's `cut` is its running cutoff less 2. -/
 theorem l2_lazy_prune_sound (P a N U : Nat) (v D : Int) (e : Nat) (cut kq : Int) (kr : Nat)
     (Kheld : Int) (hD : tvContains ⟨v, e⟩ D)
     (hub : (Int.ofNat a * (v + Int.ofNat e) - Int.ofNat N * Int.ofNat U) * Int.ofNat N <
@@ -102,7 +103,7 @@ theorem l2_lazy_prune_sound (P a N U : Nat) (v D : Int) (e : Nat) (cut kq : Int)
     (Int.ofNat a * D - Int.ofNat N * Int.ofNat U) * Int.ofNat N < Kheld :=
   lazy_prune_sound P _ _ cut kq kr Kheld (l2_key_mono a N U hD.1) hub hcut hK
 
-/-- Lazy pruning for Dot as the engine runs it: `ub = N·(v + e)`. -/
+/-- Lazy pruning for Dot: `ub = N·(v + e)`. The engine's `cut` is its running cutoff less 2. -/
 theorem dot_lazy_prune_sound (P N : Nat) (v D : Int) (e : Nat) (cut kq : Int) (kr : Nat)
     (Kheld : Int) (hD : tvContains ⟨v, e⟩ D)
     (hub : Int.ofNat N * (v + Int.ofNat e) < Int.ofNat P * cut)
@@ -113,7 +114,7 @@ theorem dot_lazy_prune_sound (P N : Nat) (v D : Int) (e : Nat) (cut kq : Int) (k
 theorem int_ofNat_le_ofNat {m n : Nat} (h : m ≤ n) : Int.ofNat m ≤ Int.ofNat n :=
   (int_le_iff _ _).mpr h
 
-/-- **The 17.2 shift fits `i64`.** With floor decompositions `c = P·cq + cr`, `r = P·rq + rr`
+/-- The shift fits `i64`. With floor decompositions `c = P·cq + cr`, `r = P·rq + rr`
     and the engine's bound `|c| + r ≤ M < P·B` (as `c + r < P·B` and `r ≤ c + P·B`), the
     shifted interval satisfies `cq + rq < B` and `rq < cq + (B + 2)`: its upper end
     `cq + (rq + 2)` is at most `B + 1` and its lower end `cq − (rq + 2)` above `−(B + 4)`.
@@ -139,8 +140,8 @@ theorem shift_range (P B : Nat) (hP : 0 < P) (c cq : Int) (cr r rq rr : Nat)
 
 /-! ## Floor form of the lazy prune, and the end-to-end certificate -/
 
-/-- With `ub = P·uq + ur` (`0 ≤ ur < P`, so `uq = ⌊ub / P⌋`), `ub < P·cut ↔ uq < cut`: the
-    engine's `ub < cutoff << s` is exactly `⌊ub / 2^s⌋ < cutoff`. -/
+/-- With `ub = P·uq + ur` (`0 ≤ ur < P`, so `uq = ⌊ub / P⌋`), `ub < P·cut ↔ uq < cut`: a
+    test `ub < cut << s` is exactly `⌊ub / 2^s⌋ < cut`. The engine's `cut` is its cutoff less 2. -/
 theorem lazy_prune_floor_iff (P : Nat) (ub uq cut : Int) (ur : Nat)
     (hub : ub = Int.ofNat P * uq + Int.ofNat ur) (hur : ur < P) :
     ub < Int.ofNat P * cut ↔ uq < cut := by
@@ -289,7 +290,7 @@ theorem countTrueGe_le_floor (P : Nat) {keys floors : List Int} (hf : FloorOf P 
         rw [dite_eq_right h]
         exact ih
 
-/-- **17.4 end to end (prune).** The `i64` trichotomy runs on the shifted intervals `scores`,
+/-- End to end, prune. The `i64` trichotomy runs on the shifted intervals `scores`,
     which contain the floored keys. A doc it prunes is beaten, strictly on the exact `i128`
     keys, by at least `k` docs. -/
 theorem metric_pruned_sound (P k : Nat) (scores : List TrackedVal) (keys floors : List Int)
@@ -303,7 +304,7 @@ theorem metric_pruned_sound (P k : Nat) (scores : List TrackedVal) (keys floors 
     Nat.le_trans (certifyTopK_pruned_sound k scores floors hpw j q hq hnw hnb)
       (countTrueGt_floor_le P hf hK hr)
 
-/-- **17.4 end to end (sure winner).** At most `k` docs (itself included) have an exact key
+/-- End to end, sure winner. At most `k` docs (itself included) have an exact key
     at least a sure winner's. -/
 theorem metric_winners_sound (P k : Nat) (scores : List TrackedVal) (keys floors : List Int)
     (hpw : PointwiseContains scores floors) (hf : FloorOf P keys floors)

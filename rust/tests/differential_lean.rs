@@ -1,5 +1,6 @@
-//! Bit-for-bit differential tests between SIMD Rust (`ultrafine-vec`) and the compiled
-//! zero-axiom Lean 4 kernel (`ultrafine-guard --mode topk`).
+//! Differential tests between Rust (`ultrafine-vec`) and the compiled zero-axiom Lean 4 kernel
+//! (`ultrafine-guard`): every mode except `scores` and `dot-blockwise`. `lean/Ultrafine/Spec.lean`
+//! says what each mode compares.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -1231,8 +1232,8 @@ impl KernelCase {
 }
 
 /// The kernels of every tier of this CPU against the exact sum of `asymBlockDotShifted`
-/// (`WrapOk`): exact for single queries and for batches at `I64`; for batches at `I32` exact or, for
-/// a score outside `i32`, congruent modulo `2^32`. Where `EpilogueWidth::for_query` selects `I32`,
+/// (`WrapOk`), for single queries and batches: exact at `I64`; at `I32` exact or, for a score
+/// outside `i32`, congruent modulo `2^32`. Where `EpilogueWidth::for_query` selects `I32`,
 /// every score fits.
 #[test]
 fn differential_rust_vs_lean_wrapped_scores() {
@@ -2359,7 +2360,8 @@ fn copy_dir_without_lock(src: &std::path::Path, dst: &std::path::Path) {
 }
 
 /// Crash-atomic multi-op WAL calls (`CALL_END` whole-call recovery, `Spec/Calls.lean`):
-/// truncate the real WAL at every frame boundary, mid-frame byte offset, and inside the header;
+/// truncate the real WAL at every frame boundary, in the middle and before the last byte of every
+/// frame, and inside the header;
 /// reopen via `VerifiedStore::options().load` and compare against Lean `encodeCalls` +
 /// `recoverWhole` + `replay` (`--mode calls`).
 #[test]
@@ -2456,7 +2458,8 @@ fn differential_rust_vs_lean_wal_calls() {
     assert_eq!(off, wal_bytes.len());
     assert_eq!(frame_ends.len(), 22);
 
-    // Build crash cuts: header-truncated, every exact frame boundary, and every mid-frame byte.
+    // Build crash cuts: header-truncated, every exact frame boundary, and the middle
+    // and last byte of every frame.
     let mut cuts: Vec<(String, usize, usize)> = vec![("hdr_half".to_string(), 8, 0)];
     for n in 0..=frame_ends.len() {
         let byte_cut = if n == 0 {
@@ -3090,6 +3093,17 @@ fn differential_rust_vs_lean_delta_chunks() {
     }
 }
 
+/// The first slot at which a 3-valued plan breaks `Plan3.Sound` (`Guard/Layers.lean`): a definite
+/// slot must match, and a slot neither definite nor uncertain must not.
+fn plan3_unsound_slot(def: &[u32], unc: &[u32], truth: &[bool]) -> Option<usize> {
+    let in_plan = |set: &[u32], s: usize| set.contains(&(s as u32));
+    (0..truth.len()).find(|&s| match (in_plan(def, s), in_plan(unc, s)) {
+        (true, _) => !truth[s],
+        (false, false) => truth[s],
+        (false, true) => false,
+    })
+}
+
 /// Layered 3-valued metadata filter evaluation (`MetaLayers`, `Plan3` / `overlay3`) and layered
 /// 2-valued expiry bitmaps (`ExpiryLayers`, `overlay`) across 0, 1, and 2 active delta layers
 /// (`main` + `frozen` + `active`) against Lean `Guard/Layers.lean` (`--mode layers`).
@@ -3208,28 +3222,29 @@ fn differential_rust_vs_lean_meta_and_expiry_layers() {
         // Read live records at t = 0 without a filter so auto-indexing never folds the layers.
         clock.set(0);
         let live_recs = store.list(None, None).unwrap();
+        let live: HashMap<RecordId, _> = live_recs.iter().map(|r| (r.id, &r.payload)).collect();
         for (fi, expr) in filters.iter().enumerate() {
-            let (n_slots, snap) = store.meta_layer_eval_snapshot(expr);
+            let (slot_ids, snap) = store.meta_layer_eval_snapshot(expr);
+            let n_slots = slot_ids.len();
+            assert_eq!(slot_ids.iter().flatten().count(), live.len(), "{phase}");
             assert_eq!(snap.layers.len(), want_layers, "{phase} meta f{fi}");
             if !snap.combined.0.is_empty() && !snap.combined.1.is_empty() {
                 saw_both_def_and_unc = true;
             }
-            // Verify Plan3.Sound against actual live payloads at t = 0 (nothing expired):
-            // `definite <= actual <= definite + uncertain`.
-            let actual_count = live_recs
+            // Per slot, whether it is live and its payload matches (nothing is expired at t = 0).
+            let truth: Vec<bool> = slot_ids
                 .iter()
-                .filter(|r| expr.matches(&r.payload))
-                .count();
-            assert!(
-                snap.combined.0.len() <= actual_count
-                    && actual_count <= snap.combined.0.len() + snap.combined.1.len(),
-                "{phase} f{fi} Plan3.Sound violated: def={} actual={} unc={}",
-                snap.combined.0.len(),
-                actual_count,
-                snap.combined.1.len()
+                .map(|id| id.is_some_and(|id| expr.matches(live[&id])))
+                .collect();
+            let actual_count = truth.iter().filter(|&&t| t).count();
+            let (def, unc) = &snap.combined;
+            assert_eq!(
+                plan3_unsound_slot(def, unc, &truth),
+                None,
+                "{phase} f{fi} Plan3.Sound violated: def={def:?} unc={unc:?}"
             );
-            if snap.combined.1.is_empty() {
-                assert_eq!(snap.combined.0.len(), actual_count, "{phase} f{fi} exact");
+            if unc.is_empty() {
+                assert_eq!(def.len(), actual_count, "{phase} f{fi} exact");
                 assert_eq!(
                     store.count(Some(expr)).unwrap(),
                     actual_count,
@@ -3389,6 +3404,10 @@ fn differential_rust_vs_lean_meta_and_expiry_layers() {
         saw_both_def_and_unc,
         "expected 3-valued plans with both def and unc"
     );
+
+    // Negative controls: a wrong slot in a plan of the right size, for both halves of soundness.
+    assert_eq!(plan3_unsound_slot(&[0], &[], &[false, true]), Some(0));
+    assert_eq!(plan3_unsound_slot(&[], &[0], &[false, true]), Some(1));
 
     // Negative control rows: disjointness violation, P3 confinement violation, P2 confinement.
     payload.push_str("P3\tctrl_disj\t4\t0,1:1\t\n");

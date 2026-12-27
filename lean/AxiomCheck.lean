@@ -9,7 +9,7 @@ open Ultrafine Blur
 /-! ## Constructive Zero-Axiom Audit Across Stage 1 (M1–M4)
     Every symbol below must print `does not depend on any axioms`. -/
 
--- M2: Core & Regime 0 (`Blur/Core.lean`)
+-- Core & Regime 0 (`Blur/Core.lean`)
 #print axioms DegradingOrder.irrefl
 #print axioms blurLt
 #print axioms instDecidableBlurLt
@@ -23,7 +23,7 @@ open Ultrafine Blur
 #print axioms blurOrder
 #print axioms instDecidableBlurOrderLt
 
--- M3: Regime 1 (`Semiorder`, `PhaseTransition`)
+-- Regime 1 (`Semiorder`, `PhaseTransition`)
 #print axioms blurLt_semitrans
 #print axioms blurLt_semiorder
 #print axioms indiff_crisp_witness
@@ -31,7 +31,7 @@ open Ultrafine Blur
 #print axioms indiff_trans_witness
 #print axioms indiff_trans_threshold
 
--- M4 Part 1: Regime 2 Dyadic Snapped Addition (`DyadicAdd`)
+-- Regime 2 Dyadic Snapped Addition (`DyadicAdd`)
 #print axioms snapStep
 #print axioms snap
 #print axioms dyadicAdd
@@ -40,7 +40,7 @@ open Ultrafine Blur
 #print axioms dyadicAdd_assoc_local
 #print axioms dyadicAdd_not_assoc
 
--- M4 Part 2: Regime 2 Tracked-Error Interval Order & Stage 1.5 Soundness (`Guard/Interval.lean`)
+-- Regime 2 Tracked-Error Interval Order & Stage 1.5 Soundness (`Guard/Interval.lean`)
 #print axioms instDecidableEqTrackedVal
 #print axioms instReprTrackedVal
 #print axioms intervalLt
@@ -56,7 +56,7 @@ open Ultrafine Blur
 #print axioms TrackedVal.contains_addError
 #print axioms intervalLt_sound
 
--- Stage 2.1: Verified Dot-Product & Top-1 Guardrail (`Guard/Dot.lean`)
+-- Verified Dot-Product & Top-1 Guardrail (`Guard/Dot.lean`)
 #print axioms TrackedVal.contains_mono
 #print axioms exactDot
 #print axioms l1Norm
@@ -81,7 +81,7 @@ open Ultrafine Blur
 #print axioms certifyTop1_fallback_sound
 #print axioms uniformizeErr_sound
 
--- Stage 3: Integer Cauchy-Schwarz (`L2`), Asymmetric Block Dot, and Top-k Trichotomy (`Guard/TopK.lean`)
+-- Integer Cauchy-Schwarz (`L2`), Asymmetric Block Dot, and Top-k Trichotomy (`Guard/TopK.lean`)
 #print axioms vecSub
 #print axioms normSqInt
 #print axioms normSqNat
@@ -108,7 +108,7 @@ open Ultrafine Blur
 #print axioms certifyTopK_winners_sound
 #print axioms certifyTopK_pruned_sound
 
--- v0.3.0 PR 1: Logical WAL, Checkpoint & Compaction Algebra (`Wal/Model.lean`)
+-- Logical WAL, Checkpoint & Compaction Algebra (`Wal/Model.lean`)
 #print axioms tombstoneId
 #print axioms setPayload
 #print axioms applyOp
@@ -139,7 +139,7 @@ open Ultrafine Blur
 #print axioms compact_no_tombstones
 #print axioms compact_replay_sound
 
--- v0.3.x step 4: TTL as data (`lookupAt`, `purge_expired` as plain deletes)
+-- TTL as data (`lookupAt`, `purge_expired` as plain deletes)
 #print axioms lookupAt
 #print axioms AliveAntitone
 #print axioms expiresAlive
@@ -160,7 +160,7 @@ open Ultrafine Blur
 #print axioms lookup_deletes_mem
 #print axioms purge_complete
 
--- v0.4.0 Workstream 1: Shifted SDOT Vertical Micro-Blocks & Two-Sided Cauchy-Schwarz (`Guard/Vertical.lean`)
+-- Shifted-code block dot & Two-Sided Cauchy-Schwarz (`Guard/Vertical.lean`)
 #print axioms scaleVec
 #print axioms shiftVec
 #print axioms asymBlockDotShifted
@@ -651,7 +651,7 @@ open Ultrafine Blur
 #print axioms Spec.wal_compact_live_entries
 #print axioms Spec.wal_clear_resets
 
--- Previously unlisted public helpers
+-- Public helpers
 #print axioms indiff_symm
 #print axioms int_le_of_add_le_add_left
 #print axioms cnt_single
@@ -764,7 +764,7 @@ open Ultrafine Blur
 #eval let r := certifyTopK 2 [⟨100, 2⟩, ⟨60, 5⟩, ⟨49, 5⟩, ⟨10, 2⟩]; (r.sureWinners, r.boundary)
 -- ([0, 1], []) 1-unit safe margin: 49+5 = 54 < 55 = 60-5
 
--- v0.3.0 `Wal/Model.lean` concrete boundary tests:
+-- `Wal/Model.lean` concrete boundary tests:
 #eval let s := replay ([] : WalStore String Nat String) [.upsert "a" 1 "p1", .upsert "b" 2 "p2", .upsert "a" 3 "p3", .delete "b"]; (lookup s "a", lookup s "b", noTombstones (compact s), liveEntries (compact s))
 -- (some (3, "p3"), none, true, [("a", 3, "p3")])
 #eval let s := replay ([] : WalStore String Nat String) [.upsert "a" 1 "p1", .updatePayload "a" "q1", .updatePayload "zz" "q2", .upsert "b" 2 "p2", .clear, .upsert "c" 4 "p4", .updatePayload "c" "q4"]; (lookup s "a", lookup s "zz", liveEntries s)
@@ -772,7 +772,7 @@ open Ultrafine Blur
 #eval let ex : String → Option Nat := fun p => if p = "t5" then some 5 else none; let s := replay ([] : WalStore String Nat String) [.upsert "a" 1 "t5", .upsert "b" 2 "p"]; (lookupAt (expiresAlive ex) 4 s "a", lookupAt (expiresAlive ex) 5 s "a", purgeLog (expiresAlive ex) 5 s, liveEntries (purge (expiresAlive ex) 5 s))
 -- (some (1, "t5"), none, [WalOp.delete "a"], [("b", 2, "p")])
 
--- v0.4.0 `Guard/Vertical.lean` concrete boundary tests:
+-- `Guard/Vertical.lean` concrete boundary tests:
 #eval asymBlockDotShifted [2, -3, 5] [-128, 0, 127] 4 (-100) 3
 #eval exactDot (scaleVec 4 [2, -3, 5]) (reconstructAsym (-100) 3 (shiftVec 128 [-128, 0, 127]))
 

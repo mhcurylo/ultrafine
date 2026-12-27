@@ -339,18 +339,22 @@ impl VerifiedStore {
         (meta, expiry)
     }
 
-    /// Per-layer metadata filter evaluation snapshot alongside the current slot count.
+    /// Per-layer metadata filter evaluation snapshot alongside the record id of every slot, `None`
+    /// for a deleted one.
     #[cfg(feature = "__internals")]
     #[must_use]
     pub fn meta_layer_eval_snapshot(
         &self,
         expr: &crate::filter::FilterExpr,
-    ) -> (usize, crate::filter::index::MetaLayerEvalSnapshot) {
+    ) -> (
+        Vec<Option<crate::record_id::RecordId>>,
+        crate::filter::index::MetaLayerEvalSnapshot,
+    ) {
         let guard = self.read_inner();
-        (
-            guard.slot_to_id.len(),
-            guard.meta_index.eval_layer_snapshot(expr),
-        )
+        let ids = (0..guard.slot_to_id.len())
+            .map(|s| (!guard.tombstones.get(s)).then(|| guard.slot_to_id[s]))
+            .collect();
+        (ids, guard.meta_index.eval_layer_snapshot(expr))
     }
 
     /// Per-layer expiry bitmap snapshot at `now_ms` alongside the current slot count.

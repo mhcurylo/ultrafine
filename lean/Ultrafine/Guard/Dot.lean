@@ -396,7 +396,7 @@ private theorem overlappingAux_spec (idx topIdx : Nat) (topScore : TrackedVal)
             fun hm => hnotmem (Mem.tail hm)
           exact ih (idx + 1) k' hat' hne hnotmem'
 
-/-- Zero False-Safe Guarantee:
+/-- Soundness of the top-1 certificate:
     Whenever `certifyTop1 scores` returns `.certifiedSafe topIdx topScore` and every tracked score
     contains its true integer score, the true score at `topIdx` strictly beats every other
     candidate's true score. -/
@@ -442,11 +442,11 @@ theorem certifyTop1_sound (scores : List TrackedVal) (trues : List Int)
         change Top1Verdict.ambiguous idx score (c :: cs) = .certifiedSafe topIdx topScore at hcert
         exact Top1Verdict.noConfusion hcert
 
-/-- Verified Candidate Pruning Guarantee:
+/-- Soundness of the top-1 fallback set:
     Whenever `certifyTop1 scores` returns `.ambiguous topIdx topScore overlapping` and every tracked
     score contains its true integer score, every pruned candidate (`j ≠ topIdx` and
     `¬ Mem j overlapping`) strictly loses to the true score at `topIdx`.
-    Hence exact re-scoring of `topIdx :: overlapping` is guaranteed to find the corpus-wide true
+    Hence exact re-scoring of `topIdx :: overlapping` finds the corpus-wide true
     argmax. -/
 theorem certifyTop1_fallback_sound (scores : List TrackedVal) (trues : List Int)
     (hpw : PointwiseContains scores trues)
@@ -579,7 +579,7 @@ private theorem setErr_sound {scores : List TrackedVal} {trues : List Int} {e : 
     exact PointwiseContains.cons (TrackedVal.contains_mono hx hxle) (ih hrest_le)
 
 /-- Uniformizing errors to `maxErr scores` preserves pointwise containment (hence `certifyTop1`
-    remains 100% sound on the uniform semiorder baseline as well). -/
+    is also sound on the uniform semiorder baseline). -/
 theorem uniformizeErr_sound (scores : List TrackedVal) (trues : List Int)
     (hpw : PointwiseContains scores trues) :
     PointwiseContains (uniformizeErr scores) trues :=

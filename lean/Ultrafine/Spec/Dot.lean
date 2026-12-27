@@ -5,8 +5,9 @@ import Ultrafine.Guard.Wrap
 /-!
 # Spec: exact and quantized dot products
 
-The engine never computes the exact score `⟨q, d⟩` of the stored vector `d`. It computes
+The scan does not compute the exact score `⟨q, d⟩` of the stored vector `d`. It computes
 `⟨q, d̂⟩` against a quantized `d̂` (and possibly a quantized `q̂`) and attaches an error bound.
+The exact score is computed only for the documents the scan cannot rule out (`Spec/Exact`).
 This file states which bounds enclose the exact integer dot product, and that the shifted
 integer kernel computes the same integer as the reconstruction it stands for.
 
@@ -81,8 +82,9 @@ example (zp step c : Int) (cs : List Int) :
 example (q dq : List Int) (zp step : Int) :
     asymBlockDot q dq zp step = zp * sumInt q + step * exactDot q dq := rfl
 
-/-- The vertical-tile kernel: codes are stored as signed `i8` (`cs`) and shifted by 128 to the
-    unsigned code; the query is integer-scaled by `qScale`. -/
+/-- The signed-code kernel: `cs` are the stored `u8` codes less 128, as `i8 × i8` instructions
+    need them, and the formula adds the 128 back; the query is integer-scaled by `qScale`. Kernels
+    with `u8 × i8` instructions compute `asymBlockDot` on the stored codes. -/
 example (qs cs : List Int) (qScale zp step : Int) :
     asymBlockDotShifted qs cs qScale zp step =
       (let qSum := qScale * sumInt qs
@@ -188,14 +190,14 @@ theorem block_dot_exact (q dq : List Int) (zp step : Int) (h : SameLen q dq) :
     asymBlockDot q dq zp step = exactDot q (reconstructAsym zp step dq) :=
   asymBlockDot_eq q dq zp step h
 
-/-- The shifted vertical-tile kernel equals the dot product of the scaled query with the
+/-- The signed-code kernel equals the dot product of the scaled query with the
     reconstruction of the unsigned codes `cs + 128`. The shift is the literal `128`. -/
 theorem shifted_block_dot_exact (qs cs : List Int) (qScale zp step : Int) (h : SameLen qs cs) :
     asymBlockDotShifted qs cs qScale zp step =
       exactDot (scaleVec qScale qs) (reconstructAsym zp step (shiftVec 128 cs)) :=
   asymBlockDotShifted_eq qs cs qScale zp step h
 
-/-- The block term with the query scale factored out is the shifted vertical-tile kernel. -/
+/-- The block term with the query scale factored out is the signed-code kernel. -/
 theorem factored_block_dot_exact (qs cs : List Int) (qScale zp step : Int) :
     qScale * (step * (exactDot qs cs + 128 * sumInt qs) + zp * sumInt qs) =
       asymBlockDotShifted qs cs qScale zp step :=
@@ -217,8 +219,8 @@ theorem wrap32_exact {a b : Int} (h : CongMod 4294967296 a b)
     (hb : -2147483648 ≤ b) (hb' : b < 2147483648) : a = b :=
   wrap_exact (H := 2147483648) h ha ha' hb hb'
 
-/-- The `i32` batch epilogue. `ts` are the exact block terms, summing to `⟨q̂, d̂⟩`, and `r` is
-    the wrapped scan's `i32` result. If `(‖q‖ + ‖q − q̂‖)·‖d̂‖ < 2^31`, each norm replaced by a
+/-- The `i32` epilogue, for one query and for batches. `ts` are the exact block terms, summing to
+    `⟨q̂, d̂⟩`, and `r` is the wrapped scan's `i32` result. If `(‖q‖ + ‖q − q̂‖)·‖d̂‖ < 2^31`, each norm replaced by a
     `Nat` upper bound, then `r` is the exact score. The vectors need not be unit vectors and
     partial sums may wrap. -/
 theorem i32_epilogue_exact (q qHat dHat : List Int) (ts : List Int) (r : Int)

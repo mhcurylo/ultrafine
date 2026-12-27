@@ -7,7 +7,7 @@ append-only WAL operations (`WalOp`). The op set mirrors the Rust `wal::WalOp`
 exactly: `Upsert`, `Delete`, `UpdatePayload` (full resolved payload, set in place,
 no-op on a missing id) and `Clear`. Proves:
 1. `replay_append` & `checkpoint_sound` (log-split / checkpoint homomorphism)
-2. `crash_prefix_split` & `crash_prefix_take_drop` (crash-truncation determinism)
+2. `crash_prefix_split` & `crash_prefix_sound` (crash-truncation determinism)
 3. `compact_preserves_live`, `compact_no_tombstones`, & `compact_replay_sound`
    (compaction observational equivalence & zero-tombstone invariant)
 4. `lookup_applyOp_updatePayload`, `updatePayload_absent_noop` (payload updates keep the

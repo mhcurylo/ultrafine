@@ -98,8 +98,8 @@ def shiftVec (bias : Int) : List Int → List Int
   | [] => []
   | x :: xs => (x + bias) :: shiftVec bias xs
 
-/-- Shifted-code asymmetric block dot product matching `SDOT` (`i8 × i8`) vertical tiles
-    for `qHat = scaleVec qScale qs` and `c = shiftVec 128 cs` (`c_j = cs_j + 128`). -/
+/-- Asymmetric block dot product as an `i8 × i8` instruction (`SDOT`) computes it, for
+    `qHat = scaleVec qScale qs` and stored `u8` codes `c = shiftVec 128 cs` (`c_j = cs_j + 128`). -/
 def asymBlockDotShifted (qs cs : List Int) (qScale zp step : Int) : Int :=
   let qSum := qScale * sumInt qs
   zp * qSum + step * (qScale * (exactDot qs cs + 128 * sumInt qs))
@@ -180,7 +180,7 @@ theorem score_natAbs_le (q qHat dHat : List Int) (qBound qResBound dHatBound : N
   rw [nat_add_mul]
   exact Nat.le_trans htri (Nat.add_le_add h1 h2)
 
-/-! ## Shifted-Code Vertical Block Dot Exactness -/
+/-! ## Exactness of the shifted-code block dot -/
 
 private theorem sumInt_scaleVec (s : Int) (xs : List Int) :
     sumInt (scaleVec s xs) = s * sumInt xs := by
@@ -228,7 +228,7 @@ private theorem SameLen.shiftVec_right {bias : Int} {qs cs : List Int} (h : Same
   | nil => exact SameLen.nil
   | cons _ ih => exact SameLen.cons ih
 
-/-- Exact algebraic equivalence between the vertical `SDOT` shifted-code formula and
+/-- Exact algebraic equivalence between the `SDOT` shifted-code formula and
     `exactDot (scaleVec qScale qs) (reconstructAsym zp step (shiftVec 128 cs))`. -/
 theorem asymBlockDotShifted_eq (qs cs : List Int) (qScale zp step : Int) (h : SameLen qs cs) :
     asymBlockDotShifted qs cs qScale zp step =

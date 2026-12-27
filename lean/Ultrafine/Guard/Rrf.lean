@@ -236,8 +236,9 @@ theorem sumTerms_comm_append :
     rw [h1, sumTerms_comm_append xs ys]
     exact (h3 (0, 1) ys xs).symm
 
-/-- Scaling the accumulator by `c` scales the result of `addTerm` by `c`, so reducing by gcd
-    between terms preserves exact rational equivalence. -/
+/-- Scaling the accumulator by `c` scales the result of `addTerm` by `c`, so a
+    common factor of the accumulator can be divided out before or after a term. The engine reduces
+    once, after the last term. -/
 theorem addTerm_scale (a t : Nat × Nat) (c : Nat) :
     addTerm (a.1 * c, a.2 * c) t = ((addTerm a t).1 * c, (addTerm a t).2 * c) := by
   have h1 : a.1 * c * t.2 + t.1 * (a.2 * c) = (a.1 * t.2 + t.1 * a.2) * c := by

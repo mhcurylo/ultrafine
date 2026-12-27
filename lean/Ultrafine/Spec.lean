@@ -62,7 +62,8 @@ Rust output compared against the `ultrafine-guard` executable (`Main.lean`):
   by the brute-force component tests only.
 * `--mode block`: the per-block bounds (`BlockBound::of`), merged all-block bounds
   (`BlockBound::over`, used by `IntMap::push_ids`), and the tile drop of the Dot and L2 scans
-  against `BlockOk` (`Spec/Metric`), with cutoffs at and next to the block key.
+  against `BlockOk` (`Spec/Metric`), with cutoffs 1 to 3 above the floored block key and the
+  empty-heap sentinel.
 * `--mode cosine-skip`: the centre below which the cosine scan skips a document, against
   `lazyVThresh` (`Spec/Streaming`), including the ends of the `i64` range.
 * `--mode wrap`: the scores of the single-query (`values`, `gather_values`, `score`, `score_ids`)
@@ -85,30 +86,40 @@ Rust output compared against the `ultrafine-guard` executable (`Main.lean`):
 * `--mode ttl`: `VerifiedStore` + `ManualClock` reads (`list`, `get`, `search`), exact
   `now == expires_at_ms` boundaries, clock rewind before and after `purge_expired`, `compact`,
   `clear`, and disk reopen against `lookupAt` and `purge` (`Spec/Ttl`, `rust/tests/differential_lean.rs`).
-* `--mode calls`: persisted WAL truncated at every frame boundary, mid-frame byte offset, and
-  inside the header, reopened via `VerifiedStore::options().load`, against `encodeCalls`,
-  `recoverWhole`, and `replay` (`Spec/Calls`, `rust/tests/differential_lean.rs`).
+* `--mode calls`: persisted WAL truncated at every frame boundary, at the middle and the last byte
+  of every frame, and at one offset inside the header, reopened via
+  `VerifiedStore::options().load`, against `encodeCalls`, `recoverWhole`, and `replay` (`Spec/Calls`, `rust/tests/differential_lean.rs`).
 * `--mode dot-l2`: `lean_bridge::dot_l2_rows` exact/quantized vectors (`q`, `q_hat`, `d`, `d_hat`),
   L2 norm bounds (`q_l2`, `r_l2`, `q_res_l2`, `d_hat_l2`), and Stage-1 / Stage-1.5 intervals
-  against `Guard/Dot.lean` (`Spec/Dot`, `rust/tests/differential_lean.rs`).
-* `--mode streaming`: multi-segment `search_segments_f32` (single-threaded and 4-thread parallel
-  above `SCAN_PAR_MIN_DOCS`, filtered and unfiltered) against `scanSegmented`, `scanSegmentedRev`,
-  and `certifyTopK` (`Spec/Streaming`, `rust/tests/differential_lean.rs`).
+  against the enclosures of `Spec/Dot` (`trackedDotL2_sound` in `Guard/TopK.lean`,
+  `trackedDotBothL2_sound` in `Guard/Vertical.lean`; `rust/tests/differential_lean.rs`).
+* `--mode streaming`: the certificate of multi-segment `search_segments_f32` (thresholds and class
+  sizes) against `scanSegmented`, `scanSegmentedRev`, and `certifyTopK` (`Spec/Streaming`,
+  `rust/tests/differential_lean.rs`). Filtered and unfiltered cases run below
+  `SCAN_PAR_MIN_DOCS`, so on one thread; the 4-thread scan with a shared cutoff is compared
+  unfiltered only. Where the boundary exceeds 64 documents Rust refines it, and only an upper
+  bound on the class sizes is checked.
 * `--mode delta`: persisted delta chunks past `DELTA_MIN` (chunk creation, partial and full
   merges, disk fold into new Main, post-fold chunks, `clear`, and RAM/mmap reopen) against
   `Delta`, `deltaBuild`, `Delta.seq`, and `replay` (`Spec/Layout`, `rust/tests/differential_lean.rs`).
+  The script takes its merges and folds from the directories Rust wrote: what a read returns is
+  compared, when to merge or fold is not.
 * `--mode layers`: `MetaLayers` 3-valued evaluation (`Plan3`, `overlay3`) and `ExpiryLayers`
   2-valued masks (`overlay`) across 0, 1, and 2 active delta layers (`main`, `frozen`, `active`),
-  checking disjointness, confinement, overlay equality, and `Plan3.Sound` against live payloads
-  (`Spec/Layout`, `rust/tests/differential_lean.rs`).
+  checking disjointness, confinement and overlay equality (`Spec/Layout`,
+  `rust/tests/differential_lean.rs`). The test itself checks `Plan3.Sound` of the combined plan,
+  slot by slot, against the live payloads.
 
 Proved, but the Rust code is not compared against Lean:
 
 * `Spec/Metric`: the choice of the shift (`IntMapSpec::build`, `HybridMapSpec::build`) and the
   Cosine `i64` interval bound. The inputs `u_sq_bound`, the largest error and `MapBounds::maps_fit`
   are Rust code without a Lean model.
-* `Spec/Streaming`: the assumption that a relaxed atomic returns only cutoff values previously
-  held by some accumulator.
+
+Assumed, neither proved nor tested against Lean:
+
+* `Spec/Streaming`: a relaxed atomic returns only cutoff values previously held by some
+  accumulator.
 
 Outside Lean: SIMD lane layout and the agreement of each ISA path with scalar code
 (`rust/tests/simd_parity.rs`), float → integer quantization, mmap, binary WAL framing and

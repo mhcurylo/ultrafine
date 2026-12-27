@@ -8,7 +8,8 @@ here: the result is the top `k` of the masked keys of all slots, whatever order 
 scanned in (the engine scans the largest part first).
 
 Keys are `Nat` in descending order of preference. The engine's key is the integer score with
-the slot as tie-break, so keys are distinct and a top-k list is the same set of slots.
+a tie-break, the record id in a store and the slot in a bare index, so keys are distinct and a
+top-k list is the same set of slots.
 `insDesc` keeps the first-inserted of equal keys first, which the theorems do not rely on.
 
 Rust: `StreamingTopK` (`rust/src/engine/certify.rs`), the segmented scan in

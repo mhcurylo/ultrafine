@@ -33,6 +33,12 @@ Modes:
                  fallbackIndicesCSV lists `topIdx,ov0,ov1,...`.
         - EMPTY: empty score list; topIdx = -1, counts = 0, fallbackIndicesCSV is empty.
 
+  --mode topk --k K [--uniform]
+      Reads the lines of `--mode scores`, calls `certifyTopK K` (over `uniformizeErr scores` with
+      `--uniform`) and emits one TSV line per query:
+        <qid>\t<SAFE|AMBIG>\t<tau>\t<sigma>\t<prunedCount>\t<totalCount>\t<sureWinnersCSV>\t<boundaryCSV>
+      SAFE: the boundary is empty.
+
   --mode dot-blockwise [--uniform] [--emit-scores]
       Streams corpus definitions then queries on stdin:
         D\t<docIdx>\t<b0_scale>:<b0_err>:<c0,c1,...>;<b1_scale>:<b1_err>:<...>

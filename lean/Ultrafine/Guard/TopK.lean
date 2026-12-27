@@ -479,7 +479,7 @@ def boundaryAux (tau sigma : Int) (useTau useSigma : Bool) (idx : Nat) :
 
 /-- Threshold-agnostic verified Top-k partitioner: checks `k ≤ countLoGe tau scores` and
     `countHiGt sigma scores ≤ k` directly so any external threshold finder (sorting,
-    quickselect, SIMD top-k heap) inherits 100% machine-checked soundness. -/
+    quickselect, SIMD top-k heap) keeps the soundness theorems below. -/
 def certifyTopKWithThresholds (k : Nat) (tau sigma : Int) (scores : List TrackedVal) :
     TopKResult :=
   let useTau : Bool := if _ : k ≤ countLoGe tau scores then true else false
@@ -656,10 +656,10 @@ private theorem boundaryAux_pruned (tau sigma : Int) (useTau useSigma : Bool)
             | isFalse hnlt => rw [dite_eq_right hnlt]; exact Mem.tail hmem
       exact ih (idx + 1) j' hat' hnw' hnb'
 
-/-- Zero False-Winner Guarantee (`W_sure` soundness):
+/-- `W_sure` soundness:
     Every index in `(certifyTopKWithThresholds k tau sigma scores).sureWinners` has at most `k`
-    true scores `≥ ti` (i.e., at most `k - 1` other documents can tie or beat it), so it is
-    mathematically guaranteed to belong to the true Top-k set without exact re-scoring. -/
+    true scores `≥ ti` (i.e., at most `k - 1` other documents can tie or beat it), so it
+    belongs to the true Top-k set without exact re-scoring. -/
 theorem certifyTopKWithThresholds_winners_sound (k : Nat) (tau sigma : Int)
     (scores : List TrackedVal) (trues : List Int)
     (hpw : PointwiseContains scores trues)
@@ -686,9 +686,9 @@ theorem certifyTopKWithThresholds_winners_sound (k : Nat) (tau sigma : Int)
     have hst : sigma < ti := int_lt_of_lt_of_le hgt (TrackedVal.contains_lo_le hcont)
     exact Nat.le_trans (countTrueGe_le_countHiGt hpw hst) hsig
 
-/-- Zero False-Prune Guarantee (`L_sure` soundness):
+/-- `L_sure` soundness:
     Every index NOT in `sureWinners` and NOT in `boundary` has at least `k` true documents
-    strictly beating it (`k ≤ countTrueGt tj trues`), so it can NEVER belong to the true Top-k. -/
+    strictly beating it (`k ≤ countTrueGt tj trues`), so it does not belong to the true Top-k. -/
 theorem certifyTopKWithThresholds_pruned_sound (k : Nat) (tau sigma : Int)
     (scores : List TrackedVal) (trues : List Int)
     (hpw : PointwiseContains scores trues)

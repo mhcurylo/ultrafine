@@ -13,7 +13,8 @@ in any grouping and a fold may replace Main by Main plus a prefix of chunks.
 
 Searches scan Main and the Delta parts, each from its first slot, into one bounded top-k
 accumulator under a deletion mask over all slots. The result is the top `k` of the masked
-keys of the whole store, in any part order.
+keys of the whole store. Swapping two adjacent parts does not change it (`layout_scan_order`), so
+by repeated swaps no part order does.
 
 Payload indexes and expiries are a Main under Delta layers that override the slots they
 touched; a filter or TTL mask combines per layer as `(below − touched) ∪ layer` and equals the
@@ -23,12 +24,12 @@ over all rows.
 
 Rust: `rust/src/store/ids.rs`, `rust/src/store/chunks.rs`, `rust/src/store/vectors.rs`,
 `StreamingTopK` in `rust/src/engine/`, `MetaLayers` (`rust/src/filter/index/layers.rs`), `ExpiryLayers`
-(`rust/src/ttl.rs`), `SparseLayers` (`rust/src/sparse/layers.rs`). Not compared against Lean; the Rust side is covered by
-the model-based component tests (`rust/tests/component_store_chunks.rs`,
+(`rust/src/ttl.rs`), `SparseLayers` (`rust/src/sparse/layers.rs`). Compared against
+`ultrafine-guard` by `--mode delta`, `--mode layers`, `--mode streaming` and
+`--mode sparse-layers` (`rust/tests/differential_lean.rs`); `Spec.lean` says what each compares.
+Model-based component tests: `rust/tests/component_store_chunks.rs`,
 `rust/tests/component_store_concurrent.rs`, `rust/tests/component_meta_index.rs`,
-`rust/tests/component_store_ttl.rs`, `rust/tests/component_sparse.rs`). The sparse top-k with
-ties is also compared against `ultrafine-guard --mode sparse-layers`
-(`rust/tests/differential_lean.rs`).
+`rust/tests/component_store_ttl.rs`, `rust/tests/component_sparse.rs`.
 -/
 
 namespace Ultrafine.Spec
@@ -251,7 +252,7 @@ theorem layout_segmented_topk (k : Nat) (dead : Nat → Bool) (segs : List (List
     scanParts k dead [] (layout 0 segs) = topK k (maskFrom dead 0 (concatAll segs)) :=
   segmented_topK k dead segs
 
-/-- Scanning two parts in either order gives the same top `k`. -/
+/-- Scanning two adjacent parts in either order gives the same top `k`. -/
 theorem layout_scan_order {k : Nat} (dead : Nat → Bool) (p q : Nat × List Nat)
     (ps : List (Nat × List Nat)) (acc : List Nat) (h : acc.take k = acc) :
     scanParts k dead acc (p :: q :: ps) = scanParts k dead acc (q :: p :: ps) :=
@@ -303,9 +304,10 @@ theorem layout_layered_plan3_sound {α : Type} (f : α → Bool) (eval : (Nat �
     (layeredPlan3 eval p ls).Disjoint ∧ (layeredPlan3 eval p ls).Sound f (readLayers m ls) :=
   layeredPlan3_sound f eval heval ls p m hc hpd hps
 
-/-- Segmented scan over `TrackedVal` intervals: scanning Main + Delta parts and merging in
-    forward or reverse segment order finalizes to `certifyTopK k scores`, connecting segmented
-    scans directly to `Spec/Streaming` and `Spec/Exact`. -/
+/-- `streaming_segmented_certificate` and `streaming_segmented_rev_certificate`
+    (`Spec/Streaming`) for Main + Delta parts: scanning each part over `TrackedVal` intervals and
+    merging in forward or reverse part order finalizes to `certifyTopK k scores`. Other merge
+    orders are covered by `streaming_certificate`. -/
 theorem layout_segmented_streaming (k : Nat) (hk : 0 < k) (scores : List TrackedVal)
     (hn : k ≤ scores.length) (segs : List (List Doc))
     (hsegs : concatDocs segs = enumFrom 0 scores) :
