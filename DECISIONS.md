@@ -1485,3 +1485,13 @@ Closes D-189.
 **Not measured:** everything: nothing was built. The spills and missing metadata hints that D-189 names were not checked again after D-196, and the AVX2 row kernels have no server timings.
 **Revive if:** speed on x86 CPUs without AVX-512 becomes a goal. First find what limits the kernels on such a machine, for example `c2d` (Zen 3). The `AVX-VNNI` tier also needs a machine that has it.
 **Refs:** `rust/src/simd/rows/avx2.rs`; D-020, D-099, D-154, D-189, D-196.
+
+## D-198 IMPLEMENTED: Filtered scans skip 16 candidates at a time, for cosine batches and single L2 and Dot queries (2026-12-27)
+Closes D-188. Extends D-173 and D-174.
+**Decision:** Docs from an id list are tested 16 at a time against the running cutoff, and a doc's error bound is read only if the doc passes with the largest error. L2 and Dot use one `BlockBound` for all docs of a segment. Single cosine queries and batches of L2 and Dot keep the old push.
+**Why:** 1% and 10% scattered filters, 128, 768 and 1536 dims, 1 and 4 threads, average of two builds, c4 / c4d / c4a: cosine batches 1.12x / 1.11x / 1.13x, one L2 query 1.08x / 1.15x / 1.09x, one Dot query 1.11x / 1.22x / 1.14x. Results are identical.
+**Trade-off:** The rule set before the run allowed no cell below 0.97x in both builds, with one rerun for searches that keep the old push. One cell misses it in the rerun: c4d, L2, 128 dims, widely varying norms, `Q=8`, 1 thread, 10% filter, 0.964x and 0.966x. The second build of the baseline is at 0.966x there, and the machine code differs only in offsets, so it is probably code placement. The user accepted it.
+**Rule changed after the first run:** Dot batches on c4 had 16 of 72 cells below 0.97x. They were rerun with three builds of each version, compared by median: 1.00x, lowest cell 0.98x.
+**Rejected:** the same for single cosine queries, 1.00x to 1.02x, and for batches of L2 and Dot, up to 23 of 72 cells below 0.97x.
+**Not measured:** other filter shares; `r_l2` and `d_hat_l2` interleaved, as D-188 proposed.
+**Refs:** `push_ids` in `rust/src/engine/metric.rs`, `VectorPart::bound` in `rust/src/store/vectors.rs`; D-173, D-174, D-188, D-196.

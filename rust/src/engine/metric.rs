@@ -46,6 +46,17 @@ impl BlockBound {
         b
     }
 
+    /// The bounds of all docs of `bounds`. Without any, a bound that no test is made against.
+    pub(crate) fn over(bounds: &[Self]) -> Self {
+        let mut all = Self::of(&[]);
+        for b in bounds {
+            all.min_norm = all.min_norm.min(b.min_norm);
+            all.max_norm = all.max_norm.max(b.max_norm);
+            all.min_n2_u = all.min_n2_u.min(b.min_n2_u);
+        }
+        all
+    }
+
     /// Bring `bounds` up to date with `recs`, whose first `from` records are unchanged.
     pub(crate) fn refresh(bounds: &mut Vec<Self>, recs: &[DocRec], from: usize) {
         let b = from / BOUND_DOCS;
@@ -62,6 +73,12 @@ pub(crate) trait ScoreMap: Sync {
     const IDENTITY: bool;
     /// Whether [`Self::push_tiles`] drops whole tiles on their largest centre.
     const TILE_REJECT: bool = false;
+    /// Whether one query pushes scattered docs through [`Self::push_ids`]. For cosine this is no
+    /// faster than reading every error bound.
+    const PUSH_IDS_ONE: bool = false;
+    /// Whether a batch does. For Dot and L2 this is slower when the bound of all docs drops few
+    /// tiles.
+    const PUSH_IDS_BATCH: bool = false;
     /// Push docs `doc0..doc0 + vals.len()` (`doc0` a multiple of `TILE_DOCS`, at most
     /// `BOUND_DOCS` docs) at positions `pos0..` from their Stage-1 centres `vals`, except those
     /// with `dead[j]`. `top(t)` is at least every centre of tile `t`. With `TILE_REJECT`, a tile
@@ -89,6 +106,22 @@ pub(crate) trait ScoreMap: Sync {
             let (v, e) = self.stage(doc0 + j, v, e[0]);
             acc.push(pos0 + j, v, e);
         }
+    }
+    /// [`Self::push_tiles`] for docs `ids`, in any order: `vals[j]` is the centre of doc `ids[j]`
+    /// at position `pos_of(j)`, a tile is [`TILE_DOCS`] consecutive ids, and `err_of(doc)` is a
+    /// doc's error bound. Only maps with `PUSH_IDS_ONE` or `PUSH_IDS_BATCH` have it.
+    #[allow(clippy::too_many_arguments)]
+    fn push_ids(
+        &self,
+        _acc: &mut StreamingTopK,
+        _pos_of: impl Fn(usize) -> usize,
+        _ids: &[usize],
+        _vals: &[i64],
+        _top: impl Fn(usize) -> i64,
+        _e_max: i64,
+        _err_of: impl Fn(usize) -> u64,
+    ) {
+        unreachable!("the map has no PUSH_IDS_*")
     }
     /// Map a tracked dot interval `D in [v - e, v + e]` of doc `doc` to a tracked `i64` key
     /// interval that encloses (a monotone image of) the doc's exact key.
@@ -167,6 +200,7 @@ pub(crate) struct Identity;
 impl ScoreMap for Identity {
     const IDENTITY: bool = true;
     const TILE_REJECT: bool = true;
+    const PUSH_IDS_BATCH: bool = true;
     #[inline(always)]
     fn push_tiles(
         &self,
@@ -201,6 +235,30 @@ impl ScoreMap for Identity {
         }
     }
     #[inline(always)]
+    fn push_ids(
+        &self,
+        acc: &mut StreamingTopK,
+        pos_of: impl Fn(usize) -> usize,
+        ids: &[usize],
+        vals: &[i64],
+        top: impl Fn(usize) -> i64,
+        e_max: i64,
+        err_of: impl Fn(usize) -> u64,
+    ) {
+        let thresh = acc.cosine_lazy_v_thresh(e_max as u128);
+        let tiles = 0..vals.len().div_ceil(TILE_DOCS);
+        for t in set_bits(tiles.fold(0, |m, t| m | u32::from(top(t) >= thresh) << t)) {
+            let at = t * TILE_DOCS;
+            let tile = &vals[at..vals.len().min(at + TILE_DOCS)];
+            // Without a branch, as in `push_tiles`; only these lanes read an error bound.
+            let lanes = tile.iter().enumerate();
+            let lanes = lanes.fold(0u32, |m, (l, &v)| m | u32::from(v >= thresh) << l);
+            for lane in set_bits(lanes) {
+                acc.push(pos_of(at + lane), tile[lane], err_of(ids[at + lane]));
+            }
+        }
+    }
+    #[inline(always)]
     fn stage(&self, _doc: usize, v: i64, e: u64) -> (i64, u64) {
         (v, e)
     }
@@ -226,6 +284,8 @@ impl ScoreMap for Identity {
 pub(crate) struct IntMap<'a, const L2: bool> {
     recs: &'a [DocRec],
     bounds: &'a [BlockBound],
+    /// [`BlockBound::over`] `bounds`.
+    all: BlockBound,
     /// L2 only: `2 N_q` (`< 2^41`).
     a: i64,
     shift: u32,
@@ -237,6 +297,8 @@ pub(crate) struct IntMapSpec<'a, const L2: bool> {
     pub(crate) recs: &'a [DocRec],
     /// [`BlockBound::refresh`]ed from `recs`.
     pub(crate) bounds: &'a [BlockBound],
+    /// [`BlockBound::over`] `bounds`.
+    pub(crate) all: BlockBound,
     /// Upper bound on `N_d` over every doc (a running maximum is fine).
     pub(crate) max_norm_q20: u64,
 }
@@ -334,6 +396,7 @@ impl<'a, const L2: bool> MapSpec for IntMapSpec<'a, L2> {
         IntMap {
             recs: self.recs,
             bounds: self.bounds,
+            all: self.all,
             a: i64::try_from(a).expect("2 N_q < 2^41"),
             shift,
         }
@@ -343,6 +406,7 @@ impl<'a, const L2: bool> MapSpec for IntMapSpec<'a, L2> {
 impl<const L2: bool> ScoreMap for IntMap<'_, L2> {
     const IDENTITY: bool = false;
     const TILE_REJECT: bool = true;
+    const PUSH_IDS_ONE: bool = true;
     #[inline(always)]
     fn push_tiles(
         &self,
@@ -395,6 +459,50 @@ impl<const L2: bool> ScoreMap for IntMap<'_, L2> {
                 }
                 let (v, e) = self.stage_rec(rec, v, e);
                 acc.push(pos0 + j, v, e);
+            }
+        }
+    }
+    #[inline(always)]
+    fn push_ids(
+        &self,
+        acc: &mut StreamingTopK,
+        pos_of: impl Fn(usize) -> usize,
+        ids: &[usize],
+        vals: &[i64],
+        top: impl Fn(usize) -> i64,
+        e_max: i64,
+        err_of: impl Fn(usize) -> u64,
+    ) {
+        let mut cut = acc.running_cutoff();
+        let mut tau = skip_threshold(cut, self.shift);
+        let coeff = self.block_coeff(self.all);
+        for (t, tile) in vals.chunks(TILE_DOCS).enumerate() {
+            let at = t * TILE_DOCS;
+            let c = acc.running_cutoff();
+            if c != cut {
+                cut = c;
+                tau = skip_threshold(c, self.shift);
+            }
+            if cut != i64::MIN && Self::block_ub(coeff, top(t) + e_max) < tau {
+                continue;
+            }
+            for (j, &v) in (at..).zip(tile) {
+                let rec = self.recs[ids[j]];
+                let c = acc.running_cutoff();
+                if c != cut {
+                    cut = c;
+                    tau = skip_threshold(c, self.shift);
+                }
+                // The key does not decrease with the error: most docs need no bound of their own.
+                if self.skips(rec, v, e_max as u64, tau) {
+                    continue;
+                }
+                let e = err_of(ids[j]);
+                if self.skips(rec, v, e, tau) {
+                    continue;
+                }
+                let (v, e) = self.stage_rec(rec, v, e);
+                acc.push(pos_of(j), v, e);
             }
         }
     }
@@ -808,6 +916,7 @@ pub mod lean_bridge {
             let m = IntMap::<true> {
                 recs: &recs,
                 bounds: &bounds,
+                all: BlockBound::over(&bounds),
                 a,
                 shift,
             };
@@ -817,6 +926,7 @@ pub mod lean_bridge {
             let m = IntMap::<false> {
                 recs: &recs,
                 bounds: &bounds,
+                all: BlockBound::over(&bounds),
                 a,
                 shift,
             };
@@ -871,6 +981,7 @@ pub mod lean_bridge {
             IntMap::<true> {
                 recs,
                 bounds,
+                all: BlockBound::over(bounds),
                 a,
                 shift,
             }
@@ -879,6 +990,7 @@ pub mod lean_bridge {
             IntMap::<false> {
                 recs,
                 bounds,
+                all: BlockBound::over(bounds),
                 a,
                 shift,
             }
@@ -941,6 +1053,7 @@ pub mod lean_bridge {
                 let spec = IntMapSpec::<false> {
                     recs: &recs(norms),
                     bounds: &[],
+                    all: BlockBound::over(&[]),
                     max_norm_q20: norms.iter().copied().max().unwrap_or(0),
                 };
                 rows_of(index, q_i16, &spec, 0, |m| m.shift)?
@@ -949,6 +1062,7 @@ pub mod lean_bridge {
                 let spec = IntMapSpec::<true> {
                     recs: &recs(norms),
                     bounds: &[],
+                    all: BlockBound::over(&[]),
                     max_norm_q20: norms.iter().copied().max().unwrap_or(0),
                 };
                 rows_of(index, q_i16, &spec, n_q, |m| m.shift)?
@@ -1014,6 +1128,7 @@ pub mod lean_bridge {
             let map = IntMap::<L2> {
                 recs,
                 bounds: &bounds,
+                all: BlockBound::over(&bounds),
                 a,
                 shift: (128 - m.leading_zeros()).saturating_sub(61),
             };
@@ -1197,12 +1312,14 @@ mod tests {
             let dot = IntMap::<false> {
                 recs: &recs,
                 bounds: &bounds,
+                all: BlockBound::over(&bounds),
                 a: 1,
                 shift,
             };
             let l2 = IntMap::<true> {
                 recs: &recs,
                 bounds: &bounds,
+                all: BlockBound::over(&bounds),
                 a: 2,
                 shift,
             };
@@ -1302,8 +1419,9 @@ mod tests {
         )
     }
 
-    /// The partition after scanning `c` tile by tile, the partition of pushing every live doc, and
-    /// the tiles dropped. `window` is the docs of one `push_tiles` call.
+    /// The partition after scanning `c` tile by tile, the one after pushing its live docs as an id
+    /// list that descends, the partition of pushing every live doc, and the tiles dropped. `window`
+    /// is the docs of one `push_tiles` call.
     fn int_both_ways<const L2: bool>(c: &TileCase, window: usize) -> BothWays {
         let n = c.recs.len();
         let mut bounds = Vec::new();
@@ -1320,13 +1438,14 @@ mod tests {
         let map = IntMap::<L2> {
             recs: &c.recs,
             bounds: &bounds,
+            all: BlockBound::over(&bounds),
             a,
             shift: (128 - m.leading_zeros()).saturating_sub(61),
         };
         scan_both_ways(&map, c, window)
     }
 
-    type BothWays = ([(Vec<(usize, i64)>, Vec<usize>, i64, i64, usize); 2], usize);
+    type BothWays = ([(Vec<(usize, i64)>, Vec<usize>, i64, i64, usize); 3], usize);
 
     fn scan_both_ways<M: ScoreMap>(map: &M, c: &TileCase, window: usize) -> BothWays {
         let n = c.recs.len();
@@ -1356,14 +1475,28 @@ mod tests {
                 },
             );
         }
+        let mut by_id = StreamingTopK::new(k, live);
+        let ids: Vec<usize> = (0..n).rev().filter(|&d| !c.dead[d]).collect();
+        for (w, part) in ids.chunks(window).enumerate() {
+            let vals: Vec<i64> = part.iter().map(|&d| c.scores[d].0).collect();
+            let (tops, pos_of) = (tops_of(&vals), |j| w * window + j);
+            let err = |d: usize| c.scores[d].1;
+            map.push_ids(&mut by_id, pos_of, part, &vals, |t| tops[t], e_max, err);
+        }
         for (d, &(v, e)) in c.scores.iter().enumerate().filter(|(d, _)| !c.dead[*d]) {
             let (v, e) = map.stage(d, v, e);
             every.push(d, v, e);
         }
-        let parts = [tiles, every].map(|acc| {
+        let mut parts = [tiles, by_id, every].map(|acc| {
             let p = acc.finalize(live);
             (p.sure_winners, p.boundary, p.tau, p.sigma, p.pruned_count)
         });
+        // From positions in the id list to docs, in the order of the docs.
+        let (winners, boundary) = (&mut parts[1].0, &mut parts[1].1);
+        winners.iter_mut().for_each(|w| w.0 = ids[w.0]);
+        boundary.iter_mut().for_each(|b| *b = ids[*b]);
+        winners.sort_unstable();
+        boundary.sort_unstable();
         (parts, n.div_ceil(TILE_DOCS) - scored.get())
     }
 
@@ -1378,14 +1511,17 @@ mod tests {
         let counts = std::cell::RefCell::new(&mut dropped);
         runner
             .run(&(tile_case(), window), |(c, window)| {
-                let ([tiles, every], d) = int_both_ways::<false>(&c, window);
-                prop_assert_eq!(tiles, every, "dot");
+                let ([tiles, by_id, every], d) = int_both_ways::<false>(&c, window);
+                prop_assert_eq!(&tiles, &every, "dot");
+                prop_assert_eq!(by_id, every, "dot ids");
                 counts.borrow_mut()[0][usize::from(c.big)] += d;
-                let ([tiles, every], d) = int_both_ways::<true>(&c, window);
-                prop_assert_eq!(tiles, every, "l2");
+                let ([tiles, by_id, every], d) = int_both_ways::<true>(&c, window);
+                prop_assert_eq!(&tiles, &every, "l2");
+                prop_assert_eq!(by_id, every, "l2 ids");
                 counts.borrow_mut()[1][usize::from(c.big)] += d;
-                let ([tiles, every], d) = scan_both_ways(&Identity, &c, window);
-                prop_assert_eq!(tiles, every, "cosine");
+                let ([tiles, by_id, every], d) = scan_both_ways(&Identity, &c, window);
+                prop_assert_eq!(&tiles, &every, "cosine");
+                prop_assert_eq!(by_id, every, "cosine ids");
                 counts.borrow_mut()[2][usize::from(c.big)] += d;
                 Ok(())
             })
@@ -1401,8 +1537,8 @@ mod tests {
         fn a_block_key_bounds_every_key_of_its_block(c in tile_case(), below in 0i64..=3) {
             let mut bounds = Vec::new();
             BlockBound::refresh(&mut bounds, &c.recs, 0);
-            let dot = IntMap::<false> { recs: &c.recs, bounds: &bounds, a: 1, shift: 0 };
-            let l2 = IntMap::<true> { recs: &c.recs, bounds: &bounds, a: c.a, shift: 0 };
+            let dot = IntMap::<false> { recs: &c.recs, bounds: &bounds, all: BlockBound::over(&bounds), a: 1, shift: 0 };
+            let l2 = IntMap::<true> { recs: &c.recs, bounds: &bounds, all: BlockBound::over(&bounds), a: c.a, shift: 0 };
             for (i, (&rec, &(v, e))) in c.recs.iter().zip(&c.scores).enumerate() {
                 let (b, d) = (bounds[i / BOUND_DOCS], v + e as i64);
                 prop_assert!(dot.block_key(b, d) >= dot.key(rec, d - below));

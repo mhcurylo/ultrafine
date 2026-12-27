@@ -265,6 +265,29 @@ impl<M: ScoreMap> Seg<'_, M> {
         self.maps[0].push_tiles(acc, at, pos, dead, vals, |t| tops[t], e_max, errs);
     }
 
+    /// Score the first `count` of the docs `ids` and push them through [`ScoreMap::push_ids`];
+    /// later ids are hints.
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn push_ids(
+        &self,
+        acc: &mut StreamingTopK,
+        tier: SimdTier,
+        prepared: &PreparedQuery,
+        pos_of: impl Fn(usize) -> usize,
+        ids: &[usize],
+        count: usize,
+        e_max: i64,
+        vals: &mut [i64; STREAM_BATCH_DOCS],
+    ) {
+        let vals = &mut vals[..count];
+        let rows = self.index.rows.view();
+        rows.gather_values(tier, &prepared.codes, self.index.max_rd().1, ids, vals);
+        let tops = tile_tops(tier, vals);
+        let err = |d| self.index.stage1_err(prepared, d);
+        self.maps[0].push_ids(acc, pos_of, ids, vals, |t| tops[t], e_max, err);
+    }
+
     /// Score docs `pos..pos + buf.len()` of an unfiltered or dead-masked scan and push them one by
     /// one. A function of its own, so that its lines are not counted as missed in the scan of a map
     /// with `TILE_REJECT`.
@@ -403,8 +426,9 @@ impl VerifiedIndex {
             let mut vals = [0i64; STREAM_BATCH_DOCS];
             let mut dead_scratch = [false; STREAM_BATCH_DOCS];
             let mut id_buf = [0usize; STREAM_BATCH_DOCS + GATHER_AHEAD];
-            let e_max_i64 = i64::try_from(e_max).unwrap_or(i64::MAX);
-            let tile_reject = M::TILE_REJECT && e_max_i64 < E_MAX_LIMIT;
+            let e_top = i64::try_from(e_max).unwrap_or(i64::MAX);
+            let fits = e_top < E_MAX_LIMIT;
+            let (tile_reject, push_ids) = (M::TILE_REJECT && fits, M::PUSH_IDS_ONE && fits);
             let mut pos = start;
             while pos < end {
                 if let Some(shared) = shared {
@@ -412,12 +436,18 @@ impl VerifiedIndex {
                 }
                 match seg.mask {
                     ScanMask::Bitmap { .. } if run_start.is_none() => {
-                        let count = (end - pos).min(STREAM_BATCH_DOCS);
-                        let buf = &mut batch[..count];
+                        let n = (end - pos).min(STREAM_BATCH_DOCS);
+                        let buf = &mut batch[..n];
                         let lookahead = (end - pos).min(STREAM_BATCH_DOCS + GATHER_AHEAD);
                         let ids = &mut id_buf[..lookahead];
                         for (dst, &s) in ids.iter_mut().zip(&bm_u32[pos..pos + lookahead]) {
                             *dst = s as usize;
+                        }
+                        if push_ids {
+                            let pos_of = |j| seg.pos_base + ids[j];
+                            seg.push_ids(acc, tier, prepared, pos_of, ids, n, e_top, &mut vals);
+                            pos += n;
+                            continue;
                         }
                         let v_skip = lazy_v_skip::<M>(acc, e_max);
                         rows.score_ids(
@@ -429,11 +459,18 @@ impl VerifiedIndex {
                             buf,
                         );
                         map.push_range(acc, |j| seg.pos_base + ids[j], |j| ids[j], buf);
-                        pos += count;
+                        pos += n;
                     }
                     ScanMask::Slots(ids) => {
-                        let count = (end - pos).min(STREAM_BATCH_DOCS);
-                        let buf = &mut batch[..count];
+                        let n = (end - pos).min(STREAM_BATCH_DOCS);
+                        if push_ids {
+                            let at = seg.pos_base + pos;
+                            let (ids, pos_of) = (&ids[pos..end], |j| at + j);
+                            seg.push_ids(acc, tier, prepared, pos_of, ids, n, e_top, &mut vals);
+                            pos += n;
+                            continue;
+                        }
+                        let buf = &mut batch[..n];
                         let v_skip = lazy_v_skip::<M>(acc, e_max);
                         rows.score_ids(
                             tier,
@@ -445,7 +482,7 @@ impl VerifiedIndex {
                         );
                         let at = seg.pos_base + pos;
                         map.push_range(acc, |j| at + j, |j| ids[pos + j], buf);
-                        pos += count;
+                        pos += n;
                     }
                     ScanMask::All | ScanMask::DeadMask { .. } | ScanMask::Bitmap { .. } => {
                         let (doc_pos, count) = match run_start {
@@ -454,7 +491,7 @@ impl VerifiedIndex {
                         };
                         if tile_reject {
                             let bufs = (&mut vals, &mut dead_scratch);
-                            seg.push_tiles(acc, tier, prepared, doc_pos, count, e_max_i64, bufs);
+                            seg.push_tiles(acc, tier, prepared, doc_pos, count, e_top, bufs);
                         } else {
                             let buf = &mut batch[..count];
                             seg.push_docs(acc, tier, prepared, doc_pos, buf, &mut dead_scratch);
@@ -531,6 +568,9 @@ impl VerifiedIndex {
                         + u128::from(prepared.q_l2) * u128::from(max_r);
                     let lo = base as u32;
                     let hi = (base + seg.index.n_docs) as u32;
+                    let e_top = i64::try_from(e_max).unwrap_or(i64::MAX);
+                    let push_ids = M::PUSH_IDS_ONE && e_top < E_MAX_LIMIT;
+                    let mut vals = [0i64; STREAM_BATCH_DOCS];
                     let mut it = bitmap.range(lo..hi);
                     let mut buffered = 0usize;
                     loop {
@@ -543,8 +583,16 @@ impl VerifiedIndex {
                             break;
                         }
                         let n = buffered.min(STREAM_BATCH_DOCS);
-                        let v_skip = lazy_v_skip::<M>(&acc, e_max);
                         let ids = &id_buf[..buffered];
+                        if push_ids {
+                            let pos_of = |j| seg.pos_base + ids[j];
+                            let acc = &mut acc;
+                            seg.push_ids(acc, tier, prepared, pos_of, ids, n, e_top, &mut vals);
+                            id_buf.copy_within(n..buffered, 0);
+                            buffered -= n;
+                            continue;
+                        }
+                        let v_skip = lazy_v_skip::<M>(&acc, e_max);
                         let buf = &mut batch[..n];
                         seg.index.rows.view().score_ids(
                             tier,
@@ -694,10 +742,19 @@ impl VerifiedIndex {
                 let at = seg.pos_base + doc_pos;
                 for (gi, group) in groups.iter().enumerate() {
                     let q0 = gi * MAX_BATCH_Q;
-                    if tile_reject[gi] && ids.is_none() {
+                    if tile_reject[gi] && (ids.is_none() || M::PUSH_IDS_BATCH) {
                         let (centres, tops) = group.values(&rows, docs, count, bufs);
                         for (qi, (vals, tops)) in (q0..).zip(centres.iter().zip(tops)) {
                             let (p, vals) = (&prepared[qi], &vals[..count]);
+                            if let Some(ids) = ids {
+                                let base = if is_bitmap { seg.pos_base } else { at };
+                                let pos_of = |j| base + if is_bitmap { ids[j] } else { j };
+                                let err = |d| seg.index.stage1_err(p, d);
+                                let e_max = e_max(p, max_rd);
+                                let (acc, map) = (&mut accs[qi], &seg.maps[qi]);
+                                map.push_ids(acc, pos_of, ids, vals, |t| tops[t], e_max, err);
+                                continue;
+                            }
                             seg.maps[qi].push_tiles(
                                 &mut accs[qi],
                                 at,
@@ -804,6 +861,48 @@ mod tests {
             let n = ERR_DOCS.replace(0);
             let all = N * qs.len();
             assert!(0 < n && n < all / 4, "{metric:?} batch: bounds of {n} docs");
+        }
+    }
+
+    /// As above for scattered docs, every third one: batches of cosine queries, single Dot and L2
+    /// queries.
+    #[test]
+    fn filtered_searches_drop_tiles() {
+        const N: usize = 4096;
+        const DIM: usize = 64;
+        let mut x = 5u64;
+        let mut noise = || {
+            x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (x >> 40) as f32 / (1u64 << 24) as f32 - 0.5
+        };
+        let recs: Vec<_> = (0..N as u64)
+            .map(|i| {
+                let near = if i < 256 { 1.0 } else { -1.0 };
+                let v: Vec<f32> = (0..DIM).map(|_| near + noise()).collect();
+                UpsertRecord::new(v).with_id(i)
+            })
+            .collect();
+        let qs: Vec<Vec<f32>> = (0..MAX_BATCH_Q)
+            .map(|_| (0..DIM).map(|_| 1.0 + noise()).collect())
+            .collect();
+        let ids: Vec<u64> = (0..N as u64).step_by(3).collect();
+        let opts = SearchOptions::default()
+            .with_k(5)
+            .with_threads(INLINE)
+            .with_allowed_ids(ids.iter().copied());
+        for metric in [Metric::Cosine, Metric::Dot, Metric::L2] {
+            let s = VerifiedStore::in_memory(Some(DIM), metric).unwrap();
+            s.upsert(recs.clone()).unwrap();
+            ERR_DOCS.set(0);
+            let all = if metric == Metric::Cosine {
+                s.search_batch(&qs.concat(), DIM, &opts).unwrap();
+                ids.len() * qs.len()
+            } else {
+                s.search(&qs[0], &opts).unwrap();
+                ids.len()
+            };
+            let n = ERR_DOCS.replace(0);
+            assert!(0 < n && n < all / 3, "{metric:?}: bounds of {n} docs");
         }
     }
 

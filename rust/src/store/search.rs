@@ -220,6 +220,7 @@ pub(super) fn int_spec<const L2: bool>(p: &VectorPart, max_norm_q20: u64) -> Int
     IntMapSpec {
         recs: &p.recs,
         bounds: &p.bounds,
+        all: p.bound,
         max_norm_q20,
     }
 }

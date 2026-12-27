@@ -23,6 +23,7 @@ Speed of the new layout relative to the old one, with the other code the same, o
 ### Faster
 - **Filters that match scattered rows:** see the table. A tenant of about 4,000 rows in a store that is not clustered is searched 4.4x to 9.7x faster.
 - **Unfiltered search:** a scan skips 16 rows at once when none of them can reach the top `k`: in batches for all metrics, and for one cosine query, which `0.4.1` did only for one L2 or Dot query. Vectors with few dimensions gain most.
+- **Filters that match scattered rows, again:** batches of cosine queries, and single L2 and Dot queries, skip 16 matching rows at once when none of them can reach the top `k`. Filters that match 1% and 10% of the rows are searched 1.11x to 1.13x faster in cosine batches and 1.03x to 1.31x faster with one L2 or Dot query, on average per machine. The gain is smallest when the lengths of the vectors differ much.
 - **`in`, `nin` and `any` filters with many values on an indexed field:** from 16 matching values on, the rows of all values are merged in one pass. The time grew with the square of the number of values before.
 - **Searches over few rows:** query preparation is compiled for each CPU level, and Python results are built with shared key strings. A batch of 8 over about 26 matching rows takes 56 instead of 80 µs on AMD (`with_payload=False`).
 - **Large batches with a selective filter on Linux:** a memory-mapped store asks the kernel once per 4 KiB page, not once per query, to read exact rows ahead.

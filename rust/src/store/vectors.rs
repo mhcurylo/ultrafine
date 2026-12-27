@@ -31,6 +31,8 @@ pub(super) struct VectorPart {
     pub(super) index: VerifiedIndex,
     pub(super) recs: Vec<DocRec>,
     pub(super) bounds: Vec<BlockBound>,
+    /// [`BlockBound::over`] `bounds`.
+    pub(super) bound: BlockBound,
 }
 
 impl VectorPart {
@@ -49,6 +51,7 @@ impl VectorPart {
         Self {
             index,
             recs,
+            bound: BlockBound::over(&bounds),
             bounds,
         }
     }
@@ -73,6 +76,7 @@ impl VectorPart {
         let from = self.recs.len();
         self.recs.extend_from_slice(&other.recs);
         BlockBound::refresh(&mut self.bounds, &self.recs, from);
+        self.bound = BlockBound::over(&self.bounds);
     }
 
     /// Append padded rows with their norms.
@@ -83,6 +87,7 @@ impl VectorPart {
             self.recs.push(rec);
         }
         BlockBound::refresh(&mut self.bounds, &self.recs, start);
+        self.bound = BlockBound::over(&self.bounds);
         Ok(())
     }
 }
@@ -329,6 +334,7 @@ impl Vectors {
                 .map(|(d, &q)| doc_rec(q, p.index.u_sq(d), p.index.dim()))
                 .collect::<Result<_>>()?;
             BlockBound::refresh(&mut p.bounds, &p.recs, 0);
+            p.bound = BlockBound::over(&p.bounds);
         }
         Ok(())
     }
@@ -853,6 +859,7 @@ mod tests {
                     let mut fresh = Vec::new();
                     BlockBound::refresh(&mut fresh, &p.recs, 0);
                     prop_assert_eq!(&p.bounds, &fresh);
+                    prop_assert_eq!(p.bound, BlockBound::over(&fresh));
                 }
             }
             let n = v.len();

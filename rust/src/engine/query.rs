@@ -177,6 +177,15 @@ impl VerifiedIndex {
         }
     }
 
+    /// Stage-1 error bound of doc `doc`.
+    #[inline(always)]
+    pub(crate) fn stage1_err(&self, prepared: &PreparedQuery, doc: usize) -> u64 {
+        #[cfg(test)]
+        ERR_DOCS.set(ERR_DOCS.get() + 1);
+        prepared.q_res_l2 * u64::from(self.rows.d_hat_l2[doc])
+            + prepared.q_l2 * u64::from(self.rows.r_l2[doc])
+    }
+
     /// Compute all Stage-1 `(val, err)` scores for an exact `i16` query (used for Lean differential tests).
     ///
     /// # Errors
