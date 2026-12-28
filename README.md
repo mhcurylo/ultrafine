@@ -312,27 +312,26 @@ During `0.x`, on-disk store formats may change between minor releases. A build r
 - Exact scan: O(n) — search cost grows linearly with the corpus. For one unfiltered query on arXiv (`d = 768`), HNSW is 1.6 to 14 times faster at 100k vectors (Qdrant Edge, zvec) and 3.4 to 154 times faster at 1M (Qdrant, Qdrant Edge, zvec), depending on the engine, CPU and thread count, but approximate and dependent on insertion history.
 - Results are exact relative to the `INT16` reference vectors, not the original `FP32` floats.
 - Sparse search reads every posting of every query term, so cost grows linearly with the posting lists it touches.
-- [Development methodology](#development-methodology)
 
 ## Development methodology
 
 ultrafine started from attempts to formalize basic intuitions behind Brian Rotman's ultrafinitist arithmetic (the `blurLt` Lean 4 toy model, kept in the repo as a fossil) and asking AI, 'what is it good for?'.
 
-The engine uses Fishburn interval orders and integer Cauchy–Schwarz bounds to prove that pruning INT8 candidates cannot drop an exact INT16 top-k result. All Lean 4 proofs live in zero-axiom `Nat`/`Int` rather than `ℝ`.
+The engine uses Fishburn interval orders and integer Cauchy–Schwarz bounds to prove that pruning INT8 candidates cannot drop an exact INT16 top-k result. All Lean 4 proofs live in zero-axiom `Nat`/`Int` rather than `ℝ`. They are about models of the algorithms, not the Rust code itself: tests connect the two.
 
-Unsafe SIMD kernels are differentially tested and property-tested against the compiled Lean 4 oracle (`ultrafine-guard`) alongside component tests. There are no mocked unit tests for core behavior, as mocks are prone to LLM hallucinations.
+Unsafe SIMD kernels are property-tested against scalar code, and the engine is differentially tested against the compiled Lean 4 oracle (`ultrafine-guard`), alongside component tests. There are no mocked unit tests for core behavior, as LLM-written mocks are slop.
 
-Everything—specs, proofs, code, tests and most of the documentation—is AI-generated under these constraints. Before releases, an uncanny number of adversarial reviews are run alongside targeted LLM-generated mutants to stress-test both the test suite and the Lean specifications.
+Everything—specs, proofs, code, tests and most of the documentation—is AI-generated under these constraints. Before releases, an uncanny number of adversarial LLM reviews are run against the code, tests and benchmark results.
 
-API decisions are led by contract suite tests, strict typing and human taste. 
+API decisions are led by the frameworks' own contract test suites, strict typing and human taste.
 
 Determinism is verified across platforms by component tests via golden hashes.
 
-Design decisions—marked `PROPOSED | ACCEPTED | IMPLEMENTED | KILLED`—live in an append-only log in [DECISIONS.md](https://github.com/mhcurylo/ultrafine/blob/main/DECISIONS.md) to keep memory of why things are how they are, and why other things are not.
+Design decisions—marked `PROPOSED | ACCEPTED | IMPLEMENTED | TABLED | KILLED | REJECTED`—live in an append-only log in [DECISIONS.md](https://github.com/mhcurylo/ultrafine/blob/main/DECISIONS.md) to keep memory of why things are how they are, and why other things are not.
 
-The branches behind killed experiments are kept in the repo for documentation.
+Most of the branches behind killed experiments are kept in the repo for documentation.
 
-The benches are kept as fair as humanly possible, but god is benchmarking hard.
+The benches are kept as fair as humanly possible, but god, is benchmarking hard.
 
 ## Repository
 
