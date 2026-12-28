@@ -29,7 +29,10 @@ All 38 steps finished without a failure and all 38 core-budget checks read `ok`.
   one core).
 - With a 1% filter over scattered rows (every 100th) at 1M, ultrafine is the fastest exact engine: 1.9x to 2.8x faster than Qdrant
   Edge exact for one query at a time, 3.3x to 8.0x in batches. Qdrant Edge HNSW is 1.4x faster than ultrafine for one query on AMD, level on
-  Intel and 1.6x slower on arm.
+  Intel and 1.6x slower on arm. In batches of 8 and 256 ultrafine is faster than every HNSW engine on all three machines: 1.7x to 5.4x
+  against Qdrant Edge, 3.9x to 13x against zvec (section 4).
+- With filters that allow runs of consecutive rows at 100k, one core, ultrafine is 1.2x to 2.1x faster than Qdrant Edge HNSW at 0.1%, 1% and
+  10% (section 3).
 - One tenant's rows in insertion order: ultrafine is faster than Qdrant Edge exact at 256, 16,384 and 65,536 rows; at 1,024 and 4,096
   rows it depends on the machine. After `cluster_by("tenant")` ultrafine is the fastest exact engine at every size.
 - With as many callers as cores, ultrafine's p99 is 6x to 26x its p50 unless each caller passes `threads=1`, which costs about 10%
@@ -236,7 +239,8 @@ All 38 steps finished without a failure and all 38 core-budget checks read `ok`.
 
 </details>
 
-FAISS HNSW at the 1% filter returns the exact top-10 set for 2.7% of queries.
+FAISS HNSW at the 1% filter returns the exact top-10 set for 2.7% of queries; its recall falls from 0.99 to 0.65. The recall of Qdrant,
+Qdrant Edge and zvec does not fall.
 
 ## 5. Tenant filters, arXiv 1M x 768, all cores
 
@@ -359,15 +363,17 @@ grows. With as many callers as cores, pass `threads=1`, or use `search_batch` or
 
 ## 7. Rig, arXiv 100k x 768, all cores
 
-`rig_competitors`, ms and queries per second at 1 and 8 concurrent requests.
+`rig_competitors`, ms and queries per second at 1 and 8 concurrent requests. `rig-ultrafine` runs in the process; `rig-qdrant` calls a
+local Qdrant server over gRPC, so its times include the call. "Coalesced": concurrent requests with the same filter, or with none, share one
+batch.
 
 <details open>
 <summary>Intel Xeon Platinum 8581C, 4 cores</summary>
 
 | Engine | Filter | p50, 1 request | p50, 8 requests | p99, 8 | QPS, 8 |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| rig-ultrafine (mmap, coal) | none | 0.927 | 2.145 | 3.039 | 3,704 |
-| rig-ultrafine (mmap, coal) | 1% | 0.086 | 0.221 | 0.431 | 34,837 |
+| rig-ultrafine (mmap, coalesced) | none | 0.927 | 2.145 | 3.039 | 3,704 |
+| rig-ultrafine (mmap, coalesced) | 1% | 0.086 | 0.221 | 0.431 | 34,837 |
 | rig-qdrant HNSW+INT8 (3x) | none | 0.599 | 1.406 | 3.058 | 5,348 |
 | rig-qdrant HNSW+INT8 (3x) | 1% | 0.263 | 0.529 | 1.192 | 14,004 |
 | rig-qdrant exact (FP32) | none | 23.337 | 51.172 | 77.105 | 156 |
@@ -380,8 +386,8 @@ grows. With as many callers as cores, pass `threads=1`, or use `search_batch` or
 
 | Engine | Filter | p50, 1 request | p50, 8 requests | p99, 8 | QPS, 8 |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| rig-ultrafine (mmap, coal) | none | 1.276 | 2.936 | 4.313 | 2,769 |
-| rig-ultrafine (mmap, coal) | 1% | 0.054 | 0.164 | 0.313 | 47,006 |
+| rig-ultrafine (mmap, coalesced) | none | 1.276 | 2.936 | 4.313 | 2,769 |
+| rig-ultrafine (mmap, coalesced) | 1% | 0.054 | 0.164 | 0.313 | 47,006 |
 | rig-qdrant HNSW+INT8 (3x) | none | 0.449 | 1.058 | 2.392 | 7,086 |
 | rig-qdrant HNSW+INT8 (3x) | 1% | 0.125 | 0.298 | 0.699 | 24,459 |
 | rig-qdrant exact (FP32) | none | 7.732 | 30.477 | 49.880 | 263 |
@@ -394,8 +400,8 @@ grows. With as many callers as cores, pass `threads=1`, or use `search_batch` or
 
 | Engine | Filter | p50, 1 request | p50, 8 requests | p99, 8 | QPS, 8 |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| rig-ultrafine (mmap, coal) | none | 0.523 | 1.616 | 2.075 | 4,858 |
-| rig-ultrafine (mmap, coal) | 1% | 0.105 | 0.246 | 0.417 | 32,156 |
+| rig-ultrafine (mmap, coalesced) | none | 0.523 | 1.616 | 2.075 | 4,858 |
+| rig-ultrafine (mmap, coalesced) | 1% | 0.105 | 0.246 | 0.417 | 32,156 |
 | rig-qdrant HNSW+INT8 (3x) | none | 0.808 | 1.657 | 3.488 | 4,538 |
 | rig-qdrant HNSW+INT8 (3x) | 1% | 0.331 | 0.593 | 1.187 | 12,711 |
 | rig-qdrant exact (FP32) | none | 8.958 | 15.002 | 23.725 | 520 |
@@ -424,7 +430,9 @@ Opening a store in a fresh process, files in the page cache, median of 3 runs:
 | 1M_128d_sift | FAISS Flat, RAM | 291.5 / 173.8 / 162.5 | 28.45 / 23.99 / 10.80 |
 | 1M_128d_sift | zvec, mmap | 55.5 / 41.1 / 45.4 | 51.16 / 42.63 / 48.75 |
 
-Reader latency in ms while another thread writes 1,000 records and then compacts:
+Reader latency in ms while another thread makes 1,000 writes, one per ms (two upserts, then a delete), and then compacts. The store holds
+50,000 rows of 384 dimensions, drawn from SciFact; one reader starts a search every 2 ms with `threads=1`. The compaction column rests on 43
+to 50 searches per cell, so its p99 is close to the slowest one:
 
 | fsync policy | no writes, p99 | during writes, p99 | during compaction, p99 | slowest write |
 | :--- | ---: | ---: | ---: | ---: |
@@ -432,8 +440,9 @@ Reader latency in ms while another thread writes 1,000 records and then compacts
 | `group_commit` | 0.76 / 0.50 / 0.67 | 0.81 / 0.51 / 0.75 | 1.46 / 0.75 / 1.41 | 80.2 / 285.2 / 49.4 |
 | `every_op` | 0.72 / 0.55 / 0.66 | 0.75 / 0.57 / 0.73 | 0.94 / 1.06 / 0.91 | 22.8 / 162.7 / 62.9 |
 
-Mem0 adapter, 3 s of mixed operations (50% filtered search, 20% insert, 20% update, 10% delete). No store returned an error.
-Qdrant flushes its WAL every 5 s, so its times may include no flush:
+Mem0 adapter, mixed operations (50% filtered search, 20% insert, 20% update, 10% delete) for 3 s or 40,000 operations, on 10,000 memories
+of 768 dimensions with one thread per core (4 / 4 / 8). Each cell is from the run with the median operations/s of 5 repeats; every repeat
+runs the stores in a new shuffled order. No store returned an error. Qdrant flushes its WAL every 5 s, so its times may include no flush:
 
 | Store | operations/s | slowest operation, ms |
 | :--- | ---: | ---: |
@@ -445,8 +454,8 @@ Qdrant flushes its WAL every 5 s, so its times may include no flush:
 | Mem0 Qdrant (server) | 1,521 / 1,745 / 2,465 | 25 / 29 / 10 |
 | Mem0 FAISS (mutex O(N) rebuild) | 23 / 23 / 19 | 791 / 542 / 1038 |
 
-Each store ran once, in the order shown, so small gaps are not results. In 8 shuffled repeats of 0.4.1 on fresh VMs `none` and `batched`
-were within 1% on Intel and arm; on AMD `none` was 7% slower than `batched`.
+`none` and `batched` are within 2% on Intel and arm. On AMD `none` is 25% slower than `batched`, and slower in every repeat; the cause was not
+traced.
 
 ## 9. Exact work per query
 

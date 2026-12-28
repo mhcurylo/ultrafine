@@ -52,7 +52,10 @@ Queries per second at 8 concurrent requests, arXiv 100k × 768, k = 10, `rig-ult
 | `rig-qdrant` exact | 156 / 263 / 520 | 1,421 / 1,972 / 2,076 | 9,194 / 18,020 / 10,024 | `FP32` |
 | `rig-qdrant` HNSW+INT8 | 5,348 / 7,086 / 4,538 | 6,137 / 8,400 / 5,191 | 14,004 / 24,459 / 12,711 | no |
 
-`rig-ultrafine` runs in the process; `rig-qdrant` calls the server over gRPC. Without a filter every query scans the whole corpus, so the lead of HNSW grows with it. One run per machine. Latencies: [`README.md`](https://github.com/mhcurylo/ultrafine/blob/main/README.md#rig).
+- **With a filter** fewer rows are left to scan, so searches get faster and stay exact: `rig-ultrafine` serves 1.7x to 2.5x the queries of HNSW.
+- **Without a filter** concurrent queries share one pass over `INT8` codes, about 3.5x smaller than `FP32` vectors: 9x to 24x the queries of the exact `FP32` search. HNSW serves 1.4x as many as `rig-ultrafine` on Intel and 2.6x on AMD, and slightly fewer on arm. Its lead grows with the corpus, because `rig-ultrafine` scans all of it.
+
+`rig-ultrafine` runs in the process; `rig-qdrant` calls the server over gRPC. One run per machine. Latencies: [`README.md`](https://github.com/mhcurylo/ultrafine/blob/main/README.md#rig).
 
 ## Format stability (`0.x`)
 
@@ -61,7 +64,7 @@ During `0.x`, on-disk store formats may change between minor releases. A build r
 ## Limits
 
 - Single node, single writer, local filesystems only (advisory file lock).
-- Exact scan: search cost grows linearly with the corpus. From about 100k vectors, HNSW indexes are faster, but approximate and dependent on insertion history.
+- Exact scan: search cost grows linearly with the corpus. From about 100k vectors, HNSW indexes are faster.
 - Results are exact relative to the `INT16` reference vectors, not the original floats.
 
 ## Links

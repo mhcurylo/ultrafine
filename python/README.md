@@ -99,7 +99,11 @@ arXiv 1M × 768, k = 10, one query at a time, p50 ms, ultrafine-vec 0.5.0rc1. Ce
 | Qdrant Edge 0.9 exact | 63.0 / 57.4 / 34.4 | 0.482 / 0.438 / 0.500 | 3840 MB | `FP32` |
 | Qdrant Edge 0.9 HNSW+INT8 | 0.706 / 0.655 / 0.916 | 0.265 / 0.110 / 0.322 | 3840 MB | no |
 
-Without a filter every query scans the whole corpus, so HNSW is much faster. One run per machine; `Index RAM` is computed. Batches, tenants, concurrent callers and other engines: [`bench/results.md`](https://github.com/mhcurylo/ultrafine/blob/main/bench/results.md).
+- **Fewer bytes than other exact scans.** Without a filter an exact scan has to get every row from memory. ultrafine reads 880 bytes per row, an `FP32` scan 3,072; it is 3.5x to 8.7x faster than the two exact engines above. A batch shares one pass: 256 queries take 0.8 to 1.4 ms each.
+- **No collapse under a filter.** A filter leaves fewer rows to scan, so the search gets faster, here 21x to 105x, and stays exact. A graph index can lose recall instead: that of FAISS HNSW (`efSearch=128`) falls from 0.99 to 0.65 with this filter. Qdrant Edge keeps its recall.
+- **HNSW wins without a filter.** It visits a small part of the corpus and is 4x to 25x faster here.
+
+One run per machine; `Index RAM` is computed. Batches, tenants, concurrent callers and other engines: [`bench/results.md`](https://github.com/mhcurylo/ultrafine/blob/main/bench/results.md).
 
 ## Format stability (`0.x`)
 
@@ -108,7 +112,7 @@ During `0.x`, on-disk store formats may change between minor releases. A build r
 ## Limits
 
 - Single node, single writer, local filesystems only (advisory file lock).
-- Exact scan: search cost grows linearly with the corpus. From about 100k vectors, HNSW indexes are faster, but approximate and dependent on insertion history.
+- Exact scan: search cost grows linearly with the corpus. From about 100k vectors, HNSW indexes are faster.
 - Results are exact relative to the `INT16` reference vectors, not the original floats.
 - Give records your own ids: with random ids, equal scores can come back in another order after a rebuild.
 
