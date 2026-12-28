@@ -167,6 +167,6 @@ impl Query {
 pub fn has_i32_batch() -> bool {
     SimdTier::supported().iter().any(|t| {
         let t = format!("{t:?}");
-        t.contains("Vnni") || t.contains("I8mm")
+        ["Vnni", "Dotprod", "I8mm"].iter().any(|k| t.contains(k))
     })
 }
