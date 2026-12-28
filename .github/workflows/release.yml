@@ -19,7 +19,7 @@ jobs:
   pipeline:
     uses: ./.github/workflows/_pipeline.yml
     with:
-      include_macos: false  # GitHub has no macOS machine: the wheels come from run 52263194014, of the parent commit
+      include_macos: true
 
   check-tag:
     if: github.event_name == 'push' || !inputs.dry_run
@@ -52,7 +52,6 @@ jobs:
     environment: pypi
     permissions:
       contents: read
-      actions: read
       id-token: write
     steps:
       - uses: actions/download-artifact@v8
@@ -62,16 +61,9 @@ jobs:
           merge-multiple: true
       - uses: actions/download-artifact@v8
         with:
-          pattern: wheel-macos-*
-          path: dist
-          merge-multiple: true
-          run-id: 52263194014
-          github-token: ${{ github.token }}
-      - uses: actions/download-artifact@v8
-        with:
           name: sdist
           path: dist
-      - run: ls -la dist && ls dist/*macosx*arm64.whl dist/*macosx*x86_64.whl
+      - run: ls -la dist
       - uses: pypa/gh-action-pypi-publish@release/v1
 
   publish-crates:
@@ -133,7 +125,6 @@ jobs:
     environment: pypi
     permissions:
       contents: read
-      actions: read
       id-token: write
     steps:
       - uses: actions/download-artifact@v8
@@ -141,14 +132,7 @@ jobs:
           pattern: migrate-wheel-*
           path: dist
           merge-multiple: true
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: migrate-wheel-macos
-          path: dist
-          merge-multiple: true
-          run-id: 52263194014
-          github-token: ${{ github.token }}
-      - run: ls -la dist && ls dist/*macosx*arm64.whl dist/*macosx*x86_64.whl
+      - run: ls -la dist
       - uses: pypa/gh-action-pypi-publish@release/v1
 
   # Apart from publish-crates, so that a failure here cannot hold the main crates back.
@@ -195,7 +179,6 @@ jobs:
     name: github-release
     runs-on: ubuntu-latest
     permissions:
-      actions: read
       contents: write
     steps:
       - uses: actions/checkout@v7
@@ -206,23 +189,9 @@ jobs:
           merge-multiple: true
       - uses: actions/download-artifact@v8
         with:
-          pattern: wheel-macos-*
-          path: dist
-          merge-multiple: true
-          run-id: 52263194014
-          github-token: ${{ github.token }}
-      - uses: actions/download-artifact@v8
-        with:
           pattern: migrate-wheel-*
           path: dist
           merge-multiple: true
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: migrate-wheel-macos
-          path: dist
-          merge-multiple: true
-          run-id: 52263194014
-          github-token: ${{ github.token }}
       - uses: actions/download-artifact@v8
         with:
           name: sdist
