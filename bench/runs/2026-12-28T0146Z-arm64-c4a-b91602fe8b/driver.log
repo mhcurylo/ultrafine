@@ -1,0 +1,35 @@
+== Mon 28 Dec 2026 01:35:45 GMT rc050-arm-8: create
+Created [https://www.googleapis.com/compute/v1/projects/project-ac1d399a-faee-4869-a70/zones/europe-west1-b/instances/rc050-arm-8].
+WARNING: Some requests generated warnings:
+ - Disk size: '300 GB' is larger than image size: '10 GB'. You might need to resize the root repartition manually if the operating system does not support automatic resizing. See https://cloud.google.com/compute/docs/disks/add-persistent-disk#resize_pd for details.
+
+NAME         ZONE            MACHINE_TYPE    PREEMPTIBLE  INTERNAL_IP  EXTERNAL_IP    STATUS
+rc050-arm-8  europe-west1-b  c4a-standard-8               10.132.0.11  34.79.182.223  RUNNING
+b91602f bench: the Rig benchmark measures 0.5.0-rc.1
+started
+== Mon 28 Dec 2026 01:42:10 GMT rc050-arm-8 poll 1: == 01:40:37 setup: datasets done
+== Mon 28 Dec 2026 01:47:13 GMT rc050-arm-8 poll 2: == 01:46:26 t=8 standalone_pareto
+== Mon 28 Dec 2026 01:52:18 GMT rc050-arm-8 poll 3: == 01:46:26 t=8 standalone_pareto
+== Mon 28 Dec 2026 01:57:22 GMT rc050-arm-8 poll 4: == 01:46:26 t=8 standalone_pareto
+== Mon 28 Dec 2026 02:02:26 GMT rc050-arm-8 poll 5: == 01:46:26 t=8 standalone_pareto
+== Mon 28 Dec 2026 02:07:29 GMT rc050-arm-8 poll 6: == 02:03:16 t=8 batch_competitors
+== Mon 28 Dec 2026 02:12:34 GMT rc050-arm-8 poll 7: == 02:03:16 t=8 batch_competitors
+== Mon 28 Dec 2026 02:17:37 GMT rc050-arm-8 poll 8: == 02:14:52 t=8 tenants
+== Mon 28 Dec 2026 02:22:41 GMT rc050-arm-8 poll 9: == 02:14:52 t=8 tenants
+== Mon 28 Dec 2026 02:27:45 GMT rc050-arm-8 poll 10: == 02:14:52 t=8 tenants
+== Mon 28 Dec 2026 02:32:49 GMT rc050-arm-8 poll 11: == 02:14:52 t=8 tenants
+== Mon 28 Dec 2026 02:37:55 GMT rc050-arm-8 poll 12: == 02:14:52 t=8 tenants
+== Mon 28 Dec 2026 02:42:59 GMT rc050-arm-8 poll 13: == 02:14:52 t=8 tenants
+== Mon 28 Dec 2026 02:48:03 GMT rc050-arm-8 poll 14: == 02:47:31 t=8 store_systems
+== Mon 28 Dec 2026 02:53:06 GMT rc050-arm-8 poll 15: == 02:47:31 t=8 store_systems
+== Mon 28 Dec 2026 02:58:10 GMT rc050-arm-8 poll 16: == 02:47:31 t=8 store_systems
+== Mon 28 Dec 2026 03:03:13 GMT rc050-arm-8 poll 17: == 03:00:46 t=8 mem0
+== Mon 28 Dec 2026 03:08:17 GMT rc050-arm-8 poll 18: == 03:07:29 t=4 batch_competitors
+== Mon 28 Dec 2026 03:13:21 GMT rc050-arm-8 poll 19: == 03:12:14 t=1 standalone_pareto
+== Mon 28 Dec 2026 03:18:25 GMT rc050-arm-8 poll 20: == 03:17:58 t=1 batch_competitors
+== Mon 28 Dec 2026 03:21:07 GMT rc050-arm-8: copy
+copied
+== Mon 28 Dec 2026 03:21:11 GMT rc050-arm-8: delete
+Deleted [https://www.googleapis.com/compute/v1/projects/project-ac1d399a-faee-4869-a70/zones/europe-west1-b/instances/rc050-arm-8].
+NAME           LOCATION        LOCATION_SCOPE  SIZE_GB  TYPE                STATUS
+rc050-intel-4  europe-west4-a  zone            300      hyperdisk-balanced  READY

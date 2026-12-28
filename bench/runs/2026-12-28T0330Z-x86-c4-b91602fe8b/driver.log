@@ -1,0 +1,38 @@
+== Mon 28 Dec 2026 03:15:47 GMT rc050-intel-4: create
+Created [https://www.googleapis.com/compute/v1/projects/project-ac1d399a-faee-4869-a70/zones/europe-west4-a/instances/rc050-intel-4].
+WARNING: Some requests generated warnings:
+ - Disk size: '300 GB' is larger than image size: '10 GB'. You might need to resize the root repartition manually if the operating system does not support automatic resizing. See https://cloud.google.com/compute/docs/disks/add-persistent-disk#resize_pd for details.
+
+NAME           ZONE            MACHINE_TYPE   PREEMPTIBLE  INTERNAL_IP  EXTERNAL_IP   STATUS
+rc050-intel-4  europe-west4-a  c4-standard-8               10.164.0.31  34.12.106.17  RUNNING
+b91602f bench: the Rig benchmark measures 0.5.0-rc.1
+started
+== Mon 28 Dec 2026 03:22:29 GMT rc050-intel-4 poll 1: == 03:20:58 setup: datasets done
+== Mon 28 Dec 2026 03:27:33 GMT rc050-intel-4 poll 2: == 03:20:58 setup: datasets done
+== Mon 28 Dec 2026 03:32:37 GMT rc050-intel-4 poll 3: == 03:30:42 t=4 standalone_pareto
+== Mon 28 Dec 2026 03:37:42 GMT rc050-intel-4 poll 4: == 03:30:42 t=4 standalone_pareto
+== Mon 28 Dec 2026 03:42:46 GMT rc050-intel-4 poll 5: == 03:30:42 t=4 standalone_pareto
+== Mon 28 Dec 2026 03:47:50 GMT rc050-intel-4 poll 6: == 03:30:42 t=4 standalone_pareto
+== Mon 28 Dec 2026 03:52:54 GMT rc050-intel-4 poll 7: == 03:51:11 t=4 batch_competitors
+== Mon 28 Dec 2026 03:57:58 GMT rc050-intel-4 poll 8: == 03:51:11 t=4 batch_competitors
+== Mon 28 Dec 2026 04:03:03 GMT rc050-intel-4 poll 9: == 03:51:11 t=4 batch_competitors
+== Mon 28 Dec 2026 04:08:07 GMT rc050-intel-4 poll 10: == 04:07:55 t=4 tenants
+== Mon 28 Dec 2026 04:13:12 GMT rc050-intel-4 poll 11: == 04:07:55 t=4 tenants
+== Mon 28 Dec 2026 04:18:17 GMT rc050-intel-4 poll 12: == 04:07:55 t=4 tenants
+== Mon 28 Dec 2026 04:23:21 GMT rc050-intel-4 poll 13: == 04:07:55 t=4 tenants
+== Mon 28 Dec 2026 04:28:25 GMT rc050-intel-4 poll 14: == 04:07:55 t=4 tenants
+== Mon 28 Dec 2026 04:33:30 GMT rc050-intel-4 poll 15: == 04:07:55 t=4 tenants
+== Mon 28 Dec 2026 04:38:34 GMT rc050-intel-4 poll 16: == 04:07:55 t=4 tenants
+== Mon 28 Dec 2026 04:43:38 GMT rc050-intel-4 poll 17: == 04:07:55 t=4 tenants
+== Mon 28 Dec 2026 04:48:42 GMT rc050-intel-4 poll 18: == 04:44:23 t=4 store_systems
+== Mon 28 Dec 2026 04:53:46 GMT rc050-intel-4 poll 19: == 04:44:23 t=4 store_systems
+== Mon 28 Dec 2026 04:58:50 GMT rc050-intel-4 poll 20: == 04:44:23 t=4 store_systems
+== Mon 28 Dec 2026 05:03:54 GMT rc050-intel-4 poll 21: == 05:01:17 t=4 mem0
+== Mon 28 Dec 2026 05:08:59 GMT rc050-intel-4 poll 22: == 05:06:09 t=1 standalone_pareto
+== Mon 28 Dec 2026 05:14:03 GMT rc050-intel-4 poll 23: == 05:12:20 t=1 batch_competitors
+== Mon 28 Dec 2026 05:16:05 GMT rc050-intel-4: copy
+copied
+== Mon 28 Dec 2026 05:16:09 GMT rc050-intel-4: delete
+Deleted [https://www.googleapis.com/compute/v1/projects/project-ac1d399a-faee-4869-a70/zones/europe-west4-a/instances/rc050-intel-4].
+NAME            LOCATION        LOCATION_SCOPE  SIZE_GB  TYPE                STATUS
+rc050-ab-intel  europe-west1-b  zone            300      hyperdisk-balanced  READY

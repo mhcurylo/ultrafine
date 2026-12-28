@@ -67,7 +67,7 @@ with VerifiedStore.open_or_create("./db", metric="cosine") as store:
     print([h["id"] for h in hits], cert.ties_beyond_k, store.state_hash().hex())
 ```
 
-When several Python threads search one store at once, pass `threads=1` to `search`; the default is for one caller at a time.
+When several Python threads search one store at once, pass `threads=1` to `search` to keep the slowest calls short; the default is for one caller at a time.
 
 Inspect or verify a persisted store from the command line:
 
@@ -87,6 +87,19 @@ with UltrafineVectorStore(DeterministicFakeEmbedding(size=384), persist_director
 ```
 
 Full API, sparse/hybrid search, and adapter documentation: [`PYTHON_LIBRARY.md`](https://github.com/mhcurylo/ultrafine/blob/main/PYTHON_LIBRARY.md).
+
+## Performance
+
+arXiv 1M × 768, k = 10, one query at a time, p50 ms, ultrafine-vec 0.5.0rc1. Cells read Intel Xeon 8581C, 4 threads / AMD EPYC 9B45, 4 threads / arm Axion, 8 threads:
+
+| Engine | No filter | 1% filter | Index RAM | Exact |
+| :--- | ---: | ---: | ---: | :--- |
+| **ultrafine** | 12.7 / 16.5 / 4.07 | 0.255 / 0.157 / 0.197 | 880 MB | `INT16` |
+| FAISS Flat | 107 / 70.1 / 35.3 | 1.17 / 0.802 / 1.96 | 3072 MB | `FP32` |
+| Qdrant Edge 0.9 exact | 63.0 / 57.4 / 34.4 | 0.482 / 0.438 / 0.500 | 3840 MB | `FP32` |
+| Qdrant Edge 0.9 HNSW+INT8 | 0.706 / 0.655 / 0.916 | 0.265 / 0.110 / 0.322 | 3840 MB | no |
+
+Without a filter every query scans the whole corpus, so HNSW is much faster. One run per machine; `Index RAM` is computed. Batches, tenants, concurrent callers and other engines: [`bench/results.md`](https://github.com/mhcurylo/ultrafine/blob/main/bench/results.md).
 
 ## Format stability (`0.x`)
 

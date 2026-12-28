@@ -1,0 +1,34 @@
+== Mon 28 Dec 2026 01:35:45 GMT rc050-amd-4: create
+Created [https://www.googleapis.com/compute/v1/projects/project-ac1d399a-faee-4869-a70/zones/europe-west4-a/instances/rc050-amd-4].
+WARNING: Some requests generated warnings:
+ - Disk size: '300 GB' is larger than image size: '10 GB'. You might need to resize the root repartition manually if the operating system does not support automatic resizing. See https://cloud.google.com/compute/docs/disks/add-persistent-disk#resize_pd for details.
+
+NAME         ZONE            MACHINE_TYPE    PREEMPTIBLE  INTERNAL_IP  EXTERNAL_IP   STATUS
+rc050-amd-4  europe-west4-a  c4d-standard-8               10.164.0.30  34.12.106.17  RUNNING
+b91602f bench: the Rig benchmark measures 0.5.0-rc.1
+started
+== Mon 28 Dec 2026 01:42:07 GMT rc050-amd-4 poll 1: == 01:40:13 setup: datasets done
+== Mon 28 Dec 2026 01:47:11 GMT rc050-amd-4 poll 2: == 01:40:13 setup: datasets done
+== Mon 28 Dec 2026 01:52:16 GMT rc050-amd-4 poll 3: == 01:49:16 t=4 standalone_pareto
+== Mon 28 Dec 2026 01:57:20 GMT rc050-amd-4 poll 4: == 01:49:16 t=4 standalone_pareto
+== Mon 28 Dec 2026 02:02:24 GMT rc050-amd-4 poll 5: == 01:49:16 t=4 standalone_pareto
+== Mon 28 Dec 2026 02:07:28 GMT rc050-amd-4 poll 6: == 02:06:45 t=4 batch_competitors
+== Mon 28 Dec 2026 02:12:32 GMT rc050-amd-4 poll 7: == 02:06:45 t=4 batch_competitors
+== Mon 28 Dec 2026 02:17:37 GMT rc050-amd-4 poll 8: == 02:06:45 t=4 batch_competitors
+== Mon 28 Dec 2026 02:22:41 GMT rc050-amd-4 poll 9: == 02:20:21 t=4 tenants
+== Mon 28 Dec 2026 02:27:46 GMT rc050-amd-4 poll 10: == 02:20:21 t=4 tenants
+== Mon 28 Dec 2026 02:32:50 GMT rc050-amd-4 poll 11: == 02:20:21 t=4 tenants
+== Mon 28 Dec 2026 02:37:53 GMT rc050-amd-4 poll 12: == 02:20:21 t=4 tenants
+== Mon 28 Dec 2026 02:42:57 GMT rc050-amd-4 poll 13: == 02:20:21 t=4 tenants
+== Mon 28 Dec 2026 02:48:02 GMT rc050-amd-4 poll 14: == 02:20:21 t=4 tenants
+== Mon 28 Dec 2026 02:53:06 GMT rc050-amd-4 poll 15: == 02:51:24 t=4 store_systems
+== Mon 28 Dec 2026 02:58:10 GMT rc050-amd-4 poll 16: == 02:51:24 t=4 store_systems
+== Mon 28 Dec 2026 03:03:14 GMT rc050-amd-4 poll 17: == 02:51:24 t=4 store_systems
+== Mon 28 Dec 2026 03:08:18 GMT rc050-amd-4 poll 18: == 03:07:51 t=4 rig_competitors
+== Mon 28 Dec 2026 03:13:22 GMT rc050-amd-4 poll 19: == 03:12:09 t=1 batch_competitors
+== Mon 28 Dec 2026 03:14:24 GMT rc050-amd-4: copy
+copied
+== Mon 28 Dec 2026 03:14:28 GMT rc050-amd-4: delete
+Deleted [https://www.googleapis.com/compute/v1/projects/project-ac1d399a-faee-4869-a70/zones/europe-west4-a/instances/rc050-amd-4].
+NAME         LOCATION        LOCATION_SCOPE  SIZE_GB  TYPE                STATUS
+rc050-arm-8  europe-west1-b  zone            300      hyperdisk-balanced  READY

@@ -1,0 +1,36 @@
+[cores] Linux: 4 threads pinned to CPUs [0, 1, 2, 3]
+
+== fresh-process open (files read before each run, 3 runs per engine)
+  100k_384d    | ultrafine_store_mmap   | load    29.8 ms [25.0-30.7] | 1st q   2.69 ms | RSS +58.5 / +78.3 MB | anon / file 1q / file 100q: 55.4 / 50.7 / 81.4 MB | cached 100.0%
+  100k_384d    | faiss_mmap             | load    20.8 ms [19.6-20.9] | 1st q  21.02 ms | RSS +21.9 / +155.5 MB | anon / file 1q / file 100q: 7.9 / 169.5 / 169.5 MB | cached 100.0%
+  100k_384d    | faiss_ram              | load   100.8 ms [93.9-102.5] | 1st q   6.16 ms | RSS +175.4 / +2.0 MB | anon / file 1q / file 100q: 161.5 / 15.9 / 15.9 MB | cached 100.0%
+  100k_384d    | zvec_mmap              | load    30.0 ms [29.2-30.7] | 1st q  13.02 ms | RSS +58.2 / +157.4 MB | anon / file 1q / file 100q: 21.5 / 194.2 / 194.2 MB | cached 100.0%
+  100k_384d    | zvec_ram               | load    34.1 ms [32.9-34.7] | 1st q 1616.56 ms | RSS +59.2 / +159.8 MB | anon / file 1q / file 100q: 180.5 / 38.5 / 38.5 MB | cached 100.0%
+  100k_1536d   | ultrafine_store_mmap   | load    66.5 ms [65.9-69.5] | 1st q   3.12 ms | RSS +188.2 / +291.9 MB | anon / file 1q / file 100q: 184.8 / 25.8 / 295.2 MB | cached 100.0%
+  100k_1536d   | faiss_mmap             | load    20.3 ms [20.0-20.3] | 1st q  45.49 ms | RSS +21.9 / +616.3 MB | anon / file 1q / file 100q: 7.9 / 630.3 / 630.3 MB | cached 100.0%
+  100k_1536d   | faiss_ram              | load   345.0 ms [337.9-347.1] | 1st q  23.01 ms | RSS +636.2 / +2.0 MB | anon / file 1q / file 100q: 622.3 / 15.9 / 15.9 MB | cached 100.0%
+  100k_1536d   | zvec_mmap              | load    30.3 ms [27.9-31.1] | 1st q  55.01 ms | RSS +58.3 / +618.6 MB | anon / file 1q / file 100q: 21.6 / 655.3 / 655.3 MB | cached 100.0%
+  100k_1536d   | zvec_ram               | load    36.4 ms [36.3-37.8] | 1st q 2794.55 ms | RSS +61.9 / +623.3 MB | anon / file 1q / file 100q: 646.7 / 38.5 / 38.5 MB | cached 100.0%
+  1M_128d_sift | ultrafine_store_mmap   | load   182.4 ms [181.1-182.5] | 1st q   2.54 ms | RSS +254.0 / +266.5 MB | anon / file 1q / file 100q: 250.8 / 64.5 / 269.6 MB | cached 100.0%
+  1M_128d_sift | faiss_mmap             | load    20.7 ms [20.7-23.0] | 1st q  50.31 ms | RSS +21.9 / +518.2 MB | anon / file 1q / file 100q: 11.9 / 528.2 / 528.2 MB | cached 100.0%
+  1M_128d_sift | faiss_ram              | load   291.5 ms [283.3-294.4] | 1st q  28.45 ms | RSS +533.8 / +6.2 MB | anon / file 1q / file 100q: 523.9 / 16.2 / 16.2 MB | cached 100.0%
+  1M_128d_sift | zvec_mmap              | load    55.5 ms [53.2-58.8] | 1st q  51.16 ms | RSS +101.3 / +523.6 MB | anon / file 1q / file 100q: 47.8 / 577.1 / 577.1 MB | cached 100.0%
+  1M_128d_sift | zvec_ram               | load    62.8 ms [62.3-65.7] | 1st q 14237.69 ms | RSS +98.9 / +540.2 MB | anon / file 1q / file 100q: 600.6 / 38.5 / 38.5 MB | cached 100.0%
+
+== churn & compact() (50,000 x 384d, >= 10k mixed ops and >= 3 s per policy)
+  batched   | 9 waves in 3.1 s | compact 84.0 ms | reader during compact n=43 p99=0.855 ms
+  every_op  | 5 waves in 7.3 s | compact 85.8 ms | reader during compact n=43 p99=1.126 ms
+  [competitor] FAISS IndexIDMap2(FlatIP) delete     | p50   3.716 p99   3.964 ms
+  [competitor] FAISS HNSW delete (full rebuild)     | p50 1134.200 p99 1134.200 ms
+  [competitor] Qdrant 1.20 delete (gRPC)            | p50   1.195 p99   4.667 ms
+
+== reader latency under writes & compact() (50,000 x 384d)
+  batched      | writes   999.1 ms | compact   85.6 ms | steady p99 0.715 writes p99 0.787 settle p99 0.840 compact p99 0.844 post p99 0.755
+  group_commit | writes  1079.2 ms | compact   94.0 ms | steady p99 0.756 writes p99 0.812 settle p99 0.754 compact p99 1.458 post p99 0.768
+  every_op     | writes  1021.5 ms | compact   87.6 ms | steady p99 0.724 writes p99 0.752 settle p99 0.810 compact p99 0.935 post p99 0.744
+  scifact_384d       | reads mean  35.05 p95   60.1 | boundary empty   0.0%
+  nfcorpus_384d      | reads mean  33.93 p95   59.9 | boundary empty   0.0%
+  arxiv_100k_768d    | reads mean  38.13 p95   62.0 | boundary empty   0.0%
+  dbpedia_100k_1536d | reads mean  17.99 p95   25.0 | boundary empty   1.0%
+[saved] /home/mika/ultrafine/bench/cache/v2_standalone_systems.json
+[cores] budget 4: peak 4.02 cores at t=590s (1-s windows, whole process tree) -> ok; max threads: main 47, python 36, qdrant 34

@@ -42,6 +42,18 @@ let hits = vs.top_n::<MyDoc>(request).await?;
 
 See the runnable examples in [`crates/rig-ultrafine/examples/`](https://github.com/mhcurylo/ultrafine/tree/main/crates/rig-ultrafine/examples) and [`crates/rig-ultrafine/tests/`](https://github.com/mhcurylo/ultrafine/tree/main/crates/rig-ultrafine/tests).
 
+## Performance
+
+Queries per second at 8 concurrent requests, arXiv 100k × 768, k = 10, `rig-ultrafine` 0.5.0-rc.1 against `rig-qdrant` 0.47 with a local Qdrant 1.20 server. Cells read Intel Xeon 8581C, 4 cores / AMD EPYC 9B45, 4 cores / arm Axion, 8 cores:
+
+| Engine | No filter | 10% filter | 1% filter | Exact |
+| :--- | ---: | ---: | ---: | :--- |
+| **`rig-ultrafine`** | 3,704 / 2,769 / 4,858 | 11,764 / 14,105 / 12,664 | 34,837 / 47,006 / 32,156 | `INT16` |
+| `rig-qdrant` exact | 156 / 263 / 520 | 1,421 / 1,972 / 2,076 | 9,194 / 18,020 / 10,024 | `FP32` |
+| `rig-qdrant` HNSW+INT8 | 5,348 / 7,086 / 4,538 | 6,137 / 8,400 / 5,191 | 14,004 / 24,459 / 12,711 | no |
+
+`rig-ultrafine` runs in the process; `rig-qdrant` calls the server over gRPC. Without a filter every query scans the whole corpus, so the lead of HNSW grows with it. One run per machine. Latencies: [`README.md`](https://github.com/mhcurylo/ultrafine/blob/main/README.md#rig).
+
 ## Format stability (`0.x`)
 
 During `0.x`, on-disk store formats may change between minor releases. A build refuses a version it does not read with `UnsupportedFormat`, leaving the directory unchanged. `0.5.0` writes version 3 and also opens version 2 (`0.4.x`); its first checkpoint or compaction makes the store version 3, which `0.4.x` does not open. Stores written by `0.3.x` or earlier are not opened. A migration tool, `ultrafine-migrate` (`uvx ultrafine-migrate SRC DST`, `pip install ultrafine-migrate` or `cargo install --locked ultrafine-migrate`), converts `0.2.x` and `0.3.x` stores. `VerifiedStore::list_page` and `VerifiedStore::upsert_exact` provide logical export and import.

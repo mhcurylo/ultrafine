@@ -60,7 +60,7 @@ Cells read `self_set@10 / self_ord@10`, plus `/ same hash` where hashes were com
 - `k = 10` for every engine and cell, no tie-extension (`with_ties`) anywhere.
 - Apple M5, 4 performance cores, macOS. One run per cell; Qdrant Edge on
   `scifact` ran nine times (see `P3pre` under Qdrant Edge HNSW).
-- Versions: ultrafine-vec 0.4.1 (PyPI wheel), faiss-cpu 1.16.1, qdrant-edge-py 0.9.0,
+- Versions: ultrafine-vec 0.5.0rc1 (PyPI wheel), faiss-cpu 1.16.1, qdrant-edge-py 0.9.0,
   pdxearch 0.5.
 
 ## Engines
@@ -123,7 +123,7 @@ arXiv 100k × 768, 1,000 queries, k = 10:
 |---|---|---|---|---|---|---|---|
 | ultrafine | 1.0000 / 1.0000 / same hash | 1.0000 / 1.0000 / same hash | 1.0000 / 1.0000 / same hash | 1.0000 / 1.0000 / same hash | 1.0000 / 1.0000 / same hash | 1.0000 / 1.0000 / same hash | 1.0000 / 1.0000 |
 | FAISS Flat FP32 | 1.0000 / 1.0000 | 1.0000 / 1.0000 | 1.0000 / 0.9961 | 1.0000 / 0.9990 | 1.0000 / 0.9990 | N/A | 1.0000 / 0.9990 |
-| Qdrant Edge HNSW | 0.9996 / 0.9980 | 1.0000 / 1.0000 | 1.0000 / 1.0000 | 0.9943 / 0.9530 | 0.9978 / 0.9770 | 0.9966 / 0.9710 | 0.9963 / 0.9700 |
+| Qdrant Edge HNSW | 0.9999 / 0.9980 | 1.0000 / 1.0000 | 1.0000 / 1.0000 | 0.9951 / 0.9560 | 0.9978 / 0.9790 | 0.9962 / 0.9690 | 0.9962 / 0.9700 |
 | PDX `IndexPDXIVF` `nprobe=ALL` | 1.0000 / 1.0000 | N/A | N/A | 0.9967 / 0.9660 | 0.9999 / 0.9980 | 0.9999 / 0.9980 | 0.9971 / 0.9700 |
 
 scifact 5,183 × 384, 300 queries, k = 10:
@@ -168,7 +168,7 @@ The arXiv 100k table shows why the distinction matters in production:
   with `nprobe=ALL`.
 - **Approximate graphs carry history.** Qdrant Edge is completely reproducible once built
   (`P1t = P1q = 1.0000`), but ingestion order, churn, vacuum compaction, and sharding shift
-  2.3%–4.7% of top-10 rankings.
+  2.1%–4.4% of top-10 rankings.
 - **Exact FP32 scans still leak storage order and BLAS kernels on near-duplicates.** FAISS Flat
   agrees on 999 of 1,000 queries and never drops a set member (`self_set@10 = 1.0000`), but a
   single near-duplicate cluster (#181) exposes both row-position tie-breaking (`P2`–`P4`) and
@@ -224,11 +224,11 @@ on storage position and call shape, which is what `P1q`, `P2`, `P3`, and `P4` de
 - `P1t` and `P1q`: `1.0` on both datasets. Searching one built graph is reproducible across
   search thread counts and between `query` and `query_batch`.
 - `P0`: 2 of 1,000 arXiv queries change between two builds of the same input in the same order at
-  1 indexing thread: one only in order, the other in 4 of its 10 ids. Edge 0.9.0 exposes no seed for graph construction
+  1 indexing thread: one only in order, the other in 1 of its 10 ids. Edge 0.9.0 exposes no seed for graph construction
   (`HnswIndexConfig` takes `m`, `ef_construct`, `full_scan_threshold`, `max_indexing_threads`,
   storage options). The cause was not traced.
-- `P2`, `P3`, `P4`: set agreement `0.994`–`0.998` on arXiv (`0.9997` on `scifact` `P2`, `1.0`
-  elsewhere); order agreement `0.953`–`0.977` on arXiv. An HNSW graph depends on insertion order
+- `P2`, `P3`, `P4`: set agreement `0.995`–`0.998` on arXiv (`0.9997` on `scifact` `P2`, `1.0`
+  elsewhere); order agreement `0.956`–`0.979` on arXiv. An HNSW graph depends on insertion order
   and on which points were present when each edge was chosen, so a different history gives a
   different graph and, for some queries, a different approximate top-k. This is how proximity
   graphs work, not a defect, and the drift is mostly in order: on average fewer than 0.06 of 10
