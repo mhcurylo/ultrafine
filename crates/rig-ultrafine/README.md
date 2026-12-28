@@ -131,7 +131,7 @@ Queries per second at 8 concurrent requests, arXiv 100k × 768, k = 10, `rig-ult
 
 ## Format stability (`0.x`)
 
-During `0.x`, on-disk store formats may change between minor releases. A build refuses a version it does not read with `UnsupportedFormat`, leaving the directory unchanged. `0.5.0` writes version 3 and also opens version 2 (`0.4.x`); its first checkpoint or compaction makes the store version 3, which `0.4.x` does not open. Stores written by `0.3.x` or earlier are not opened. A migration tool, `ultrafine-migrate` (`uvx ultrafine-migrate SRC DST`, `pip install ultrafine-migrate` or `cargo install --locked ultrafine-migrate`), converts `0.2.x` and `0.3.x` stores. `VerifiedStore::list_page` and `VerifiedStore::upsert_exact` provide logical export and import.
+During `0.x`, on-disk store formats may change between minor releases. A build refuses a version it does not read with `UnsupportedFormat`, leaving the directory unchanged. `0.5.x` writes version 3 and also opens version 2 (`0.4.x`); its first checkpoint or compaction makes the store version 3, which `0.4.x` does not open. Stores written by `0.3.x` or earlier are not opened. A migration tool, `ultrafine-migrate` (`uvx ultrafine-migrate SRC DST`, `pip install ultrafine-migrate` or `cargo install --locked ultrafine-migrate`), converts `0.2.x` and `0.3.x` stores. `VerifiedStore::list_page` and `VerifiedStore::upsert_exact` provide logical export and import.
 
 ## Limits
 

@@ -6,10 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-28
+
+A bug fix release for crash safety. It is a drop-in replacement for `0.5.0`: the API and the on-disk formats are the same, and searches return the same hits, scores, certificates and `state_hash` values. The code of searches is unchanged, so it was not benchmarked again; the figures in the documentation are those of `0.5.0-rc.1`.
+
 ### Fixed
 - **An acknowledged write could be lost after a failed sync.** When a sync of the write-ahead log failed, and the store was then closed, opened again without a reboot and written to, a power loss could remove the new writes, with `fsync_policy="every_op"` too. On ext4 the store then opened without an error. Now opening a store for writing copies the log to a new file, syncs it and puts it in place of the old one. With `0.5.0` and earlier, call `checkpoint()` directly after you open a store again that had failed with `StorePoisoned`.
 - **An interrupted first save blocked its directory.** After a power loss or a killed process during the first save of a store, `open_or_create` and `create` could refuse the directory with `CorruptIndex` until its files were moved away, although no write had returned. They now start again there. A store that lost its `manifest.json` is refused as before, and so is a directory that `0.5.0` or earlier left this way. The first save of a store syncs its directory once more.
 - **Documentation of `in` and `nin`:** on a list field they compare the elements of the list, not the list itself. `eq` compares the whole list. The documentation said that `in` does both.
+
+### Added
+- **Examples for `rig-ultrafine`:** the README shows an agent that uses the store, search and filters; `filtering` and `batching` run with a local embedding model.
 
 ### Changed
 - **Opening a store for writing** takes longer when its write-ahead log holds writes, also after a clean `close()`: about 2 ms with one write in the log and 40 to 75 ms with a full log of 16 MiB (median, `c4d-standard-8`, 40 GB Hyperdisk Balanced with default throughput; the slowest of 84 opens with a full log took 0.4 s). It needs free disk space for the copy. A store that was checkpointed after its last write is opened as before, and so is every read-only store.
