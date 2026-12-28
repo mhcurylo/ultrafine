@@ -44,7 +44,7 @@ See the runnable examples in [`crates/rig-ultrafine/examples/`](https://github.c
 
 ## Performance
 
-Queries per second at 8 concurrent requests, arXiv 100k × 768, k = 10, `rig-ultrafine` 0.5.0-rc.1 against `rig-qdrant` 0.47 with a local Qdrant 1.20 server. Cells read Intel Xeon 8581C, 4 cores / AMD EPYC 9B45, 4 cores / arm Axion, 8 cores:
+Queries per second at 8 concurrent requests, arXiv 100k × 768, k = 10, `rig-ultrafine` 0.5.0-rc.1 (same code as 0.5.0) against `rig-qdrant` 0.47 with a local Qdrant 1.20 server. Cells read Intel Xeon 8581C, 4 cores / AMD EPYC 9B45, 4 cores / arm Axion, 8 cores:
 
 | Engine | No filter | 10% filter | 1% filter | Exact |
 | :--- | ---: | ---: | ---: | :--- |

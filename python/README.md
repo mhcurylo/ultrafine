@@ -90,7 +90,7 @@ Full API, sparse/hybrid search, and adapter documentation: [`PYTHON_LIBRARY.md`]
 
 ## Performance
 
-arXiv 1M × 768, k = 10, one query at a time, p50 ms, ultrafine-vec 0.5.0rc1. Cells read Intel Xeon 8581C, 4 threads / AMD EPYC 9B45, 4 threads / arm Axion, 8 threads:
+arXiv 1M × 768, k = 10, one query at a time, p50 ms, ultrafine-vec 0.5.0rc1 (same code as 0.5.0). Cells read Intel Xeon 8581C, 4 threads / AMD EPYC 9B45, 4 threads / arm Axion, 8 threads:
 
 | Engine | No filter | 1% filter | Index RAM | Exact |
 | :--- | ---: | ---: | ---: | :--- |

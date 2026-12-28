@@ -2,7 +2,7 @@
 # every `cargo -p ultrafine-vec` in the workspace ambiguous.
 [package]
 name = "ultrafine-migrate"
-version = "0.5.0-rc.1"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.98"  # of ultrafine-vec 0.3.2 on arm64
 license = "MIT"
@@ -21,7 +21,7 @@ crc32fast = "1"
 serde_json = { version = "1", features = ["float_roundtrip"] }
 thiserror = "2"
 # Writes the destination.
-ultrafine-vec = { path = "../../rust", version = "0.5.0-rc.1" }
+ultrafine-vec = { path = "../../rust", version = "0.5.0" }
 # Reads the source. The newest release that reads store format 1.
 ultrafine-vec-v1 = { package = "ultrafine-vec", version = "=0.3.2" }
 

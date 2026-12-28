@@ -167,7 +167,7 @@ CI compares searches with golden hashes on Linux `x86_64` and `aarch64`, and on 
 
 ## Benchmark highlights
 
-All figures are those of `0.5.0-rc.1`, from one run per machine. Small gaps are not significant. Full results: [`bench/results.md`](https://github.com/mhcurylo/ultrafine/blob/main/bench/results.md).
+All figures are those of `0.5.0-rc.1`, which has the same code as `0.5.0`, from one run per machine. Small gaps are not significant. Full results: [`bench/results.md`](https://github.com/mhcurylo/ultrafine/blob/main/bench/results.md).
 
 Where ultrafine is slow, at 1M vectors:
 
