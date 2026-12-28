@@ -9,8 +9,8 @@ use super::vectors::Vectors;
 use crate::disk::checksum::ChecksumTable;
 use crate::disk::config::{FsyncPolicy, StoreConfig};
 use crate::disk::manifest::{
-    FORMAT_VERSION, Manifest, Staging, cleanup_orphaned_files, gen_dir_name, next_gen_id,
-    read_manifest, wal_file_name,
+    FORMAT_VERSION, Manifest, Staging, cleanup_orphaned_files, next_gen_id, read_manifest,
+    wal_file_name,
 };
 use crate::disk::segment::Segment;
 use crate::disk::wal::{WalOp, WalSync, WalWriter};
@@ -534,7 +534,7 @@ impl StoreInner {
 
     /// Write this version as generation `gen_id` with a fresh WAL into `staging`, ready to commit.
     fn stage_generation(&self, staging: &mut Staging, gen_id: u64) -> Result<StagedGen> {
-        let gen_dir = staging.claim(&gen_dir_name(gen_id))?;
+        let gen_dir = staging.claim_generation(gen_id)?;
         let (spans, table) = self.save_gen_files(&gen_dir, || Ok(()))?;
         let wal = self.stage_wal(staging, gen_id)?;
         let manifest = self.manifest(gen_id, gen_id, Vec::new());
@@ -921,7 +921,7 @@ impl StoreInner {
         {
             let next_gen = next_gen_id(self.gen_id)?;
             let staging = staging.insert(Staging::new(&dir));
-            let gen_dir = staging.claim(&gen_dir_name(next_gen))?;
+            let gen_dir = staging.claim_generation(next_gen)?;
             let (index, vec_crcs) = vectors.gather_to_dir(&live_slots, &gen_dir, self.use_mmap)?;
             let opt_slots: Vec<Option<usize>> = live_slots.iter().copied().map(Some).collect();
             let payload_path = gen_dir.join("payloads.bin");

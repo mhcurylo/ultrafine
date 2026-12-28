@@ -124,6 +124,20 @@ fn dir_sync_refused(e: &io::Error) -> bool {
 /// What `manifest.json` is renamed to when the deletion of its store begins.
 const DELETED_MANIFEST: &str = ".manifest.json.deleted";
 
+/// Marks a directory in which the first generation of a store was begun and not committed. The
+/// commit renames it to `manifest.json`, so no crash leaves it beside a manifest.
+///
+/// Whoever finds it may replace every store file in the directory. After a `save` or `snapshot`
+/// that was interrupted over a store without a manifest, these include the files of that store,
+/// which the finished call would have replaced too.
+const FIRST_MANIFEST: &str = ".manifest.json.creating";
+
+/// Whether the first generation of a store was begun in `dir` and not committed. Pre: `dir` holds
+/// no `manifest.json`, and the caller holds its lock.
+pub fn creation_begun(dir: &Path) -> io::Result<bool> {
+    dir.join(FIRST_MANIFEST).try_exists()
+}
+
 /// Whether [`remove_store_files`] began in `dir` and did not finish.
 pub fn deletion_begun(dir: &Path) -> io::Result<bool> {
     dir.join(DELETED_MANIFEST).try_exists()
@@ -158,8 +172,9 @@ pub fn remove_store_files(dir: &Path) -> Result<()> {
 /// Refuse `dir`, which has no `manifest.json`, when it holds the files of a store that lost it:
 /// the first checkpoint of a new store would remove them.
 ///
-/// A crash during that first checkpoint also leaves files without a manifest: `gen_000001` before
-/// its `checksums.bin` was written, or without rows. Those hold no record and are not refused.
+/// A crash during that first checkpoint also leaves files without a manifest, which
+/// [`creation_begun`] tells. Version 0.5.0 did not mark them: `gen_000001` before its
+/// `checksums.bin` was written, or without rows, holds no record and is not refused.
 ///
 /// # Errors
 /// `CorruptIndex` naming the first such file; `Io` when `dir` cannot be read.
@@ -257,6 +272,10 @@ pub struct Staging {
     dir: PathBuf,
     paths: Vec<PathBuf>,
     manifest_tmp: Option<PathBuf>,
+    /// `dir` has no manifest yet, and holds [`FIRST_MANIFEST`].
+    first: bool,
+    /// This made [`FIRST_MANIFEST`], so without it `dir` is as it was.
+    marked: bool,
 }
 
 impl Staging {
@@ -266,7 +285,24 @@ impl Staging {
             dir: dir.to_path_buf(),
             paths: Vec::new(),
             manifest_tmp: None,
+            first: false,
+            marked: false,
         }
+    }
+
+    /// [`Self::claim`] the directory of generation `gen_id`. Generation 1 is the first of a store,
+    /// so `dir` is marked before any of its files is there.
+    pub fn claim_generation(&mut self, gen_id: u64) -> Result<PathBuf> {
+        if gen_id == 1 {
+            let marker = self.dir.join(FIRST_MANIFEST);
+            self.marked = !marker.try_exists()?;
+            self.first = true;
+            // Empty, and closed at once: the manifest is written to another file, as an earlier
+            // sync of this one may have failed.
+            fs::File::create(&marker)?;
+            sync_dir(&self.dir)?;
+        }
+        self.claim(&gen_dir_name(gen_id))
     }
 
     /// Take `name` for a new file or directory, removing what an earlier failure left there.
@@ -283,6 +319,14 @@ impl Staging {
     /// files themselves must be synced.
     pub fn ready(&mut self, manifest: &Manifest) -> Result<()> {
         self.write_manifest(manifest)?;
+        if self.first {
+            // Synced below, before `commit` renames it again: a crash must not leave the empty
+            // marker as `manifest.json`.
+            let marker = self.dir.join(FIRST_MANIFEST);
+            let tmp = self.manifest_tmp.as_ref().expect("written above");
+            rename(tmp, &marker)?;
+            self.manifest_tmp = Some(marker);
+        }
         Ok(sync_dir(&self.dir)?)
     }
 
@@ -291,12 +335,10 @@ impl Staging {
         let pid = std::process::id();
         let seq = MANIFEST_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let tmp = self.dir.join(format!(".manifest.json.tmp.{pid}.{seq}"));
+        // A crashed process with the same id can have left one, whose sync may have failed.
+        remove_path(&tmp)?;
         self.manifest_tmp = Some(tmp.clone());
-        let file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&tmp)?;
+        let file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
         let mut w = BufWriter::new(file);
         // A serde_json error here can only come from the writer (I/O); keep it an I/O error.
         serde_json::to_writer(&mut w, manifest).map_err(io::Error::from)?;
@@ -311,6 +353,7 @@ impl Staging {
     pub fn commit(mut self) -> Result<()> {
         let tmp = self.manifest_tmp.take().expect("a manifest was written");
         self.paths.clear();
+        self.first = false;
         rename(&tmp, &self.dir.join("manifest.json"))?;
         Ok(sync_dir(&self.dir)?)
     }
@@ -318,8 +361,14 @@ impl Staging {
 
 impl Drop for Staging {
     fn drop(&mut self) {
-        for path in self.paths.iter().chain(&self.manifest_tmp) {
+        let marker = self.dir.join(FIRST_MANIFEST);
+        let tmp = self.manifest_tmp.iter().filter(|&tmp| *tmp != marker);
+        for path in self.paths.iter().chain(tmp) {
             let _ = remove_path(path);
+        }
+        // Last, so that a crash cannot leave files without it. An older one marks older files.
+        if self.first && self.marked && sync_dir(&self.dir).is_ok() {
+            let _ = remove_path(&marker);
         }
     }
 }
@@ -338,12 +387,13 @@ fn remove_path(path: &Path) -> io::Result<()> {
 
 /// Remove what `manifest` does not name: other generations, chunks and WALs, and temp
 /// manifests. Called after every manifest swap and at open; a disk fold's work directory
-/// (`.fold_*`) is removed only at open (`at_open`), when no fold can be running.
+/// (`.fold_*`) and an unfinished rewrite of the log (`.wal_*`) are removed only at open (`at_open`),
+/// or after the first swap of a new store, when neither can be running.
 pub fn cleanup_orphaned_files(dir: &Path, manifest: &Manifest) -> Result<()> {
-    cleanup_unnamed(dir, manifest, false)
+    cleanup_unnamed(dir, manifest, manifest.gen_id == 1)
 }
 
-/// [`cleanup_orphaned_files`] at open: also removes disk fold work directories.
+/// [`cleanup_orphaned_files`] at open: also removes what a disk fold or a log rewrite left.
 pub fn cleanup_at_open(dir: &Path, manifest: &Manifest) -> Result<()> {
     cleanup_unnamed(dir, manifest, true)
 }
@@ -359,7 +409,11 @@ fn cleanup_unnamed(dir: &Path, manifest: &Manifest, at_open: bool) -> Result<()>
             continue;
         };
         let path = entry.path();
-        if name_str == "manifest.json.tmp" || name_str.starts_with(".manifest.json.tmp.") {
+        if name_str == "manifest.json.tmp"
+            || name_str == FIRST_MANIFEST
+            || name_str.starts_with(".manifest.json.tmp.")
+            || at_open && name_str.starts_with(".wal_") && name_str.ends_with(".tmp")
+        {
             let _ = fs::remove_file(&path);
         } else if (at_open && name_str.starts_with(".fold_")
             || name_str.starts_with("gen_") && name_str != main

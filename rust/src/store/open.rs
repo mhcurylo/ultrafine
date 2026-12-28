@@ -9,7 +9,7 @@ use super::persist::fresh_layout_epoch;
 use super::write::resolve_sparse_scale;
 use crate::disk::config::StoreConfig;
 use crate::disk::manifest::{read_manifest, write_manifest_atomic};
-use crate::disk::wal::{DirLock, WalWriter, repair_wal, scan_wal};
+use crate::disk::wal::{DirLock, WalWriter, rewrite_wal, scan_wal};
 use crate::error::{Result, UltrafineError};
 use crate::filter::index::{MetaLayers, MetadataIndex};
 use crate::payload::PayloadStore;
@@ -173,9 +173,9 @@ impl VerifiedStore {
         }
         let replayed_ops = replay.ops.len();
         let applied_wal_len = read_only.then(|| replay.valid_len());
-        if !read_only {
-            repair_wal(&wal_path, &replay)?;
-        }
+        // Before the replayed frames are visible, and before the writer opens the file.
+        let synced = !read_only && rewrite_wal(&wal_path, &replay)?;
+        drop(std::mem::take(&mut replay.bytes));
 
         let max_norm_q20 = loaded.norms.iter().copied().max().unwrap_or(0);
         let layout_epoch = fresh_layout_epoch();
@@ -235,10 +235,8 @@ impl VerifiedStore {
                 replayed_ops,
                 config.fsync_policy,
             )?;
-            // Replayed frames are visible now: make them durable first (a previous
-            // `Batched` / `None` / crashed run may have left them only in the page cache).
-            if replayed_ops > 0 {
-                wal.flush()?;
+            if synced {
+                wal.note_durable(replay.last_seq);
             }
             inner.install_wal(wal)?;
         }

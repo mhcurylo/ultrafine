@@ -65,12 +65,12 @@ Files that only declare modules are grouped, as are the per-ISA files of one ker
 | `disk/config.rs` | Store and fsync settings | `FsyncPolicy` :16 | Seam |
 | `disk/segment.rs` | `segment.bin` format | `Segment` :45 | Seam |
 | `disk/checksum.rs` | `checksums.bin`, block CRCs | `check_blocks` :493 | Seam |
-| `disk/wal/writer.rs` | Append one call in one write | `append_batch` :158 | Core |
-| `disk/wal/replay.rs` | Scan, torn tail, damage proof, repair | `scan_wal` :112 | Core |
+| `disk/wal/writer.rs` | Append one call in one write | `append_batch` :159 | Core |
+| `disk/wal/replay.rs` | Scan, torn tail, damage proof, rewrite at open | `scan_wal` :116 | Core |
 | `disk/wal/sync.rs` | Shared syncs and poisoning | `wait_durable` :125 | Core |
 | `disk/wal/lock.rs` | Directory lock | `DirLock` :10 | Seam |
 | `disk/wal/frame.rs` | WAL frame format | `WalOp` :61 | Seam |
-| `filter/expr.rs` | Filter language, matching one payload | `FilterExpr::matches` :365 | Core |
+| `filter/expr.rs` | Filter language, matching one payload | `FilterExpr::matches` :366 | Core |
 | `filter/value.rs` | Filter literal type | `FilterValue` :19 | Seam |
 | `filter/index/layers.rs` | Main, frozen and active index layers | `MetaLayers` :123 | Core |
 | `filter/index/eval.rs` | Definite and uncertain slots of a filter | `EvalPlan` :21 | Core |

@@ -438,15 +438,20 @@ fn new_files_are_durable_before_the_manifest_names_them() {
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path().join("a").join("s");
     let check = |what: &str, store_dir: &Path, commits: usize| {
+        let first = matches!(what, "create" | "save" | "snapshot");
         let steps = trace_io_steps();
         let manifest = IoStep::Rename(store_dir.join("manifest.json"));
         let at: Vec<usize> = (0..steps.len()).filter(|&i| steps[i] == manifest).collect();
         assert_eq!(at.len(), commits, "{what}: {steps:?}");
         for i in at {
             let synced = IoStep::SyncDir(store_dir.to_path_buf());
+            assert_eq!((&steps[i - 1], &steps[i + 1]), (&synced, &synced), "{what}");
+            // The first manifest of a directory takes the place of the marker before that sync.
+            let marker = IoStep::Rename(store_dir.join(".manifest.json.creating"));
+            assert_eq!(steps[i - 2] == marker, first, "{what}");
             assert_eq!(
-                (&steps[i - 2], &steps[i - 1], &steps[i + 1]),
-                (&IoStep::SyncFile, &synced, &synced),
+                steps[i - 2 - usize::from(first)],
+                IoStep::SyncFile,
                 "{what}"
             );
         }
@@ -487,6 +492,51 @@ fn new_files_are_durable_before_the_manifest_names_them() {
                 .count(),
             1
         );
+    }
+}
+
+/// The first save of a store fails at each of its syncs. Before the commit it leaves nothing behind,
+/// or the marker of an earlier attempt, and can be repeated.
+#[test]
+fn a_first_save_failing_at_any_sync() {
+    let _serial = serial();
+    let src = options(true).in_memory().unwrap();
+    src.upsert(recs("b", 3)).unwrap();
+    let marker = ".manifest.json.creating";
+    for marked in [false, true] {
+        let mut failed = 0;
+        for ok_before in 0.. {
+            let tmp = TempDir::new().unwrap();
+            let dir = tmp.path();
+            if marked {
+                fs::write(dir.join(marker), "").unwrap();
+            }
+            inject_sync_failure(Some(ok_before));
+            let res = src.snapshot(dir);
+            let fired = inject_sync_failure(None).is_none();
+            let what = format!("marked {marked}, sync {ok_before}");
+            if fired {
+                assert!(is_io(&res), "{what}: {res:?}");
+                failed += 1;
+                if !dir.join("manifest.json").exists() {
+                    let left: BTreeSet<String> = (fs::read_dir(dir).unwrap())
+                        .map(|e| e.unwrap().file_name().into_string().unwrap())
+                        .collect();
+                    let mut want = BTreeSet::from([".lock".to_string()]);
+                    want.extend(marked.then(|| marker.to_string()));
+                    assert_eq!(left, want, "{what}");
+                }
+                src.snapshot(dir).unwrap();
+            } else {
+                res.unwrap();
+            }
+            assert_no_leftovers(dir, &what);
+            assert_reopens_to(dir, hash(&src), &what);
+            if !fired {
+                break;
+            }
+        }
+        assert!(failed > 6, "{failed}");
     }
 }
 
@@ -643,4 +693,32 @@ fn close_during_a_fold_leaves_the_directory_alone() {
     drop(s);
     assert_reopens_to(dir, want, "closed during a fold");
     assert_no_leftovers(dir, "reopened");
+}
+
+/// An open whose rewrite of the log fails leaves the log as it was, until the rename.
+#[test]
+fn a_failed_log_rewrite_fails_the_open_and_keeps_the_log() {
+    let _serial = serial();
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("s");
+    let s = VerifiedStore::options()
+        .dim(2)
+        .open_or_create(&dir)
+        .unwrap();
+    let rec = |id| UpsertRecord::new(vec![1.0, 0.0]).with_id(rid(id));
+    s.upsert(vec![rec("a")]).unwrap();
+    s.upsert(vec![rec("b")]).unwrap();
+    s.close().unwrap();
+    let wal = dir.join(read_manifest(&dir).unwrap().wal_file);
+    let bytes = fs::read(&wal).unwrap();
+    // The sync of the new file, then that of the directory after the rename.
+    for ok_before in [0, 1] {
+        inject_sync_failure(Some(ok_before));
+        let r = VerifiedStore::options().load(&dir);
+        assert!(matches!(r, Err(UltrafineError::Io(_))));
+        assert_eq!(inject_sync_failure(None), None, "the failure was not hit");
+        assert_eq!(fs::read(&wal).unwrap(), bytes);
+        assert!(!dir.join(".wal_000001.bin.tmp").exists());
+    }
+    assert_eq!(VerifiedStore::options().load(&dir).unwrap().len(), 2);
 }

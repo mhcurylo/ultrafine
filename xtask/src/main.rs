@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 mod bug;
 mod perf;
+mod prerelease;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -677,7 +678,7 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() {
         eprintln!(
-            "Usage: cargo xtask <test [nextest args] | verify [--coverage] [--full] [--local-st] | verify-lean | verify-migrate | wheel-e2e | bug <new|test> | perf <count|asm>>"
+            "Usage: cargo xtask <test [nextest args] | verify [--coverage] [--full] [--local-st] | verify --prerelease [--only <suite>] [--duration <secs>] [--require-linux-faults] | verify-lean | verify-migrate | wheel-e2e | bug <new|test> | perf <count|asm>>"
         );
         std::process::exit(2);
     }
@@ -702,6 +703,12 @@ fn main() {
         "verify-lean" => verify_lean(&root),
         "verify-migrate" => verify_migrate(&root),
         "wheel-e2e" => wheel_e2e(&root),
+        "verify" if args.iter().any(|a| a == "--prerelease") => {
+            if let Err(e) = prerelease::run(&root, &args[1..]) {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            }
+        }
         "verify" => {
             let mut coverage = false;
             let mut full = false;

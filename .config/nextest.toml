@@ -21,3 +21,12 @@ path = "junit.xml"
 [[profile.default.overrides]]
 filter = 'test(=component_wal::component_wal_relock_survives_concurrent_spawns)'
 threads-required = "num-cpus"
+
+# `cargo xtask verify --prerelease`. Suites take minutes and use every core themselves. Their seeds
+# are printed on success too.
+[profile.prerelease]
+slow-timeout = { period = "300s", terminate-after = 12 }
+test-threads = 1
+success-output = "immediate"
+failure-output = "immediate"
+fail-fast = false

@@ -166,7 +166,7 @@ pub(super) fn verify_dir_unlocked(dir: &Path) -> Result<VerifyReport> {
                 Ok(()) => {
                     let mut detail = format!("{} frames, last_seq {}", r.ops.len(), r.last_seq);
                     if r.truncated_tail {
-                        detail += "; torn tail (truncated on next writable open)";
+                        detail += "; torn tail (dropped by the next writable open)";
                     }
                     if r.unproven_frames > 0 {
                         detail += &format!(

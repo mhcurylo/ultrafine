@@ -82,14 +82,14 @@ pub enum FilterExpr {
         /// Operand compared with the field.
         value: FilterValue,
     },
-    /// `key`, or an element of an array `key`, equals one of `values` ([`Self::is_in`]).
+    /// An element of an array `key`, or a `key` that is no array, equals one of `values` ([`Self::is_in`]).
     In {
         /// Payload key.
         key: String,
         /// Operands compared with the field.
         values: Vec<FilterValue>,
     },
-    /// `key` is missing, or neither it nor an element of an array `key` equals one of `values` ([`Self::not_in`]).
+    /// [`Self::In`] does not match: also a missing `key` and an empty array ([`Self::not_in`]).
     Nin {
         /// Payload key.
         key: String,
@@ -216,7 +216,8 @@ impl FilterExpr {
         }
     }
 
-    /// `key`, or an element of an array `key`, equals one of `values` (JSON op `in`).
+    /// An element of an array `key`, or a `key` that is no array, equals one of `values` (JSON op
+    /// `in`). To compare a whole array, use [`Self::eq`].
     #[must_use]
     pub fn is_in(
         key: impl Into<String>,
@@ -228,8 +229,8 @@ impl FilterExpr {
         }
     }
 
-    /// `key` is missing, or neither it nor any element of an array `key` equals one of `values`
-    /// (JSON op `nin`).
+    /// [`Self::is_in`] does not match (JSON op `nin`): also where `key` is missing or an empty
+    /// array.
     #[must_use]
     pub fn not_in(
         key: impl Into<String>,

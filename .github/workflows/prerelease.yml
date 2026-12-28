@@ -1,0 +1,64 @@
+name: Prerelease
+
+on:
+  push:
+    tags:
+      - 'v*-rc.*'
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      soak_secs:
+        description: Seconds of the soak
+        required: false
+        default: '1800'
+      seed:
+        description: PRERELEASE_SEED to repeat a run
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  suites:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      PRERELEASE_LAZYFS: /tmp/lazyfs
+      PRERELEASE_FLAKEY: /tmp/flakey
+      SOAK_SECS: ${{ inputs.soak_secs || '1800' }}
+      SEED: ${{ inputs.seed }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+
+      - name: Fault devices
+        run: |
+          rust/tests/prerelease/linux.sh packages
+          rust/tests/prerelease/linux.sh lazyfs "$PRERELEASE_LAZYFS"
+          rust/tests/prerelease/linux.sh flakey "$PRERELEASE_FLAKEY"
+
+      - name: Suites
+        run: |
+          if [ -n "$SEED" ]; then export PRERELEASE_SEED="$SEED"; fi
+          cargo xtask verify --prerelease --require-linux-faults
+
+      - name: Soak
+        run: |
+          if [ -n "$SEED" ]; then export PRERELEASE_SEED="$SEED"; fi
+          cargo xtask verify --prerelease --only soak --duration "$SOAK_SECS"
+
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: prerelease-repro
+          path: |
+            target/prerelease-repro*
+            target/prerelease-soak.json
+          if-no-files-found: ignore

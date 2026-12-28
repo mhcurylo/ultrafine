@@ -7,12 +7,12 @@
 use crate::common;
 use common::cases;
 use common::ids::rid;
+use common::model::{DIM, Model, Row, copy_dir, files, merge, model_hash, record, vector};
 use common::ufv4;
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::num::NonZeroUsize;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Barrier, LazyLock, mpsc};
 use std::time::Duration;
 
@@ -30,42 +30,11 @@ use ultrafine_vec::{
     UpsertRecord, VerifiedStore, payload,
 };
 
-const DIM: usize = 8;
 const IDS: usize = 24;
 /// Past the 1024 Main slots below which every checkpoint is full, so checkpoints write chunks.
 const BASE: usize = 1100;
 /// An expiry the system clock does not reach.
 const FAR_MS: u64 = 1 << 50;
-
-fn vector(seed: usize) -> Vec<f32> {
-    (0..DIM)
-        .map(|d| ((seed * 31 + d * 7) % 23) as f32 - 11.5)
-        .collect()
-}
-
-fn sparse(seed: usize) -> Option<SparseVector> {
-    seed.is_multiple_of(3)
-        .then(|| SparseVector::new(vec![(seed % 9) as u32, 20], vec![3, 4]).unwrap())
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct Row {
-    vec: usize,
-    sparse: usize,
-    payload: Payload,
-}
-
-type Model = BTreeMap<String, Row>;
-
-fn record(id: &str, row: &Row) -> UpsertRecord {
-    let r = UpsertRecord::new(vector(row.vec))
-        .with_id(rid(id))
-        .with_payload(row.payload.clone());
-    match sparse(row.sparse) {
-        Some(s) => r.with_sparse(s),
-        None => r,
-    }
-}
 
 #[derive(Clone, Debug)]
 enum Op {
@@ -145,18 +114,6 @@ fn ops(repeats: bool) -> impl Strategy<Value = Vec<Op>> {
     prop::collection::vec(op, 1..40)
 }
 
-/// What `patch_payload` documents: keys are set, and objects on both sides are merged.
-fn merge(dst: &mut serde_json::Map<String, Value>, patch: &serde_json::Map<String, Value>) {
-    for (k, v) in patch {
-        match (dst.get_mut(k), v) {
-            (Some(Value::Object(d)), Value::Object(p)) => merge(d, p),
-            _ => {
-                dst.insert(k.clone(), v.clone());
-            }
-        }
-    }
-}
-
 fn filters() -> [FilterExpr; 5] {
     let t = |s: &str| FilterExpr::Any {
         key: "tag".into(),
@@ -176,14 +133,6 @@ fn filters() -> [FilterExpr; 5] {
             ],
         },
     ]
-}
-
-/// The hash of a store that only ever received the model's rows, in id order.
-fn model_hash(model: &Model) -> [u8; 32] {
-    let s = VerifiedStore::options().dim(DIM).in_memory().unwrap();
-    s.upsert(model.iter().map(|(id, r)| record(id, r)).collect())
-        .unwrap();
-    s.state_hash(Some(0)).unwrap()
 }
 
 /// `$s` (a store or a view) holds exactly the rows of `$model`.
@@ -219,6 +168,7 @@ fn run(ops: &[Op], base: usize, policy: FsyncPolicy, mmap: bool) {
         let row = Row {
             vec: i,
             sparse: i,
+            doc: None,
             payload: payload!({"tag": format!("t{}", i % 4), "n": i}),
         };
         model.insert(format!("b{i}"), row);
@@ -241,6 +191,7 @@ fn run(ops: &[Op], base: usize, policy: FsyncPolicy, mmap: bool) {
                         let row = Row {
                             vec: *v,
                             sparse: *v,
+                            doc: None,
                             payload: p.clone(),
                         };
                         (id(*i), row)
@@ -377,41 +328,11 @@ proptest! {
     }
 }
 
-fn copy_dir(src: &Path, dst: &Path) {
-    fs::create_dir_all(dst).unwrap();
-    for e in fs::read_dir(src).unwrap() {
-        let e = e.unwrap();
-        let to = dst.join(e.file_name());
-        if e.file_type().unwrap().is_dir() {
-            copy_dir(&e.path(), &to);
-        } else {
-            fs::copy(e.path(), &to).unwrap();
-        }
-    }
-}
-
-/// The non-empty files under `dir`, relative to it and sorted.
-fn files(dir: &Path) -> Vec<PathBuf> {
-    fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
-        for e in fs::read_dir(dir).unwrap() {
-            let e = e.unwrap();
-            if e.file_type().unwrap().is_dir() {
-                walk(root, &e.path(), out);
-            } else if e.metadata().unwrap().len() > 0 {
-                out.push(e.path().strip_prefix(root).unwrap().to_path_buf());
-            }
-        }
-    }
-    let mut out = Vec::new();
-    walk(dir, dir, &mut out);
-    out.sort();
-    out
-}
-
 fn sample(i: usize) -> UpsertRecord {
     let row = Row {
         vec: i,
         sparse: i,
+        doc: None,
         payload: if i.is_multiple_of(3) {
             payload!({"tag": format!("t{}", i % 5), "n": i, "expires_at_ms": FAR_MS})
         } else {

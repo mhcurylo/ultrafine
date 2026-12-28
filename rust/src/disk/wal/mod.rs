@@ -14,6 +14,6 @@ pub use frame::{WAL_MAGIC, WAL_VERSION};
 pub use lock::DirLock;
 #[cfg(feature = "__internals")]
 pub use replay::{WalDamage, WalReplayResult, replay_wal, replay_wal_with};
-pub use replay::{repair_wal, scan_wal};
+pub use replay::{rewrite_wal, scan_wal};
 pub(crate) use sync::WalSync;
 pub use writer::WalWriter;

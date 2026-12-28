@@ -23,7 +23,7 @@ store/
 | INT8 codes and error bounds | `Vectors`, parts of at most 65,536 rows after Main, `store/vectors.rs:97`, `store/vectors.rs:27`; row columns `engine/rows.rs:39` | `index.ufv`, magic `UFV3`, format 5 `engine/ufv.rs:28`, `engine/ufv.rs:30` | Every block CRC checked `store/persist.rs:69`, then mapped or copied | |
 | Exact INT16 rows | `ExactStore`, mapped or owned `engine/exact.rs:214` | `exact_i16.bin` | Read into memory: every block CRC checked. Mapped: its length; its blocks when rows are copied `engine/exact.rs:410` | |
 | Record ids, doc ids, norms, tombstones, expiry | `StoreInner` columns `store/inner.rs:54`, `store/inner.rs:61`, `store/inner.rs:64` | `segment.bin`, magic `UFG1` `disk/segment.rs:37` | Read whole | |
-| Id to slot | Main hash and Delta shards `store/ids.rs:293` | none | | Lazily, by the first use `store/open.rs:260` |
+| Id to slot | Main hash and Delta shards `store/ids.rs:293` | none | | Lazily, by the first use `store/open.rs:258` |
 | Payloads | Spans into the maps, plus a Delta of changed slots `payload.rs:115`; or all in memory `payload.rs:189` | `payloads.bin`, magic `UFP1` `payload.rs:1` | Spans only | |
 | Payload indexes | Roaring keyword sets `filter/index/keyword.rs:99`; ordered keys, `BTreeMap` in the Delta `filter/index/ordered.rs:61`, sorted array in Main `filter/index/ordered.rs:174` | Field names and kinds, in `segment.bin` `disk/segment.rs:50` | | From payloads `store/open.rs:153` |
 | TTL | `ExpiryLayers` `ttl.rs:243` | Expiry times, in `segment.bin` `disk/segment.rs:58` | | Order by time |
@@ -39,24 +39,28 @@ Mapped files are never changed in place: a new version is a new file, put in pla
 ## Commit protocol
 
 ```
-claim: remove leftovers, own the names   disk/manifest.rs:274
+first generation only: create .manifest.json.creating, sync the directory   disk/manifest.rs:295
+claim: remove leftovers, own the names   disk/manifest.rs:310
   -> write segment files and checksums.bin, sync each, sync the directory   store/persist.rs:24
   -> write an empty wal_<gen>.bin                                            store/inner.rs:552
-  -> write manifest temp file, sync it, sync the store directory             disk/manifest.rs:284
-  -> COMMIT: rename onto manifest.json, sync the directory                   disk/manifest.rs:311
+  -> write manifest temp file, sync it, sync the store directory             disk/manifest.rs:320
+  -> COMMIT: rename onto manifest.json, sync the directory                   disk/manifest.rs:353
   -> swap the version in memory, then delete files the manifest no longer names
 ```
 
-If the process fails before the commit, the staged files are removed on drop (`disk/manifest.rs:319`). After a power cut the next writable open removes them (`disk/manifest.rs:347`).
+The first manifest of a store takes the name `.manifest.json.creating` before the last sync ahead of the commit, and the commit renames that file: the marker is gone once the store exists.
+
+If the process fails before the commit, the staged files are removed on drop (`disk/manifest.rs:362`). After a power cut the next writable open removes them (`disk/manifest.rs:397`).
 
 ## Power cut: what the next open finds
 
 | Cut during | On disk | Next writable open | Acknowledged data lost |
 |---|---|---|---|
-| WAL append, before the sync | A prefix of the call, or a mix of old and new sectors | The first bad frame ends the log; a call without its call-end frame is dropped `disk/wal/replay.rs:97`, `disk/wal/replay.rs:177`; the tail is cut `disk/wal/replay.rs:222` | None with `EveryOp`, which syncs before the call is visible `store/version.rs:307`, or with `GroupCommit`, which returns after the sync `store/version.rs:352`. With `Batched` and `None`, calls since the last sync `disk/config.rs:16` |
+| WAL append, before the sync | A prefix of the call, or a mix of old and new sectors | The first bad frame ends the log; a call without its call-end frame is dropped `disk/wal/replay.rs:101`, `disk/wal/replay.rs:182`; the whole calls go to a new file that replaces the log `disk/wal/replay.rs:247` | None with `EveryOp`, which syncs before the call is visible `store/version.rs:307`, or with `GroupCommit`, which returns after the sync `store/version.rs:352`. With `Batched` and `None`, calls since the last sync `disk/config.rs:16` |
+| First save, before the rename | `.manifest.json.creating` and unnamed files, no `manifest.json` | `open_or_create` and `create` accept the directory `store/options.rs:239`, and the next first save replaces the files; `load` and `open_readonly` find no store | None: the save had not returned |
 | Checkpoint, before the rename | Old manifest, generation and WAL; new files unnamed | Old state and WAL replay; new files removed `store/open.rs:148` | None beyond the row above |
 | Checkpoint, after the rename | New manifest, chunk or generation, empty WAL; old files may remain | New state; old files removed `store/open.rs:148` | None |
-| Fold, while it is written | `.fold_gen_<n>`, partial `store/chunks.rs:343` | Old Main, chunks and WAL; the fold is removed `disk/manifest.rs:364` | None: a fold does not touch the WAL `store/chunks.rs:425` |
+| Fold, while it is written | `.fold_gen_<n>`, partial `store/chunks.rs:343` | Old Main, chunks and WAL; the fold is removed `disk/manifest.rs:418` | None: a fold does not touch the WAL `store/chunks.rs:425` |
 | Fold, renamed but not committed | `gen_<n>` that no manifest names `store/chunks.rs:402` | Same; the directory is removed | None |
 | Compaction, before the rename | A new generation that no manifest names `store/inner.rs:922` | Old state with its tombstones, then WAL replay | None beyond the first row |
 | Compaction, after the rename | The compacted generation and an empty WAL | The compacted state, with new slots and the same records | None |
@@ -67,10 +71,10 @@ Compaction writes files only for a WAL or mmap store; other stores swap it in RA
 
 | Damage found later | Open | Way out |
 |---|---|---|
-| A WAL frame is bad and a later intact frame proves that it was synced | `CorruptWal`, and no file is changed `disk/wal/replay.rs:52`, `store/open.rs:144` | `open_readonly_at` the named seq, then `backup` to a new directory `store/lifecycle.rs:439` |
-| The WAL is shorter than its header, or a frame is missing | `CorruptWal` `disk/wal/frame.rs:122`, `disk/wal/replay.rs:161` | A backup |
-| `manifest.json` is missing | `open_or_create` refuses the directory `disk/manifest.rs:166` | Restore the manifest, or a backup |
-| A bad frame without such proof | Read as a crash and cut `disk/wal/replay.rs:104` | None: the loss of synced frames at the end of the log is not detectable |
+| A WAL frame is bad and a later intact frame proves that it was synced | `CorruptWal`, and no file is changed `disk/wal/replay.rs:56`, `store/open.rs:144` | `open_readonly_at` the named seq, then `backup` to a new directory `store/lifecycle.rs:439` |
+| The WAL is shorter than its header, or a frame is missing | `CorruptWal` `disk/wal/frame.rs:122`, `disk/wal/replay.rs:166` | A backup |
+| `manifest.json` is missing, without `.manifest.json.creating` | `open_or_create` refuses the directory `disk/manifest.rs:181` | Restore the manifest, or a backup |
+| A bad frame without such proof | Read as a crash and cut `disk/wal/replay.rs:108` | None: the loss of synced frames at the end of the log is not detectable |
 | `index.ufv` or `sparse.bin` differs from its CRCs | Refused `store/persist.rs:69` | A backup |
 | `exact_i16.bin` changed, length unchanged | Opens if mapped, refused with `mmap(false)`. A checkpoint, fold, compaction or copy that reads the block is refused `engine/exact.rs:410` | Found by `verify` or `scrub`; then a backup |
 
@@ -87,7 +91,7 @@ Both run `verify_dir_unlocked`, which never writes (`store/integrity.rs:97`). `v
 | Payload frames: CRC32 and JSON | `store/integrity.rs:251` |
 | `index.ufv` header and row count; a segment with rows has one | `store/integrity.rs:271`, `store/integrity.rs:294` |
 | Block CRCs of every file in `checksums.bin`, `exact_i16.bin` included | `store/integrity.rs:302`, `disk/checksum.rs:130` |
-| WAL frames, synced or not (the writer has no buffer of its own, `disk/wal/writer.rs:173`); a torn tail is reported and is not an error | `store/integrity.rs:159`, `store/integrity.rs:168` |
+| WAL frames, synced or not (the writer has no buffer of its own, `disk/wal/writer.rs:174`); a torn tail is reported and is not an error | `store/integrity.rs:159`, `store/integrity.rs:168` |
 
 | Not checked, or not checkable | Why |
 |---|---|

@@ -48,6 +48,8 @@ ultrafine-vec = { path = ".", features = ["test-nosync", "__internals"] }
 divan = "0.1"
 proptest = "1"
 tempfile = "3"
+# The system calls that `tests/prerelease` records and fails.
+libc = "0.2"
 
 [[test]]
 name = "it"
@@ -68,6 +70,12 @@ path = "tests/faults.rs"
 [[test]]
 name = "differential_lean"
 path = "tests/differential_lean.rs"
+
+# `cargo xtask verify --prerelease`. Minutes long, so no other command builds or runs it.
+[[test]]
+name = "prerelease"
+path = "tests/prerelease/main.rs"
+test = false
 
 [[bench]]
 name = "microbench"

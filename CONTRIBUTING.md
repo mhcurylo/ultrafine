@@ -29,6 +29,10 @@ To add a bug to the terrarium:
 
 CI confirms the new specimen compiles and fails red. I review it, pull the test into a fix on `main` with credit, and domesticate the bug.
 
+# PRERELEASE TESTS
+
+`cargo xtask verify --prerelease` runs the slow tests of `rust/tests/prerelease`: power loss at every file system call, concurrent histories, failing disks, random searches against brute force, and a soak. Run it before you tag a release candidate, and after a change to the WAL, checkpoints, compaction or locking. It takes about six minutes; `verify` and CI on `main` do not include it. Each run prints `PRERELEASE_SEED=<n>`: set that variable to repeat its calls. `--only <suite>` runs one suite, `--duration <secs>` sets the time of the fuzzer and the soak (30 minutes for `--only soak`). The tests on real fault devices need Linux: set the devices up with `rust/tests/prerelease/linux.sh`, or start the `Prerelease` workflow, which fails if they are missing.
+
 # FEATURES
 
 You are welcome to request features (via Issues or Discussions). We would like to meet your demands.

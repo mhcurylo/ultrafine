@@ -29,3 +29,9 @@ inherits = "release"
 lto = false
 codegen-units = 16
 incremental = true
+
+# `cargo xtask verify --prerelease`: optimized, since the suites open stores many thousand times,
+# with the overflow and debug assertions of `dev`.
+[profile.prerelease]
+inherits = "dev"
+opt-level = 2

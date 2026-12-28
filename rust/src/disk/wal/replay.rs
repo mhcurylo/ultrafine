@@ -1,19 +1,23 @@
-//! WAL replay, damage detection and tail repair.
+//! WAL replay, damage detection and the rewrite of a replayed log.
 
 use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
 use std::path::Path;
 
 use super::frame::{CALL_END, FrameHead, MIN_FRAME_LEN, WalHeader, WalOp, decode_op};
+use crate::disk::durable::{rename, sync_all, sync_dir};
 use crate::error::{Result, UltrafineError};
 
 /// The whole calls at the start of a WAL file, and what follows them.
 #[derive(Debug, Clone)]
 pub struct WalReplayResult {
     pub(super) header: WalHeader,
+    /// The file as it was read.
+    pub(crate) bytes: Vec<u8>,
     pub ops: Vec<WalOp>,
     /// Sequence number of the last op in `ops`, which ends a call (the base seq without ops).
     pub last_seq: u64,
-    /// Bytes after `ops` that a repair drops.
+    /// Bytes after `ops` that [`rewrite_wal`] drops.
     pub truncated_tail: bool,
     /// Sequence number of each op in `ops`.
     pub seqs: Vec<u64>,
@@ -66,7 +70,7 @@ impl WalReplayResult {
     }
 }
 
-/// Replay `wal_<gen>.bin` as a writable open does: [`replay_wal_with`] with repair.
+/// Replay `wal_<gen>.bin` as a writable open does: [`replay_wal_with`] with `rewrite`.
 #[cfg(feature = "__internals")]
 pub fn replay_wal(
     path: &Path,
@@ -76,18 +80,18 @@ pub fn replay_wal(
     replay_wal_with(path, expected_gen_id, base_last_seq, true)
 }
 
-/// [`scan_wal`], failing on damage to synced frames; with `repair`, then [`repair_wal`].
+/// [`scan_wal`], failing on damage to synced frames; with `rewrite`, then [`rewrite_wal`].
 #[cfg(feature = "__internals")]
 pub fn replay_wal_with(
     path: &Path,
     expected_gen_id: u64,
     base_last_seq: u64,
-    repair: bool,
+    rewrite: bool,
 ) -> Result<WalReplayResult> {
     let replay = scan_wal(path, expected_gen_id, base_last_seq)?;
     replay.check_damage()?;
-    if repair {
-        repair_wal(path, &replay)?;
+    if rewrite {
+        rewrite_wal(path, &replay)?;
     }
     Ok(replay)
 }
@@ -131,6 +135,7 @@ pub fn scan_wal(path: &Path, expected_gen_id: u64, base_last_seq: u64) -> Result
     }
     let mut out = WalReplayResult {
         header,
+        bytes: Vec::new(),
         ops: Vec::new(),
         last_seq: base_last_seq,
         truncated_tail: false,
@@ -183,6 +188,7 @@ pub fn scan_wal(path: &Path, expected_gen_id: u64, base_last_seq: u64) -> Result
         out.truncated_tail = true;
     }
     out.last_seq = out.seqs.last().copied().unwrap_or(base_last_seq);
+    out.bytes = bytes;
     Ok(out)
 }
 
@@ -218,13 +224,47 @@ fn search_after_bad_frame(header: &WalHeader, rest: &[u8], bad_seq: u64) -> (usi
     (intact, None)
 }
 
-/// Drop what follows the calls of `replay`, and sync.
-pub fn repair_wal(path: &Path, replay: &WalReplayResult) -> Result<()> {
-    if !replay.truncated_tail {
-        return Ok(());
+/// Replace the log at `path` by a new file that holds the calls of `replay`, synced under its
+/// final name. Returns whether they are known to be durable: with `set_fsync_enabled(false)`, or
+/// nothing to rewrite, they are not.
+///
+/// After a failed sync the kernel can show pages that it did not write, and take later writes and
+/// syncs of the same file without an error although they do not last: ext4 keeps the blocks marked
+/// as unwritten, and they read as zeros after a power loss. Nothing in the file tells that this
+/// happened, and writing its pages again does not help. So a store must not append to a log that
+/// an earlier handle wrote to, unless every byte of it is known to be synced.
+///
+/// That is known only of a log without frames or tail, whose header was synced before a manifest
+/// named it. `durable_seq < seq` in every frame, so the last frame never says that it was synced,
+/// after a clean close neither: every writable open of a log with a frame rewrites it.
+///
+/// The bytes are those that `scan_wal` checked. A page that was not written can leave the page
+/// cache at any time, and a second read would then return zeros.
+///
+/// # Errors
+/// `Io`. Before the rename the log is as it was, and the new file is removed. After it either file
+/// can be the one a crash leaves; both hold the same calls.
+pub fn rewrite_wal(path: &Path, replay: &WalReplayResult) -> Result<bool> {
+    if replay.ops.is_empty() && !replay.truncated_tail {
+        return Ok(false);
     }
-    let file = OpenOptions::new().write(true).open(path)?;
-    file.set_len(replay.valid_len())?;
-    crate::disk::durable::sync_data(&file)?;
-    Ok(())
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    // One name is enough under the directory lock, and `cleanup_at_open` removed an old one.
+    let tmp = dir.join(format!(".{name}.tmp"));
+    let written = write_new(&tmp, &replay.bytes[..replay.valid_len() as usize])
+        .and_then(|synced| rename(&tmp, path).map(|()| synced));
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    let synced = written?;
+    sync_dir(dir)?;
+    Ok(synced)
+}
+
+/// Create `path` with `bytes` and sync it. Returns whether the sync was issued.
+fn write_new(path: &Path, bytes: &[u8]) -> io::Result<bool> {
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    file.write_all(bytes)?;
+    sync_all(&file)
 }

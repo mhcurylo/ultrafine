@@ -5,7 +5,7 @@ use super::VerifiedStore;
 use crate::disk::config::{DEFAULT_WAL_MAX_BYTES, DEFAULT_WAL_MAX_OPS};
 use crate::disk::config::{FsyncPolicy, StoreConfig};
 use crate::disk::manifest::{
-    check_no_store_files, create_dir_synced, deletion_begun, remove_store_files,
+    check_no_store_files, create_dir_synced, creation_begun, deletion_begun, remove_store_files,
 };
 use crate::disk::wal::DirLock;
 use crate::error::{Result, UltrafineError};
@@ -245,7 +245,9 @@ impl StoreOptions {
             if deletion_begun(dir)? {
                 remove_store_files(dir)?;
             }
-            check_no_store_files(dir)?;
+            if !creation_begun(dir)? {
+                check_no_store_files(dir)?;
+            }
         }
         Ok((lock, exists))
     }
@@ -286,7 +288,8 @@ impl StoreOptions {
     /// `Io` with [`std::io::ErrorKind::AlreadyExists`] if `dir` already holds a store
     /// (`manifest.json`); `StoreLocked` if another handle holds `dir`, whether or not a store is
     /// there yet; `CorruptIndex` if `dir` holds the generations, chunks or logged writes of a store
-    /// but no `manifest.json`, which are left as they are; `InvalidDim` and
+    /// but no `manifest.json`, which are left as they are, unless the first save of a new store was
+    /// interrupted there: the next first save replaces those; `InvalidDim` and
     /// `InvalidParameter` as for [`Self::in_memory`]; `Io` if `dir` cannot be created.
     pub fn create(self, dir: impl AsRef<Path>) -> Result<VerifiedStore> {
         let dir = &absolute(dir.as_ref())?;
@@ -301,14 +304,17 @@ impl StoreOptions {
         Ok(self.finish(store))
     }
 
-    /// Open the existing store in `dir` for writing: replay its WAL and truncate a torn
-    /// tail.
+    /// Open the existing store in `dir` for writing: replay its WAL and drop a torn tail.
+    ///
+    /// A WAL that holds writes is copied to a new synced file, which replaces it: up to
+    /// [`Self::wal_max_bytes`] and one call more to write. If that fails, for example on a full
+    /// disk, the open fails with `Io` and the store on disk is unchanged.
     ///
     /// Damage to WAL frames that had been synced is refused with `CorruptWal`, and no file is
     /// changed, when an intact frame written after that sync follows. The error names the last
     /// seq `n` that can still be read: `open_readonly_at(dir, n)?.backup(new_dir)` makes a
     /// writable copy up to there. Without such a later frame the damage cannot be told from a
-    /// torn write, and the log is truncated.
+    /// torn write, and the log ends before it.
     ///
     /// # Errors
     /// `Io` with [`std::io::ErrorKind::NotFound`] if `dir` does not exist or holds no store;
@@ -316,7 +322,8 @@ impl StoreOptions {
     /// this build does not read; `DimMismatch` / `InvalidParameter` if a set `dim` /
     /// `metric` differs from the store's; `InvalidParameter` for a `sparse_scale` other than the
     /// persisted one or a setting that [`Self::in_memory`] refuses; `CorruptIndex` /
-    /// `CorruptWal` if a checked file fails validation; `Io` on read failure.
+    /// `CorruptWal` if a checked file fails validation; `Io` on read failure, or when the WAL
+    /// cannot be copied.
     pub fn load(self, dir: impl AsRef<Path>) -> Result<VerifiedStore> {
         let store = VerifiedStore::open_dir(
             &absolute(dir.as_ref())?,

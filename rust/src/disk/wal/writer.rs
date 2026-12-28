@@ -51,10 +51,9 @@ impl WalWriter {
     ) -> Result<Self> {
         let next_seq = seq_after(last_seq, 1)?;
         let mut file = OpenOptions::new()
-            .create(true)
+            .create_new(true)
             .read(true)
             .write(true)
-            .truncate(true)
             .open(path)?;
         let (header, bytes) = WalHeader::fresh(gen_id);
         file.write_all(&bytes)?;
@@ -76,7 +75,7 @@ impl WalWriter {
 
     /// Open an existing validated WAL file, holding `ops_written` frames up to `last_seq`, at EOF
     /// for appending, in the version of its header. Those frames count as not synced until
-    /// [`Self::flush`].
+    /// [`Self::flush`] or [`Self::note_durable`].
     pub fn open_existing(
         path: &Path,
         last_seq: u64,
@@ -123,7 +122,8 @@ impl WalWriter {
         Ok(self.file.try_clone()?)
     }
 
-    /// A sync outside this writer covered every frame up to `seq`.
+    /// A sync outside this writer covered every frame up to `seq`: of a second handle, or before
+    /// [`Self::open_existing`].
     pub(crate) fn note_durable(&mut self, seq: u64) {
         self.durable_seq = self.durable_seq.max(seq);
     }

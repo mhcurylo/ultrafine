@@ -10,11 +10,11 @@ A binding converts its arguments, releases the GIL (`py/errors.rs:142`) and call
 
 | Python API | PyO3 binding | Rust public API | Internal entry point | Notes, asymmetries |
 |---|---|---|---|---|
-| `VerifiedStore(...)` pyi:224 | py/store.rs:272 | `StoreOptions::create` store/options.rs:291 | `create_with` store/open.rs:31 | Without a directory Python makes an in-memory store |
-| `load` pyi:254 | py/store.rs:349 | `StoreOptions::load` store/options.rs:320 | `open_dir` store/open.rs:96 | |
-| `in_memory` pyi:278 | py/store.rs:384 | `StoreOptions::in_memory` store/options.rs:276 | `create_with` store/open.rs:31 | Rust also has `VerifiedStore::in_memory` store/options.rs:119 |
-| `open_readonly` pyi:287 | py/store.rs:407 | `open_readonly`, `open_readonly_at` store/options.rs:375, store/options.rs:392 | `readonly` store/options.rs:396 | One Python method with `at_seq=` for two Rust methods |
-| `open_or_create` pyi:316 | py/store.rs:447 | `StoreOptions::open_or_create` store/options.rs:339 | `open_locked` store/open.rs:123 | |
+| `VerifiedStore(...)` pyi:224 | py/store.rs:272 | `StoreOptions::create` store/options.rs:294 | `create_with` store/open.rs:31 | Without a directory Python makes an in-memory store |
+| `load` pyi:254 | py/store.rs:349 | `StoreOptions::load` store/options.rs:327 | `open_dir` store/open.rs:96 | |
+| `in_memory` pyi:278 | py/store.rs:384 | `StoreOptions::in_memory` store/options.rs:278 | `create_with` store/open.rs:31 | Rust also has `VerifiedStore::in_memory` store/options.rs:119 |
+| `open_readonly` pyi:287 | py/store.rs:407 | `open_readonly`, `open_readonly_at` store/options.rs:382, store/options.rs:399 | `readonly` store/options.rs:403 | One Python method with `at_seq=` for two Rust methods |
+| `open_or_create` pyi:316 | py/store.rs:447 | `StoreOptions::open_or_create` store/options.rs:346 | `open_locked` store/open.rs:123 | |
 | `close`, `closed` pyi:738, pyi:753 | py/store.rs:773, py/store.rs:779 | `close`, `is_closed` store/lifecycle.rs:361, store/mod.rs:127 | same | Python also closes open stores at exit py/lib.rs:97 |
 | `read_only`, `dim`, `metric`, `gen_id`, `last_seq`, `is_payload_disk_backed`, `len()` pyi:756, pyi:798, pyi:778 | py/store.rs:785, py/store.rs:826 | getters store/mod.rs:121, store/mod.rs:139 | published version | |
 | `is_mmap_backed` pyi:789 | py/store.rs:879 | `info().is_mmap` store/admin.rs:100 | same | No Rust getter |
@@ -79,22 +79,22 @@ A binding converts its arguments, releases the GIL (`py/errors.rs:142`) and call
 ```
 py/store.rs:447 open_or_create
 `- py/store.rs:476 detach [GIL-DROP]
-   `- store/options.rs:339 StoreOptions::open_or_create
+   `- store/options.rs:346 StoreOptions::open_or_create
       |- store/options.rs:239 lock_dir: validate, create the directory
       |  `- disk/wal/lock.rs:32 DirLock::acquire [LOCK:.lock file]
       |- manifest exists: store/open.rs:123 open_locked
-      |  |- disk/manifest.rs:198 read_manifest
-      |  |- disk/wal/replay.rs:112 scan_wal [COPY], reads only
-      |  |- disk/wal/replay.rs:52 check_damage: refuses before any file changes
-      |  |- disk/manifest.rs:347 cleanup_at_open: files the manifest does not name
+      |  |- disk/manifest.rs:213 read_manifest
+      |  |- disk/wal/replay.rs:116 scan_wal [COPY], reads only
+      |  |- disk/wal/replay.rs:56 check_damage: refuses before any file changes
+      |  |- disk/manifest.rs:397 cleanup_at_open: files the manifest does not name
       |  |- store/chunks.rs:470 load_layout
       |  |  `- store/persist.rs:60 read_segment, block CRCs of index.ufv, sparse.bin and an unmapped exact_i16.bin
       |  |- store/search.rs:254 build_payload_index, from store/open.rs:153
-      |  |- disk/wal/replay.rs:222 repair_wal: cut the torn tail, sync
+      |  |- disk/wal/replay.rs:247 rewrite_wal: a log with a frame or tail goes to a new synced file, without the tail
       |  `- store/inner.rs:814 apply_wal_op, once per op, from store/open.rs:227
       |- store/options.rs:211 check_existing: name, dim and metric against the manifest
-      `- no manifest: store/options.rs:253 create_store
-         `- store/lifecycle.rs:94 checkpoint, from store/options.rs:357, WAL stores only
+      `- no manifest: store/options.rs:255 create_store
+         `- store/lifecycle.rs:94 checkpoint, from store/options.rs:364, WAL stores only
 ```
 
 ### 2. `store.upsert(...)`
@@ -110,7 +110,7 @@ py/store.rs:483 upsert -> py/store.rs:165 write_rows
       `- store/version.rs:272 mutate [LOCK:writer], no rayon from here on
          |- store/version.rs:286 read_inner [LOCK:inner] [SNAP]
          |- plan store/write.rs:245: capacity, prechecks, stale deletes, nothing changed yet
-         |- store/inner.rs:169 append_frames [LOCK:wal] one write per call disk/wal/writer.rs:173
+         |- store/inner.rs:169 append_frames [LOCK:wal] one write per call disk/wal/writer.rs:174
          |- EveryOp: disk/wal/sync.rs:125 wait_durable, from store/version.rs:334
          |- store/version.rs:145 write_inner: in place, or a copy if a reader holds the version
          |- apply store/write.rs:262: push rows, ids, payloads, indexes, tombstones [COPY]
@@ -171,7 +171,7 @@ py/store.rs:648 compact [GIL-DROP] -> store/lifecycle.rs:542 [LOCK:writer]
 `- store/lifecycle.rs:313 compact_holding_writer
    |- store/lifecycle.rs:316 read_inner [LOCK:inner] [SNAP], searches go on
    |- store/inner.rs:888 compact_build: live rows to a new generation [COPY]
-   |- store/lifecycle.rs:325 commit: manifest rename disk/manifest.rs:314
+   |- store/lifecycle.rs:325 commit: manifest rename disk/manifest.rs:357
    `- store/inner.rs:988 compact_install, then old files removed store/lifecycle.rs:337
 
 py/store.rs:762 checkpoint [GIL-DROP] -> store/lifecycle.rs:94 [LOCK:writer]

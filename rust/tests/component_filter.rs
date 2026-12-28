@@ -388,6 +388,29 @@ fn all_of_two_integers_matches_nothing() {
     }
 }
 
+/// `in` and `nin` compare the elements of an array field, `eq` the array, with and without an index.
+#[test]
+fn in_and_nin_compare_the_elements_of_an_array() {
+    let p = payload!({"n": [3, 4]});
+    let whole = json!([3, 4]);
+    let s = VerifiedStore::in_memory(Some(2), Metric::Cosine).unwrap();
+    s.upsert(vec![
+        UpsertRecord::new(vec![1.0, 0.0]).with_payload(p.clone()),
+    ])
+    .unwrap();
+    for (f, matches) in [
+        (FilterExpr::is_in("n", [json!(4)]), true),
+        (FilterExpr::not_in("n", [json!(4)]), false),
+        (FilterExpr::is_in("n", [whole.clone()]), false),
+        (FilterExpr::not_in("n", [whole.clone()]), true),
+        (FilterExpr::eq("n", whole), true),
+    ] {
+        assert_eq!(f.matches(&p), matches, "{f:?}");
+        assert_eq!(s.count(Some(&f)).unwrap(), usize::from(matches), "{f:?}");
+    }
+    assert!(FilterExpr::not_in("n", [json!(4)]).matches(&payload!({"n": []})));
+}
+
 #[test]
 fn wildcard_builder_matches_every_payload_and_json_form() {
     let built = FilterExpr::wildcard("tenant");

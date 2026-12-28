@@ -173,16 +173,17 @@ pub(crate) fn frame_len_u32(
         })
 }
 
-/// `File::sync_all` (data + metadata), unless barriers are disabled.
+/// `File::sync_all` (data + metadata), unless barriers are disabled. Returns whether it was issued.
 #[inline]
-pub(crate) fn sync_all(f: &File) -> io::Result<()> {
+pub(crate) fn sync_all(f: &File) -> io::Result<bool> {
     injected()?;
-    if fsync_enabled() {
+    let issue = fsync_enabled();
+    if issue {
         f.sync_all()?;
     }
     #[cfg(feature = "test-nosync")]
     record(IoStep::SyncFile);
-    Ok(())
+    Ok(issue)
 }
 
 /// Sync the entries of directory `dir` (new files, renames). Nothing to do outside Unix.

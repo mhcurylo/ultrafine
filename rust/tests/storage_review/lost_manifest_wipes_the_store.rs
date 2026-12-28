@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use tempfile::TempDir;
-use ultrafine_vec::{UltrafineError, UpsertRecord, VerifiedStore, payload};
+use ultrafine_vec::{CheckStatus, UltrafineError, UpsertRecord, VerifiedStore, payload};
 
 const DIM: usize = 4;
 
@@ -78,4 +78,93 @@ fn a_create_that_crashed_can_be_repeated() {
     fs::remove_file(tmp.path().join("wal_000001.bin")).unwrap();
     fs::remove_file(tmp.path().join("gen_000001/checksums.bin")).unwrap();
     assert!(open(tmp.path()).unwrap().is_empty());
+}
+
+/// What an interrupted first save marked is replaced by the next one: with new files, and nothing
+/// is left of the old ones. Until then no other call takes the directory for a store. A file of
+/// someone else stays.
+#[test]
+fn a_marked_first_save_starts_again() {
+    const MARKER: &str = ".manifest.json.creating";
+    let tmp = TempDir::new().unwrap();
+    let dir = &tmp.path().join("s");
+    let s = VerifiedStore::options().dim(DIM).in_memory().unwrap();
+    s.upsert(vec![rec(1)]).unwrap();
+    s.snapshot(dir).unwrap();
+    let s = open(dir).unwrap();
+    s.upsert(vec![rec(3)]).unwrap();
+    s.close().unwrap();
+    drop(s);
+    fs::remove_file(dir.join("manifest.json")).unwrap();
+    let old = ["wal_000001.bin", "gen_000001/segment.bin"];
+    let kept: Vec<Vec<u8>> = (old.iter().enumerate())
+        .map(|(i, f)| {
+            fs::hard_link(dir.join(f), tmp.path().join(i.to_string())).unwrap();
+            fs::read(dir.join(f)).unwrap()
+        })
+        .collect();
+    let ours = [
+        "gen_000001/sparse.bin",
+        "gen_000001/.checksums.bin.tmp.1",
+        ".manifest.json.tmp.1.0",
+        ".wal_000001.bin.tmp",
+        ".fold_gen_000002/index.ufv",
+        "gen_000003/segment.bin",
+        "delta_000002/segment.bin",
+        "wal_000002.bin",
+    ];
+    for f in ours {
+        fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+        fs::write(dir.join(f), [7; 100]).unwrap();
+    }
+    fs::write(dir.join("notes.txt"), "mine").unwrap();
+    assert!(matches!(open(dir), Err(UltrafineError::CorruptIndex(_))));
+    fs::write(dir.join(MARKER), "").unwrap();
+
+    let not_found = |r: ultrafine_vec::Result<VerifiedStore>| matches!(r, Err(UltrafineError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound);
+    assert!(not_found(VerifiedStore::options().open_readonly(dir)));
+    assert!(not_found(VerifiedStore::options().load(dir)));
+    let report = VerifiedStore::verify_dir(dir).unwrap();
+    assert_eq!((report.format_version, report.gen_id), (None, None));
+    assert_eq!(report.checks.len(), 1);
+    assert_eq!(report.checks[0].status, CheckStatus::Unchecked);
+    assert!(ours.iter().all(|f| dir.join(f).exists()));
+
+    let s = open(dir).unwrap();
+    assert!(s.is_empty());
+    s.upsert(vec![rec(2)]).unwrap();
+    s.close().unwrap();
+    drop(s);
+    let mut names: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            ".lock",
+            "gen_000001",
+            "manifest.json",
+            "notes.txt",
+            "wal_000001.bin"
+        ]
+    );
+    assert_eq!(fs::read(dir.join("notes.txt")).unwrap(), b"mine");
+    assert!(!dir.join("gen_000001/sparse.bin").exists());
+    assert!(!dir.join("gen_000001/.checksums.bin.tmp.1").exists());
+    for (i, bytes) in kept.iter().enumerate() {
+        assert_eq!(&fs::read(tmp.path().join(i.to_string())).unwrap(), bytes);
+        assert_ne!(&fs::read(dir.join(old[i])).unwrap(), bytes);
+    }
+
+    // The marker went with the commit, so the loss of this manifest is seen. An open removes one
+    // that was copied here.
+    let manifest = fs::read(dir.join("manifest.json")).unwrap();
+    fs::remove_file(dir.join("manifest.json")).unwrap();
+    assert!(matches!(open(dir), Err(UltrafineError::CorruptIndex(_))));
+    fs::write(dir.join("manifest.json"), manifest).unwrap();
+    fs::write(dir.join(MARKER), "").unwrap();
+    assert_eq!(open(dir).unwrap().len(), 1);
+    assert!(!dir.join(MARKER).exists());
 }

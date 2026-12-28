@@ -10,6 +10,7 @@ use common::ids::rid;
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
+use std::io::Write as _;
 use std::path::PathBuf;
 
 use crate::common::wal_frame_crc;
@@ -786,16 +787,19 @@ fn component_wal_append_batch_parity_and_empty_noop() {
         WalOp::Clear,
     ];
 
-    for policy in [
+    for (n, policy) in [
         FsyncPolicy::EveryOp,
         FsyncPolicy::Batched {
             max_ops: 2,
             max_ms: None,
         },
         FsyncPolicy::None,
-    ] {
-        let p_seq = tmp.path().join("wal_seq.bin");
-        let p_batch = tmp.path().join("wal_batch.bin");
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let p_seq = tmp.path().join(format!("wal_seq_{n}.bin"));
+        let p_batch = tmp.path().join(format!("wal_batch_{n}.bin"));
 
         let mut w_seq = WalWriter::create_new(&p_seq, 7, 10, policy).unwrap();
         assert_eq!(w_seq.append_batch(&[]).unwrap(), 10);
@@ -1059,6 +1063,74 @@ fn component_wal_relock_survives_concurrent_spawns() {
         h.join().unwrap();
     }
     assert_eq!(failures, 0);
+}
+
+/// A writable open puts the log's calls into a new file and appends there: a file that an earlier
+/// handle wrote to can hold pages whose sync failed. A log without a frame or tail is kept.
+#[test]
+fn component_wal_writable_open_appends_to_a_new_file() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("s");
+    let old = tmp.path().join("old");
+    let put = |s: &VerifiedStore, id: &str| {
+        s.upsert(vec![UpsertRecord::new(vec![1.0, 0.0]).with_id(rid(id))])
+            .unwrap();
+    };
+    let s = VerifiedStore::options()
+        .dim(2)
+        .open_or_create(&dir)
+        .unwrap();
+    put(&s, "a");
+    s.checkpoint().unwrap();
+    s.close().unwrap();
+    let wal = dir.join(read_manifest(&dir).unwrap().wal_file);
+
+    // A second name keeps the replaced file.
+    let keep_old = || {
+        let _ = fs::remove_file(&old);
+        fs::hard_link(&wal, &old).unwrap();
+        fs::read(&old).unwrap()
+    };
+    let bytes = keep_old();
+    assert_eq!(bytes.len(), WAL_HEADER_LEN);
+    let s = VerifiedStore::options().load(&dir).unwrap();
+    put(&s, "b");
+    s.close().unwrap();
+    assert_eq!(fs::read(&wal).unwrap(), fs::read(&old).unwrap(), "kept");
+
+    let policies = [
+        FsyncPolicy::EveryOp,
+        FsyncPolicy::GroupCommit,
+        FsyncPolicy::Batched {
+            max_ops: 2,
+            max_ms: None,
+        },
+        FsyncPolicy::None,
+    ];
+    for (i, policy) in policies.into_iter().enumerate() {
+        for tail in [0, 9] {
+            let valid = fs::metadata(&wal).unwrap().len() as usize;
+            let mut f = OpenOptions::new().append(true).open(&wal).unwrap();
+            f.write_all(&[0; 9][..tail]).unwrap();
+            drop(f);
+            let bytes = keep_old();
+            // What a rewrite that a crash ended leaves.
+            let unfinished = dir.join(format!(".{}.tmp", wal_file_name(2)));
+            fs::write(&unfinished, b"half").unwrap();
+            let s = VerifiedStore::options()
+                .fsync_policy(policy)
+                .load(&dir)
+                .unwrap();
+            assert_eq!(fs::read(&wal).unwrap(), bytes[..valid]);
+            assert!(!unfinished.exists());
+            put(&s, &format!("{i} {tail}"));
+            s.close().unwrap();
+            assert_eq!(fs::read(&old).unwrap(), bytes, "{policy:?}: the old file");
+            assert!(fs::read(&wal).unwrap().starts_with(&bytes[..valid]));
+        }
+    }
+    let s = VerifiedStore::options().load(&dir).unwrap();
+    assert_eq!(s.len(), 2 + 2 * policies.len());
 }
 
 #[test]

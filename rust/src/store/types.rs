@@ -799,7 +799,7 @@ pub struct VerifyReport {
     pub blocks_checked: usize,
     /// Intact WAL frames after the checkpoint.
     pub wal_frames: usize,
-    /// The WAL ends in a torn frame (a crash artifact; truncated on the next writable open).
+    /// The WAL ends in a torn frame (a crash artifact; dropped by the next writable open).
     /// Damage to a synced frame reads the same when nothing was written after its sync;
     /// otherwise the WAL's check is [`CheckStatus::Corrupt`] and this is `false`.
     pub wal_torn_tail: bool,

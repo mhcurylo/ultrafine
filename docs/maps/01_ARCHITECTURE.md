@@ -20,7 +20,7 @@ Paths are relative to `rust/src/` unless they start with `rust/`, `python/`, `cr
  4  SIDE LAYERS   payload indexes filter/index/layers.rs:123 | TTL ttl.rs:243 | sparse sparse/layers.rs:31
                                                 |
  5  DURABILITY    WAL disk/wal/writer.rs:13 | checkpoints and folds store/chunks.rs:132
-                  | manifest swap disk/manifest.rs:256 | directory lock disk/wal/lock.rs:10
+                  | manifest swap disk/manifest.rs:271 | directory lock disk/wal/lock.rs:10
 ```
 
 | Layer | Owns | Must hold | Maintainer reads | Black box behind an oracle |
@@ -73,7 +73,7 @@ A `StoreInner` (`store/inner.rs:47`) is one version. The handle publishes it as 
 
 ```
  (no manifest)
-      | first checkpoint: store/options.rs:357, or the first write: store/inner.rs:737
+      | first checkpoint: store/options.rs:364, or the first write: store/inner.rs:737
       v
  gen_N + wal_N  <-----------------------------------------------+
       | checkpoint, Main has >= 1,024 slots                     | checkpoint without a chunk plan
@@ -89,7 +89,7 @@ A `StoreInner` (`store/inner.rs:47`) is one version. The handle publishes it as 
  gen_M + chunks written meanwhile + the current WAL
 ```
 
-Every arrow into a new disk state ends in the same commit: sync the new files, sync a temporary manifest, sync the directory, rename the manifest, sync the directory (`disk/manifest.rs:284`, `disk/manifest.rs:311`).
+Every arrow into a new disk state ends in the same commit: sync the new files, sync a temporary manifest, sync the directory, rename the manifest, sync the directory (`disk/manifest.rs:320`, `disk/manifest.rs:353`).
 
 ## Global invariants
 
@@ -100,7 +100,7 @@ Every arrow into a new disk state ends in the same commit: sync the new files, s
 | 3 | Equal exact keys rank by `RecordId`, never by slot | `ById` in `store/search.rs:142` | Results depend on insertion order and compaction |
 | 4 | A published version that a reader holds does not change | `Arc::get_mut` decides between in place and copy (`store/version.rs:148`) | A search sees half a write |
 | 5 | Validation, then log, then apply | `store/version.rs:287`, `store/version.rs:305`, `store/version.rs:316` | A crash loses a visible write, or a refused write is in the log |
-| 6 | The manifest rename is the only commit point; old files are removed after it | `disk/manifest.rs:314`, `store/lifecycle.rs:153`, `store/lifecycle.rs:255` | A crash leaves a manifest that names missing files |
+| 6 | The manifest rename is the only commit point; old files are removed after it | `disk/manifest.rs:357`, `store/lifecycle.rs:153`, `store/lifecycle.rs:255` | A crash leaves a manifest that names missing files |
 | 7 | Error bounds round up and only integers decide membership and order | `engine/mod.rs:81`, `engine/query.rs:84`, `engine/finish.rs:132` | A true top-k row is pruned |
 
 Lock order is `fold_io`, `writer`, `inner` (`store/mod.rs:55`, `store/mod.rs:62`). `fold` is only tried, never waited for (`store/mod.rs:59`). A failure from the commit on poisons the handle; an earlier one leaves it usable (`store/lifecycle.rs:104`).
