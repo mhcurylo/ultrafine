@@ -21,15 +21,12 @@ For maintainers. Every release is first published as a release candidate (rc). O
 ## 2. Publish the candidate
 
 - [ ] `cargo xtask verify --full --local-st` passes. It includes `cargo semver-checks`.
-- [ ] The `Prerelease` workflow, started by hand on the commit to be tagged, is green. The tag starts it again, but `release.yml` does not wait for it.
+- [ ] The `Prerelease` workflow, started by hand, is green on the commit to be tagged, or on an earlier one if only versions and docs changed since. The tag starts it again, but `release.yml` does not wait for it.
 - [ ] Minor release: the version bump allows every break, so that check finds none. List the breaks since `A.B.C` and compare them with "Removed" and "Changed" in `CHANGELOG.md`. The command fails if there are any; one that is not in the changelog is a mistake.
   ```sh
   .tools/bin/cargo-semver-checks semver-checks -p ultrafine-vec -p rig-ultrafine --baseline-rev vA.B.C --release-type minor
   ```
-- [ ] Push `main` and wait for green CI. It has no macOS job: run the release pipeline without publishing, which has.
-  ```sh
-  gh workflow run release.yml -f dry_run=true
-  ```
+- [ ] Push `main` and wait for green CI. It has no macOS job; the tag's pipeline has one and publishes nothing before it passes. Do not start a dry run of `release.yml` first: GitHub has few macOS machines, and the release needs one.
 - [ ] Tag. `release.yml` builds everything, macOS included, then publishes.
   ```sh
   git tag vX.Y.Z-rc.1 && git push origin vX.Y.Z-rc.1
