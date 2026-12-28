@@ -17,6 +17,30 @@
 //! batch holds the pool, which takes one thread beside it. Filtered calls coalesce the same way
 //! among calls with an identical filter, in their own queue of up to [`MAX_FILTERED_BATCH_SIZE`]
 //! queries.
+//!
+//! # Example
+//!
+//! A filtered search:
+//!
+//! ```no_run
+//! use rig_core::vector_store::request::{Filter, SearchFilter, VectorSearchRequest};
+//! use rig_core::vector_store::{VectorStoreError, VectorStoreIndex};
+//! use rig_ultrafine::UltrafineVectorStore;
+//! use serde_json::json;
+//!
+//! # async fn example(store: UltrafineVectorStore) -> Result<(), VectorStoreError> {
+//! let filter = Filter::eq("team", json!("storage")).and(Filter::gt("year", json!(2024)));
+//! let request = VectorSearchRequest::builder()
+//!     .query("Where do backups go?")
+//!     .samples(5)
+//!     .filter(filter)
+//!     .build();
+//! for hit in store.top_n_ids(request).await? {
+//!     println!("{:.3} {}", hit.score, hit.id);
+//! }
+//! # Ok(())
+//! # }
+//! ```
 
 #![allow(clippy::result_large_err)]
 #![warn(missing_docs, clippy::missing_errors_doc)]
@@ -52,6 +76,11 @@ use coalesce::Coalescer;
 // dev-dependencies); this marks it used in the library target.
 #[cfg(feature = "real-embed")]
 use rig_fastembed as _;
+
+/// Compiles the examples of the README.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
 
 /// Default maximum sample count accepted by `UltrafineVectorStore`.
 pub const DEFAULT_MAX_SAMPLES: u64 = u32::MAX as u64;

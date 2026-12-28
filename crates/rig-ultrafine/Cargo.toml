@@ -29,6 +29,7 @@ uuid = { version = "1", features = ["v4"] }
 [dev-dependencies]
 fastrand = "2"
 futures = "0.3"
+rig-agent = { version = "0.47.2", default-features = false }
 rig-core = { version = "0.47.2", default-features = false, features = ["derive"] }
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
@@ -43,6 +44,14 @@ targets = [
   "aarch64-apple-darwin",
   "x86_64-apple-darwin",
 ]
+
+[[example]]
+name = "filtering"
+required-features = ["real-embed"]
+
+[[example]]
+name = "batching"
+required-features = ["real-embed"]
 
 [[test]]
 name = "it"
