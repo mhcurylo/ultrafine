@@ -1549,3 +1549,44 @@ Concerns D-180, D-196.
 **Why:** `BatchBufs::new()` zeroes 16 KiB per Rayon worker that `tile_reject` scans never read or write; serial `par_u32` collection runs on one thread before fan-out on wide `Q=1` filters.
 **Kill test:** A/B on `c4`, `c4d`, and `c4a`: (1) small-`m` (`m = 1k..10k`) Cosine and L2 `Q=8` batches on 4 to 8 threads; (2) `Q=1` filtered scans at 10% and 50% scattered selectivity on 1M x 768 on 4 to 8 threads. Keep each only if target cells gain at least 3% with no cell below 0.98x.
 **Refs:** `BatchBufs` in `rust/src/simd/rows/mod.rs`, `scan_segments` and `scan_segments_batch` in `rust/src/engine/scan.rs`.
+
+## D-208 KILLED: Do not interleave `r_l2` and `d_hat_l2` as `Vec<[u32; 2]>` (2026-12-29)
+Closes D-203.
+**Decision:** Keep `r_l2: Vec<u32>` and `d_hat_l2: Vec<u32>` as separate columns in `QuantRows` and `RowCodes`.
+**Why:** Interleaved A/B across two code-placement builds (`0` plain, `1` `-align-all-functions=6`) on `c4d-standard-8` (Zen 5, 4T), `c4-standard-8` (Xeon 8581C, 4T), and `c4a-standard-8` (Neoverse V2, 8T) over 48 scattered 1%/10% filtered cells (1M x 768 and 500k x 1536, Cosine/Dot/L2, `Q=1`/`Q=8`, 1T/allT) gave geomean speedups of `0.998/0.996` (`m1=0.991`) on `c4d`, `1.001/0.998` (`m1=0.995`) on `c4`, and `1.007/1.009` (`m1=0.998`) on `c4a`—far below the 1.03x gate. Hardware counters on `c4d` (1% `Q=1` L2) showed `dTLB-load-misses` halved (`1178 -> 579`), but `cache-misses` fell only 3% (`114.5k -> 111.0k`) and wall time moved +0.6% (`571.2 -> 567.9 us`): scattered scans are dominated by code and metadata misses, not norm loads.
+**Not measured:** Corpora above 1M docs or lower dimensions (`<= 128d`) where norm arrays are a larger share of scattered memory traffic; `avx2` hosts without AVX-512.
+**Revive if:** Scattered filtered profiles show `stage1_err` / `zip_errors` norm loads exceeding 5% of cycles on low-dim or multi-million-doc corpora.
+**Refs:** `QuantRows` in `rust/src/engine/rows.rs`, `RowCodes` in `rust/src/simd/rows/mod.rs`; D-188, D-198, D-203.
+
+## D-209 IMPLEMENTED: `u16` per-tile dead bitmasks and all-dead 128-doc window skipping on `DeadMask` scans (2026-12-29)
+Closes D-204.
+**Decision:** Replace `[bool; 128]` expansion in `window_dead_mask` with `ChunkedBitset::copy_bits_128` returning `([u16; 8], all_dead)`. Skip all-dead 128-doc windows before calling `values`/`score`/`RowBatch::values` in `Seg::push_tiles`, `Seg::push_docs`, and `scan_segments_batch`; skip all-dead 16-doc tiles (`dead_mask == u16::MAX`) before `errs_of` in `push_tiles` and `push_range_masked`; mask surviving lanes with `lanes & !u32::from(dead_mask)` in `Identity::push_tiles`.
+**Why:** Interleaved 2-placement A/B across 1M x 768 and 1M x 128 (Cosine and L2, `Q=1`/`Q=8`, 1T/allT) gave `1.469/1.473x` (up to `1.974x`, instructions `-53%` to `-56%`) on `c4d`, `1.413/1.419x` (up to `1.860x`) on `c4`, and `1.396/1.416x` (up to `1.785x`) on `c4a` for contiguous 0..25% dead blocks; `1.011–1.025x` on 2% and 25% scattered dead (instructions `-8%` to `-13%` on 128d L2); and `0.996–1.014x` on 0% dead (`None` path unchanged).
+**Rejected:** Skipping only `errs_of` after SIMD scoring without checking `all_dead` before `values()`/`RowBatch::values()`, which leaves contiguous dead/TTL blocks paying full SIMD dot products.
+**Refs:** `ae5d9d4`, `5884a25`; `copy_bits_128` in `rust/src/util/bitset.rs`, `window_dead_mask` in `rust/src/engine/scan.rs`, `push_tiles` and `push_range_masked` in `rust/src/engine/metric.rs`; D-089, D-204.
+
+## D-210 IMPLEMENTED: Contiguous metadata prefetch in NEON `batch_p`; kill explicit NEON `tile_tops` (2026-12-29)
+Closes D-205.
+**Decision:** For `Docs::From(s)` in `neon::batch_p`, emit one contiguous `hint_metas(pm0, DOCS * nm)` (with pointer-offset `ahead[d]`) instead of per-doc `hint_metas` + `hint_l2` calls. Keep scalar `tops_of` on `aarch64`; do not add a NEON `tile_tops`.
+**Why:** Interleaved 2-placement A/B on `c4a-standard-8` (Neoverse V2, 1T/8T, 128d/384d/768d/1536d, Cosine) improved every unfiltered `Q>=4` cell (`1.019/1.019x` geomean, `minBoth=1.000`, `m1=0.997`), led by `Q=4` at 128d (`1.054x` 1T / `1.041x` 8T), 384d (`1.028x` / `1.022x`), 768d (`1.030x` / `1.019x`), and 1536d (`1.014x` / `1.015x`); `128d Q=8 1T` retired 5.3% fewer instructions (`193.8M -> 183.6M`) and half the branch misses (`15.6k -> 7.9k`), while 1% filtered stayed flat (`0.994/0.995x`, `>= 0.998x` vs `main1`). An explicit NEON `vcgtq_s64`+`vbslq_s64` tree `tile_tops` compiled to a 27-instruction zero-spill inner loop (vs 15 serial `cmp`/`csel` pairs in `tops_of`), but measured `0.999/0.997x` on unfiltered `Q>=4` and `1.003/0.993x` on `Q=1` with unchanged total instructions (`193.83M`), hidden inside Neoverse V2's out-of-order window.
+**Not measured:** Apple Silicon and older in-order/narrow ARM64 cores (Cortex-A55/A76) for `neon::tile_tops`.
+**Revive if:** A narrower ARM64 target or a much cheaper Stage-1 kernel makes `tops_of` exceed 3% of profile cycles.
+**Refs:** `6de4f8c`; `batch_p` in `rust/src/simd/rows/neon.rs`; D-180, D-196, D-205.
+
+## D-211 IMPLEMENTED: Binary min-heap for `TopDesc::Heap`; keep `INLINE_TOP = 16` (2026-12-29)
+Closes D-206.
+**Decision:** Replace sorted `Vec::insert` (`O(k)` shift) in `TopDesc::Heap` with an in-place binary min-heap (`heap[0]` is the minimum retained value, `O(1)` reject, `O(log k)` sift-down). Keep `INLINE_TOP = 16` unchanged.
+**Why:** Interleaved 2-placement A/B across 100k x 768 (Cosine), 1M x 768 (Cosine), and 1M x 128 (L2) with `chunks2` (`k=10`, `k=10`+dedup `eff_k=40`, `k=50`, `k=100`, `Q=1`/`Q=8`, unfiltered and 1%, 1T/allT) showed the min-heap left `k=10` untouched (`1.002x` `c4d`, `0.993x` vs `m1=0.995` `c4`, `1.014x` `c4a`), gained on `k=10`+dedup (`1.015x` `c4d`, `1.003x` `c4`, `1.027x` `c4a`), `k=50` (`1.024x` / `1.011x` / `1.039x`), and `k=100` (`1.037x` / `1.024x` / `1.065x` overall; **`1.08–1.16x`** on parallel `Q=8 allT` cells across all three machines by removing `O(k)` shifts during per-chunk warmup and Rayon merges).
+**Rejected:** Raising `INLINE_TOP` from 16 to 48, which measured `0.988–1.006x` on `k=10`+dedup across all three machines while enlarging `StreamingTopK` on the stack by 528 bytes per query.
+**Not measured:** `k > 100` (where `O(log k)` vs `O(k)` grows further) and microsecond-scale single-segment `m < 1000` dedup scans where per-worker `Vec` allocation could matter more.
+**Revive if:** Raising `INLINE_TOP` is revisited only if `k = 16..47` allocation overhead shows > 5% in `perf` on sub-millisecond scans.
+**Refs:** `ca8cd34`; `TopDesc` and `insert_top_min_heap` in `rust/src/engine/certify.rs`; D-206.
+
+## D-212 IMPLEMENTED: Stream `RoaringBitmap` ranges in parallel `Q=1` filtered scans; kill lazy `BatchBufs::scores` (2026-12-29)
+Closes D-207.
+**Decision:** Remove serial `par_u32: Vec<Vec<u32>>` materialization in parallel `Q=1` filtered `scan_segments`. Compute each segment's starting rank once via `bitmap.range_cardinality(0..base)`, split chunks with `bitmap.select` per Rayon worker, and stream `bitmap.range(slot_start..slot_end)` directly into the stack `id_buf`. Keep `BatchBufs::scores` inline and eagerly allocated.
+**Why:** Interleaved 2-placement A/B on `1M x 768` 10%/50% scattered `Q=1` `allT` gained **`1.142/1.140x`** on `c4d`, **`1.202/1.195x`** (up to `1.277x`) on `c4`, and **`1.245/1.245x`** (up to `1.349x`) on `c4a`; on `1M x 128` 10%/50% `allT`, **`1.532/1.533x`** on `c4d`, **`1.585/1.591x`** on `c4`, and **`1.772/1.770x`** (up to `2.217x`) on `c4a`, with `-28` net LOC. Hardware counters at 50% `1M x 768` showed parallel efficiency (`task-clock / (T * wall)`) rising from `85.5% -> 95.9%` on `c4d` (with `dTLB-load-misses` `1381 -> 745`) and `67.8% -> 87.3%` on `c4a`.
+**Rejected:** Lazy `Option<Box<...>>` for `BatchBufs::scores`, which measured flat on small-`m` (`m=1k..10k`) Cosine and L2 `Q=8`/`Q=16` `allT` batches (`1.001/0.993x` `c4d`, `1.001/0.994x` `c4`, `0.998/0.991x` `c4a`; zeroing 16 KiB once per worker per call is `< 0.3%` of runtime). Also rejected pure 64K container-boundary splitting for `RoaringBitmap` because a 100k-doc segment has only two 64K containers and would under-utilize 8 threads; `select`-based chunking preserves exact `chunk_pieces` load balance at any segment size.
+**Not measured:** `Q > 1` batched filtered scans (which still materialize `bm_u32` once per query batch and amortize it across `Q` queries); `BatchBufs::scores` on `>= 32`-thread pools with `m < 500`.
+**Revive if:** `BatchBufs::new` shows > 3% of profile cycles on high-core-count small-`m` batches, or `bm_u32` materialization shows > 3% of cycles on parallel `Q > 1` wide-filter batches.
+**Refs:** `74dbeed`; `scan_segments` in `rust/src/engine/scan.rs`; D-207.
