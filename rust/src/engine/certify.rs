@@ -135,7 +135,10 @@ impl TopDesc {
 
     #[inline(always)]
     fn last(&self) -> Option<i64> {
-        self.as_slice().last().copied()
+        match self {
+            Self::Inline { buf, len } => buf[..*len].last().copied(),
+            Self::Heap(v) => v.first().copied(),
+        }
     }
 
     #[inline]
@@ -152,7 +155,7 @@ impl TopDesc {
                 buf[pos] = v;
                 *len = new_len;
             }
-            Self::Heap(vec) => insert_top_desc(vec, cap, v),
+            Self::Heap(vec) => insert_top_min_heap(vec, cap, v),
         }
     }
 
@@ -162,6 +165,47 @@ impl TopDesc {
             self.insert(cap, v);
         }
     }
+}
+
+/// Maintain the top-`cap` largest `i64` values in an in-place binary min-heap (`heap[0]` is the
+/// minimum of the retained values): `O(1)` reject when full and `O(log cap)` replace with no shifts.
+#[inline]
+fn insert_top_min_heap(heap: &mut Vec<i64>, cap: usize, v: i64) {
+    debug_assert!(cap > 0);
+    if heap.len() < cap {
+        heap.push(v);
+        let mut i = heap.len() - 1;
+        while i > 0 {
+            let p = (i - 1) >> 1;
+            if heap[p] <= v {
+                break;
+            }
+            heap[i] = heap[p];
+            i = p;
+        }
+        heap[i] = v;
+        return;
+    }
+    if v <= heap[0] {
+        return;
+    }
+    let n = heap.len();
+    let mut i = 0;
+    loop {
+        let mut c = (i << 1) + 1;
+        if c >= n {
+            break;
+        }
+        if c + 1 < n && heap[c + 1] < heap[c] {
+            c += 1;
+        }
+        if v <= heap[c] {
+            break;
+        }
+        heap[i] = heap[c];
+        i = c;
+    }
+    heap[i] = v;
 }
 
 /// Maintain a small descending top-`cap` buffer of `i64` values (matches Lean `insertTopDesc`).
@@ -491,7 +535,7 @@ mod tests {
         // Ascending scores trigger repeated survivor compaction (`survivors.len() >= compact_at`)
         // for both `TopDesc::Inline` (`k <= 15`) and `TopDesc::Heap` (`k > 15`).
         let scores: Vec<(i64, u64)> = (0..600).map(|i| (i * 10, (i % 7) as u64)).collect();
-        for k in [5usize, 15, 20] {
+        for k in [5usize, 15, 20, 50, 100] {
             let mut st = StreamingTopK::new(k, scores.len());
             for (pos, &(v, e)) in scores.iter().enumerate() {
                 st.push(pos, v, e);
