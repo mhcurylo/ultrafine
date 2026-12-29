@@ -400,13 +400,27 @@ impl VerifiedIndex {
             .iter()
             .map(|seg| contiguous_bitmap_start(seg.index.n_docs, seg.mask))
             .collect();
+        let bm_base_rank: Vec<u64> = segs
+            .iter()
+            .zip(&bm_run)
+            .map(|(seg, &run)| match seg.mask {
+                ScanMask::Bitmap {
+                    bitmap,
+                    base,
+                    count,
+                } if run.is_none() && count > 0 && base > 0 => {
+                    bitmap.range_cardinality(0..base as u32)
+                }
+                _ => 0,
+            })
+            .collect();
         let scan_range = |seg: &Seg<'_, M>,
                           run_start: Option<usize>,
+                          base_rank: u64,
                           acc: &mut StreamingTopK,
                           start: usize,
                           end: usize,
-                          shared: Option<&AtomicI64>,
-                          bm_u32: &[u32]| {
+                          shared: Option<&AtomicI64>| {
             let map = &seg.maps[0];
             let rows = seg.index.rows.view();
             let (max_r, max_dh) = seg.index.max_rd();
@@ -418,26 +432,53 @@ impl VerifiedIndex {
             let e_top = i64::try_from(e_max).unwrap_or(i64::MAX);
             let fits = e_top < E_MAX_LIMIT;
             let (tile_reject, push_ids) = (M::TILE_REJECT && fits, M::PUSH_IDS_ONE && fits);
-            let mut pos = start;
-            while pos < end {
-                if let Some(shared) = shared {
-                    acc.sync_cutoff(shared);
+            if run_start.is_none()
+                && let ScanMask::Bitmap {
+                    bitmap,
+                    base,
+                    count,
+                } = seg.mask
+            {
+                if start >= end || count == 0 {
+                    return;
                 }
-                match seg.mask {
-                    ScanMask::Bitmap { .. } if run_start.is_none() => {
-                        let n = (end - pos).min(STREAM_BATCH_DOCS);
-                        let buf = &mut batch[..n];
-                        let lookahead = (end - pos).min(STREAM_BATCH_DOCS + GATHER_AHEAD);
-                        let ids = &mut id_buf[..lookahead];
-                        for (dst, &s) in ids.iter_mut().zip(&bm_u32[pos..pos + lookahead]) {
-                            *dst = s as usize;
-                        }
-                        if push_ids {
-                            seg.push_ids(acc, tier, prepared, ids, n, e_top, &mut vals);
-                            pos += n;
-                            continue;
-                        }
+                let lo = base as u32;
+                let hi = (base + seg.index.n_docs) as u32;
+                let slot_start = if start == 0 {
+                    lo
+                } else {
+                    bitmap
+                        .select((base_rank + start as u64) as u32)
+                        .unwrap_or(hi)
+                };
+                let slot_end = if end >= count {
+                    hi
+                } else {
+                    bitmap
+                        .select((base_rank + end as u64) as u32)
+                        .unwrap_or(hi)
+                };
+                let mut it = bitmap.range(slot_start..slot_end);
+                let mut buffered = 0usize;
+                loop {
+                    while buffered < STREAM_BATCH_DOCS + GATHER_AHEAD {
+                        let Some(s) = it.next() else { break };
+                        id_buf[buffered] = (s - lo) as usize;
+                        buffered += 1;
+                    }
+                    if buffered == 0 {
+                        break;
+                    }
+                    if let Some(shared) = shared {
+                        acc.sync_cutoff(shared);
+                    }
+                    let n = buffered.min(STREAM_BATCH_DOCS);
+                    let ids = &id_buf[..buffered];
+                    if push_ids {
+                        seg.push_ids(acc, tier, prepared, ids, n, e_top, &mut vals);
+                    } else {
                         let v_skip = lazy_v_skip::<M>(acc, e_max);
+                        let buf = &mut batch[..n];
                         rows.score_ids(
                             tier,
                             &prepared.codes,
@@ -447,43 +488,32 @@ impl VerifiedIndex {
                             buf,
                         );
                         map.push_range(acc, |j| seg.pos_base + ids[j], |j| ids[j], buf);
-                        pos += n;
                     }
-                    ScanMask::All | ScanMask::DeadMask { .. } | ScanMask::Bitmap { .. } => {
-                        let (doc_pos, count) = match run_start {
-                            Some(doc0) => (doc0 + pos, aligned_window(doc0 + pos, end - pos)),
-                            None => (pos, (end - pos).min(STREAM_BATCH_DOCS)),
-                        };
-                        if tile_reject {
-                            seg.push_tiles(acc, tier, prepared, doc_pos, count, e_top, &mut vals);
-                        } else {
-                            let buf = &mut batch[..count];
-                            seg.push_docs(acc, tier, prepared, doc_pos, buf);
-                        }
-                        pos += count;
-                    }
+                    let rem = buffered - n;
+                    id_buf.copy_within(n..buffered, 0);
+                    buffered = rem;
                 }
+                return;
+            }
+            let mut pos = start;
+            while pos < end {
+                if let Some(shared) = shared {
+                    acc.sync_cutoff(shared);
+                }
+                let (doc_pos, count) = match run_start {
+                    Some(doc0) => (doc0 + pos, aligned_window(doc0 + pos, end - pos)),
+                    None => (pos, (end - pos).min(STREAM_BATCH_DOCS)),
+                };
+                if tile_reject {
+                    seg.push_tiles(acc, tier, prepared, doc_pos, count, e_top, &mut vals);
+                } else {
+                    let buf = &mut batch[..count];
+                    seg.push_docs(acc, tier, prepared, doc_pos, buf);
+                }
+                pos += count;
             }
         };
         let acc = if let Some(chunk_size) = single_chunk_size(segs, threads, scan_len) {
-            let par_u32: Vec<Vec<u32>> = segs
-                .iter()
-                .zip(&bm_run)
-                .map(|(seg, &run)| match seg.mask {
-                    ScanMask::Bitmap {
-                        bitmap,
-                        base,
-                        count,
-                    } if run.is_none() => {
-                        let lo = base as u32;
-                        let hi = (base + seg.index.n_docs) as u32;
-                        let mut v = Vec::with_capacity(count);
-                        v.extend(bitmap.range(lo..hi).map(|s| s - lo));
-                        v
-                    }
-                    _ => Vec::new(),
-                })
-                .collect();
             let n_chunks = scan_len.div_ceil(chunk_size);
             let shared = AtomicI64::new(i64::MIN);
             (0..n_chunks)
@@ -495,11 +525,11 @@ impl VerifiedIndex {
                             scan_range(
                                 &segs[si],
                                 bm_run[si],
+                                bm_base_rank[si],
                                 &mut acc,
                                 start,
                                 end,
                                 Some(&shared),
-                                &par_u32[si],
                             );
                         }
                         acc
@@ -514,66 +544,16 @@ impl VerifiedIndex {
                 )
         } else {
             let mut acc = StreamingTopK::new(eff_k, m);
-            let mut batch = [(0i64, 0u64); STREAM_BATCH_DOCS];
-            let mut id_buf = [0usize; STREAM_BATCH_DOCS + GATHER_AHEAD];
-            for (seg, &run) in segs.iter().zip(&bm_run) {
-                if run.is_none()
-                    && let ScanMask::Bitmap {
-                        bitmap,
-                        base,
-                        count,
-                    } = seg.mask
-                {
-                    if count == 0 {
-                        continue;
-                    }
-                    let map = &seg.maps[0];
-                    let (max_r, max_dh) = seg.index.max_rd();
-                    let e_max = u128::from(prepared.q_res_l2) * u128::from(max_dh)
-                        + u128::from(prepared.q_l2) * u128::from(max_r);
-                    let lo = base as u32;
-                    let hi = (base + seg.index.n_docs) as u32;
-                    let e_top = i64::try_from(e_max).unwrap_or(i64::MAX);
-                    let push_ids = M::PUSH_IDS_ONE && e_top < E_MAX_LIMIT;
-                    let mut vals = [0i64; STREAM_BATCH_DOCS];
-                    let mut it = bitmap.range(lo..hi);
-                    let mut buffered = 0usize;
-                    loop {
-                        while buffered < STREAM_BATCH_DOCS + GATHER_AHEAD {
-                            let Some(s) = it.next() else { break };
-                            id_buf[buffered] = (s - lo) as usize;
-                            buffered += 1;
-                        }
-                        if buffered == 0 {
-                            break;
-                        }
-                        let n = buffered.min(STREAM_BATCH_DOCS);
-                        let ids = &id_buf[..buffered];
-                        if push_ids {
-                            let acc = &mut acc;
-                            seg.push_ids(acc, tier, prepared, ids, n, e_top, &mut vals);
-                            id_buf.copy_within(n..buffered, 0);
-                            buffered -= n;
-                            continue;
-                        }
-                        let v_skip = lazy_v_skip::<M>(&acc, e_max);
-                        let buf = &mut batch[..n];
-                        seg.index.rows.view().score_ids(
-                            tier,
-                            &prepared.codes,
-                            seg.index.max_rd().1,
-                            v_skip,
-                            ids,
-                            buf,
-                        );
-                        map.push_range(&mut acc, |j| seg.pos_base + ids[j], |j| ids[j], buf);
-                        let rem = buffered - n;
-                        id_buf.copy_within(n..buffered, 0);
-                        buffered = rem;
-                    }
-                } else {
-                    scan_range(seg, run, &mut acc, 0, seg.scan_len(), None, &[]);
-                }
+            for (si, (seg, &run)) in segs.iter().zip(&bm_run).enumerate() {
+                scan_range(
+                    seg,
+                    run,
+                    bm_base_rank[si],
+                    &mut acc,
+                    0,
+                    seg.scan_len(),
+                    None,
+                );
             }
             acc
         };
