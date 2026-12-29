@@ -114,22 +114,27 @@ impl ChunkedBitset {
         *self = Self::new();
     }
 
-    /// Bits `pos..pos + out.len()` (within `len`) into `out`, one word at a time.
+    /// Bits `pos..pos + count` (`count <= 128`, within `len`) packed in the low `count` bits of a
+    /// `u128` (upper bits zero).
     #[inline]
-    pub(crate) fn copy_window(&self, pos: usize, out: &mut [bool]) {
-        debug_assert!(pos + out.len() <= self.len);
+    pub(crate) fn copy_bits_128(&self, pos: usize, count: usize) -> u128 {
+        debug_assert!(count <= 128 && pos + count <= self.len);
+        let mut out = 0u128;
         let mut i = pos;
-        let mut o = 0;
-        while o < out.len() {
-            let mut w = self.chunks[i / CHUNK_BITS][(i % CHUNK_BITS) / 64] >> (i % 64);
-            let n = (64 - i % 64).min(out.len() - o);
-            for dst in &mut out[o..o + n] {
-                *dst = w & 1 == 1;
-                w >>= 1;
-            }
-            i += n;
-            o += n;
+        let mut shift = 0usize;
+        while shift < count {
+            let w = self.chunks[i / CHUNK_BITS][(i % CHUNK_BITS) / 64] >> (i % 64);
+            let take = (64 - i % 64).min(count - shift);
+            let mask = if take == 64 {
+                u64::MAX
+            } else {
+                (1u64 << take) - 1
+            };
+            out |= u128::from(w & mask) << shift;
+            i += take;
+            shift += take;
         }
+        out
     }
 
     /// Set bits among `range` (within `len`).
@@ -192,12 +197,17 @@ mod tests {
         assert_eq!(b.count_ones(), a.count_ones());
         assert!(Arc::ptr_eq(&a.chunks[2], &b.chunks[2]));
         assert!(!Arc::ptr_eq(&a.chunks[1], &b.chunks[1]));
-        let mut w = [false; 9];
-        b.copy_window(4995, &mut w);
+        let bits = b.copy_bits_128(4995, 9);
+        let w: [bool; 9] = std::array::from_fn(|j| (bits >> j) & 1 == 1);
         assert_eq!(
             w,
             [false, false, false, true, false, true, false, false, false]
         );
+        // Crosses both a 64-bit word boundary and a 4096-bit chunk boundary.
+        let cross = b.copy_bits_128(4080, 128);
+        for j in 0..128 {
+            assert_eq!((cross >> j) & 1 == 1, b.get(4080 + j));
+        }
         assert_eq!(
             b.count_ones_range(4990..5010),
             b.iter().skip(4990).take(20).filter(|&x| x).count()

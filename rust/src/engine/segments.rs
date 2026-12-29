@@ -334,7 +334,7 @@ mod tests {
             _acc: &mut StreamingTopK,
             _pos0: usize,
             _doc0: usize,
-            _dead: Option<&[bool]>,
+            _dead: Option<&[u16]>,
             _vals: &[i64],
             _top: impl Fn(usize) -> i64,
             _e_max: i64,

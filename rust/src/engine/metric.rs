@@ -81,19 +81,19 @@ pub(crate) trait ScoreMap: Sync {
     const PUSH_IDS_BATCH: bool = false;
     /// Push docs `doc0..doc0 + vals.len()` (`doc0` a multiple of `TILE_DOCS`, at most
     /// `BOUND_DOCS` docs) at positions `pos0..` from their Stage-1 centres `vals`, except those
-    /// with `dead[j]`. `top(t)` is at least every centre of tile `t`. With `TILE_REJECT`, a tile
-    /// is dropped on `top(t)` when `e_max`, at least every error bound, shows that `acc` drops
-    /// every doc. The test may use any earlier cutoff of the scan: `acc` never lowers its cutoff,
-    /// so a tile below it stays below (Lean `cosine_tile_drop_is_push`,
-    /// `block_drop_is_push_later`). `errs_of(d, out)` writes the error bounds of docs
-    /// `d..d + out.len()`.
+    /// whose bit in `dead[t]` (`t = j / TILE_DOCS`, bit `j % TILE_DOCS`) is set. `top(t)` is at
+    /// least every centre of tile `t`. With `TILE_REJECT`, a tile is dropped on `top(t)` when
+    /// `e_max`, at least every error bound, shows that `acc` drops every doc. The test may use any
+    /// earlier cutoff of the scan: `acc` never lowers its cutoff, so a tile below it stays below
+    /// (Lean `cosine_tile_drop_is_push`, `block_drop_is_push_later`). `errs_of(d, out)` writes the
+    /// error bounds of docs `d..d + out.len()`.
     #[allow(clippy::too_many_arguments)]
     fn push_tiles(
         &self,
         acc: &mut StreamingTopK,
         pos0: usize,
         doc0: usize,
-        dead: Option<&[bool]>,
+        dead: Option<&[u16]>,
         vals: &[i64],
         top: impl Fn(usize) -> i64,
         e_max: i64,
@@ -135,23 +135,28 @@ pub(crate) trait ScoreMap: Sync {
         }
     }
     /// Map and push one contiguous tile window: `buf[j]` is doc `doc0 + j` at position
-    /// `pos0 + j`, skipped when `dead[j]`.
+    /// `pos0 + j`, skipped when bit `j % TILE_DOCS` of `dead[j / TILE_DOCS]` is set.
     #[inline(always)]
     fn push_range_masked(
         &self,
         acc: &mut StreamingTopK,
         pos0: usize,
         doc0: usize,
-        dead: &[bool],
+        dead: &[u16],
         buf: &[(i64, u64)],
     ) {
-        debug_assert_eq!(dead.len(), buf.len());
-        for (j, (&is_dead, &(v, e))) in dead.iter().zip(buf.iter()).enumerate() {
-            if is_dead {
+        debug_assert_eq!(dead.len(), buf.len().div_ceil(TILE_DOCS));
+        for (t, (&mask, tile)) in dead.iter().zip(buf.chunks(TILE_DOCS)).enumerate() {
+            if mask == u16::MAX {
                 continue;
             }
-            let (v, e) = self.stage(doc0 + j, v, e);
-            acc.push(pos0 + j, v, e);
+            let at = t * TILE_DOCS;
+            let live = u32::from(!mask) & ((1u32 << tile.len()) - 1);
+            for lane in set_bits(live) {
+                let (v, e) = tile[lane];
+                let (v, e) = self.stage(doc0 + at + lane, v, e);
+                acc.push(pos0 + at + lane, v, e);
+            }
         }
     }
 }
@@ -199,7 +204,7 @@ impl ScoreMap for Identity {
         acc: &mut StreamingTopK,
         pos0: usize,
         doc0: usize,
-        dead: Option<&[bool]>,
+        dead: Option<&[u16]>,
         vals: &[i64],
         top: impl Fn(usize) -> i64,
         e_max: i64,
@@ -208,6 +213,10 @@ impl ScoreMap for Identity {
         let thresh = acc.cosine_lazy_v_thresh(e_max as u128);
         let tiles = 0..vals.len().div_ceil(TILE_DOCS);
         for t in set_bits(tiles.fold(0, |m, t| m | u32::from(top(t) >= thresh) << t)) {
+            let dead_mask = dead.map_or(0u16, |d| d[t]);
+            if dead_mask == u16::MAX {
+                continue;
+            }
             let at = t * TILE_DOCS;
             let tile = &vals[at..vals.len().min(at + TILE_DOCS)];
             let mut errs = [0u64; TILE_DOCS];
@@ -219,10 +228,8 @@ impl ScoreMap for Identity {
             let lanes = lanes.fold(0u32, |m, (lane, (&v, &e))| {
                 m | u32::from(v + e as i64 >= cut) << lane
             });
-            for lane in set_bits(lanes) {
-                if !dead.is_some_and(|d| d[at + lane]) {
-                    acc.push(pos0 + at + lane, tile[lane], errs[lane]);
-                }
+            for lane in set_bits(lanes & !u32::from(dead_mask)) {
+                acc.push(pos0 + at + lane, tile[lane], errs[lane]);
             }
         }
     }
@@ -405,7 +412,7 @@ impl<const L2: bool> ScoreMap for IntMap<'_, L2> {
         acc: &mut StreamingTopK,
         pos0: usize,
         doc0: usize,
-        dead: Option<&[bool]>,
+        dead: Option<&[u16]>,
         vals: &[i64],
         top: impl Fn(usize) -> i64,
         e_max: i64,
@@ -432,15 +439,19 @@ impl<const L2: bool> ScoreMap for IntMap<'_, L2> {
                     continue;
                 }
             }
+            let dead_mask = dead.map_or(0u16, |d| d[t]);
+            if dead_mask == u16::MAX {
+                continue;
+            }
             let mut errs = [0u64; TILE_DOCS];
             let errs = &mut errs[..tile.len()];
             errs_of(doc0 + at, errs);
             let recs = &self.recs[doc0 + at..][..tile.len()];
             for (lane, ((&v, &e), &rec)) in tile.iter().zip(&*errs).zip(recs).enumerate() {
-                let j = at + lane;
-                if dead.is_some_and(|d| d[j]) {
+                if (dead_mask >> lane) & 1 != 0 {
                     continue;
                 }
+                let j = at + lane;
                 let c = acc.running_cutoff();
                 if c != cut {
                     cut = c;
@@ -926,7 +937,7 @@ impl<S: SparseScores> ScoreMap for HybridMap<S> {
         acc: &mut StreamingTopK,
         pos0: usize,
         doc0: usize,
-        dead: Option<&[bool]>,
+        dead: Option<&[u16]>,
         vals: &[i64],
         top: impl Fn(usize) -> i64,
         e_max: i64,
@@ -946,14 +957,18 @@ impl<S: SparseScores> ScoreMap for HybridMap<S> {
             if cut != i64::MIN && self.skips_tile(top(t) + e_max, s_max, tau) {
                 continue;
             }
+            let dead_mask = dead.map_or(0u16, |d| d[t]);
+            if dead_mask == u16::MAX {
+                continue;
+            }
             let mut errs = [0u64; TILE_DOCS];
             let errs = &mut errs[..tile.len()];
             errs_of(doc0 + at, errs);
             for (lane, (&v, &e)) in tile.iter().zip(&*errs).enumerate() {
-                let j = at + lane;
-                if dead.is_some_and(|d| d[j]) {
+                if (dead_mask >> lane) & 1 != 0 {
                     continue;
                 }
+                let j = at + lane;
                 let c = acc.running_cutoff();
                 if c != cut {
                     cut = c;
@@ -1528,7 +1543,7 @@ mod tests {
                 acc.sync_cutoff(&shared);
                 if M::TILE_REJECT && at.is_multiple_of(TILE_DOCS) && rng.below(4) != 0 {
                     let vals: Vec<i64> = scores[at..to].iter().map(|s| s.0).collect();
-                    let dead = vec![false; to - at];
+                    let dead = vec![0u16; (to - at).div_ceil(TILE_DOCS)];
                     let e_max = scores.iter().map(|s| s.1).max().unwrap() as i64;
                     let dead = masked.then_some(&dead[..]);
                     let tops = tops_of(&vals);
@@ -1547,7 +1562,7 @@ mod tests {
                         },
                     );
                 } else if masked {
-                    let dead = vec![false; to - at];
+                    let dead = vec![0u16; (to - at).div_ceil(TILE_DOCS)];
                     map.push_range_masked(&mut acc, at, at, &dead, &scores[at..to]);
                 } else {
                     map.push_range(&mut acc, |j| at + j, |j| at + j, &scores[at..to]);
@@ -1741,6 +1756,24 @@ mod tests {
 
     type BothWays = ([(Vec<(usize, i64)>, Vec<usize>, i64, i64, usize); 3], usize);
 
+    fn pack_dead(dead: &[bool]) -> Vec<u16> {
+        dead.chunks(TILE_DOCS)
+            .map(|chunk| {
+                let mut m = if chunk.len() < TILE_DOCS {
+                    u16::MAX << chunk.len()
+                } else {
+                    0u16
+                };
+                for (i, &d) in chunk.iter().enumerate() {
+                    if d {
+                        m |= 1u16 << i;
+                    }
+                }
+                m
+            })
+            .collect()
+    }
+
     fn scan_both_ways<M: ScoreMap>(map: &M, c: &TileCase, window: usize) -> BothWays {
         let n = c.recs.len();
         let live = c.dead.iter().filter(|d| !**d).count();
@@ -1751,13 +1784,13 @@ mod tests {
         let (mut tiles, mut every) = (StreamingTopK::new(k, live), StreamingTopK::new(k, live));
         for at in (0..n).step_by(window) {
             let to = (at + window).min(n);
-            let (dead, vals) = (&c.dead[at..to], &vals[at..to]);
+            let (dead, vals) = (pack_dead(&c.dead[at..to]), &vals[at..to]);
             let tops = tops_of(vals);
             map.push_tiles(
                 &mut tiles,
                 at,
                 at,
-                Some(dead),
+                Some(&dead),
                 vals,
                 |t| tops[t],
                 e_max,
@@ -1973,11 +2006,12 @@ mod tests {
             for at in (0..n).step_by(BOUND_DOCS) {
                 let to = (at + BOUND_DOCS).min(n);
                 let tops = tops_of(&vals[at..to]);
+                let dead = pack_dead(&dead[at..to]);
                 m.push_tiles(
                     acc,
                     at,
                     at,
-                    Some(&dead[at..to]),
+                    Some(&dead),
                     &vals[at..to],
                     |t| tops[t],
                     e_max,

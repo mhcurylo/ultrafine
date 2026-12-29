@@ -61,25 +61,33 @@ impl ScanMask<'_> {
     }
 }
 
-/// Dead flags of docs `pos..pos + count` (slots `base + pos..`): deleted or expired.
+/// Per-tile `u16` dead bitmasks of docs `pos..pos + count` (slots `base + pos..`): bit `l` of
+/// element `t` is set when doc `t * TILE_DOCS + l` is deleted, expired, or past `count`.
+/// Returns `(masks, all_dead)` where `all_dead` is true when every doc in the window is dead.
 #[inline]
-fn window_dead_mask<'a>(
+fn window_dead_mask(
     tombstones: &ChunkedBitset,
     base: usize,
     expired: Option<&RoaringBitmap>,
     pos: usize,
     count: usize,
-    scratch: &'a mut [bool; STREAM_BATCH_DOCS],
-) -> &'a [bool] {
-    let dst = &mut scratch[..count];
+) -> ([u16; STREAM_BATCH_DOCS / TILE_DOCS], bool) {
     let lo = base + pos;
-    tombstones.copy_window(lo, dst);
+    let mut bits = tombstones.copy_bits_128(lo, count);
     if let Some(exp) = expired {
         for slot in exp.range(lo as u32..(lo + count) as u32) {
-            dst[slot as usize - lo] = true;
+            bits |= 1u128 << (slot as usize - lo);
         }
     }
-    dst
+    if count < STREAM_BATCH_DOCS {
+        bits |= !0u128 << count;
+    }
+    let all_dead = bits == !0u128;
+    let mut out = [0u16; STREAM_BATCH_DOCS / TILE_DOCS];
+    for (i, dst) in out.iter_mut().enumerate() {
+        *dst = (bits >> (i * TILE_DOCS)) as u16;
+    }
+    (out, all_dead)
 }
 
 /// Pass 1 runs inline below this many candidates.
@@ -211,28 +219,31 @@ impl<M: ScoreMap> Seg<'_, M> {
         pos: usize,
         count: usize,
         e_max: i64,
-        (vals, dead): (
-            &mut [i64; STREAM_BATCH_DOCS],
-            &mut [bool; STREAM_BATCH_DOCS],
-        ),
+        vals: &mut [i64; STREAM_BATCH_DOCS],
     ) {
-        let vals = &mut vals[..count];
-        self.index
-            .rows
-            .view()
-            .values(tier, &prepared.codes, self.index.max_rd().1, pos, vals);
-        let tops = tile_tops(tier, vals);
+        let dead_buf;
         let dead = match self.mask {
             ScanMask::DeadMask {
                 tombstones,
                 base,
                 expired,
                 ..
-            } => Some(window_dead_mask(
-                tombstones, base, expired, pos, count, dead,
-            )),
+            } => {
+                let (masks, all_dead) = window_dead_mask(tombstones, base, expired, pos, count);
+                if all_dead {
+                    return;
+                }
+                dead_buf = masks;
+                Some(&dead_buf[..count.div_ceil(TILE_DOCS)])
+            }
             _ => None,
         };
+        let vals = &mut vals[..count];
+        self.index
+            .rows
+            .view()
+            .values(tier, &prepared.codes, self.index.max_rd().1, pos, vals);
+        let tops = tile_tops(tier, vals);
         let at = self.pos_base + pos;
         let errs = |d: usize, out: &mut [u64]| self.index.stage1_errs(prepared, d, out);
         self.maps[0].push_tiles(acc, at, pos, dead, vals, |t| tops[t], e_max, errs);
@@ -272,13 +283,8 @@ impl<M: ScoreMap> Seg<'_, M> {
         prepared: &PreparedQuery,
         pos: usize,
         buf: &mut [(i64, u64)],
-        dead: &mut [bool; STREAM_BATCH_DOCS],
     ) {
         let count = buf.len();
-        self.index
-            .rows
-            .view()
-            .score(tier, &prepared.codes, self.index.max_rd().1, pos, buf);
         let at = self.pos_base + pos;
         if let ScanMask::DeadMask {
             tombstones,
@@ -287,9 +293,20 @@ impl<M: ScoreMap> Seg<'_, M> {
             ..
         } = self.mask
         {
-            let dead = window_dead_mask(tombstones, base, expired, pos, count, dead);
-            self.maps[0].push_range_masked(acc, at, pos, dead, buf);
+            let (dead, all_dead) = window_dead_mask(tombstones, base, expired, pos, count);
+            if all_dead {
+                return;
+            }
+            self.index
+                .rows
+                .view()
+                .score(tier, &prepared.codes, self.index.max_rd().1, pos, buf);
+            self.maps[0].push_range_masked(acc, at, pos, &dead[..count.div_ceil(TILE_DOCS)], buf);
         } else {
+            self.index
+                .rows
+                .view()
+                .score(tier, &prepared.codes, self.index.max_rd().1, pos, buf);
             self.maps[0].push_range(acc, |j| at + j, |j| pos + j, buf);
         }
     }
@@ -397,7 +414,6 @@ impl VerifiedIndex {
                 + u128::from(prepared.q_l2) * u128::from(max_r);
             let mut batch = [(0i64, 0u64); STREAM_BATCH_DOCS];
             let mut vals = [0i64; STREAM_BATCH_DOCS];
-            let mut dead_scratch = [false; STREAM_BATCH_DOCS];
             let mut id_buf = [0usize; STREAM_BATCH_DOCS + GATHER_AHEAD];
             let e_top = i64::try_from(e_max).unwrap_or(i64::MAX);
             let fits = e_top < E_MAX_LIMIT;
@@ -439,11 +455,10 @@ impl VerifiedIndex {
                             None => (pos, (end - pos).min(STREAM_BATCH_DOCS)),
                         };
                         if tile_reject {
-                            let bufs = (&mut vals, &mut dead_scratch);
-                            seg.push_tiles(acc, tier, prepared, doc_pos, count, e_top, bufs);
+                            seg.push_tiles(acc, tier, prepared, doc_pos, count, e_top, &mut vals);
                         } else {
                             let buf = &mut batch[..count];
-                            seg.push_docs(acc, tier, prepared, doc_pos, buf, &mut dead_scratch);
+                            seg.push_docs(acc, tier, prepared, doc_pos, buf);
                         }
                         pos += count;
                     }
@@ -646,7 +661,6 @@ impl VerifiedIndex {
             let run = bm_run[si];
             let bm_ids = (!bm_u32[si].is_empty()).then_some(bm_u32[si].as_slice());
             let max_rd = seg.index.max_rd();
-            let mut dead_scratch = [false; STREAM_BATCH_DOCS];
             let mut id_buf = [0usize; STREAM_BATCH_DOCS + GATHER_AHEAD];
             let mut pos = start;
             while pos < end {
@@ -657,20 +671,23 @@ impl VerifiedIndex {
                 } else {
                     (pos, (end - pos).min(STREAM_BATCH_DOCS))
                 };
+                let dead_buf;
                 let dead = match seg.mask {
                     ScanMask::DeadMask {
                         tombstones,
                         base,
                         expired,
                         ..
-                    } => Some(window_dead_mask(
-                        tombstones,
-                        base,
-                        expired,
-                        pos,
-                        count,
-                        &mut dead_scratch,
-                    )),
+                    } => {
+                        let (masks, all_dead) =
+                            window_dead_mask(tombstones, base, expired, pos, count);
+                        if all_dead {
+                            pos += count;
+                            continue;
+                        }
+                        dead_buf = masks;
+                        Some(&dead_buf[..count.div_ceil(TILE_DOCS)])
+                    }
                     ScanMask::All | ScanMask::Bitmap { .. } => None,
                 };
                 let ids: Option<&[usize]> = if let Some(bm) = bm_ids {
