@@ -27,13 +27,11 @@ ultrafine returns the same ids, in the same order, with the same score bits, for
 
 ## That sounds great! Should I use ultrafine in production?
 
-If you are feeling adventurous!
+If you are feeling adventurous, go for it!
 
-ultrafine-vec is a fresh, single-maintainer database built as an experiment in full AI codegen under tight mechanical constraints (zero-axiom Lean 4 proofs, brute-force oracles, cross-CPU determinism checks, good test coverage with prop tests).
+`ultrafine-vec` is a freshly cooked, single-maintainer database and a foray into full AI codegen under tight mechanical constraints (zero-axiom Lean 4 proofs, brute-force oracles, cross-CPU determinism checks, extensive component and property tests). Its bus factor is ONE.
 
-It is a great fit for speeding up your test suite or running a low-memory store for a side project or local Rig setup.
-
-If you do take it to production, give me a shout—I'm happy to fix bugs or build out a feature — just be ready to fork, because the bus factor here is 1.
+If you do take it to production, give me a shout—I'm happy to fix bugs and build out features you may need.
 
 ## Install
 
@@ -321,21 +319,19 @@ During `0.x`, on-disk store formats may change between minor releases. A build r
 
 ## Development methodology
 
-ultrafine started from attempts to formalize basic intuitions behind Brian Rotman's ultrafinitist arithmetic (the `blurLt` Lean 4 toy model, kept in the repo as a fossil) and asking AI, 'what is it good for?'.
+ultrafine started from attempts to formalize basic intuitions behind Brian Rotman's ultrafinitist arithmetic (the `blurLt` Lean 4 toy model, kept in the repo as a fossil) and asking AI, 'what is it good for?'
 
-The engine uses Fishburn interval orders and integer Cauchy–Schwarz bounds to prove that pruning INT8 candidates cannot drop an exact INT16 top-k result. All Lean 4 proofs live in zero-axiom `Nat`/`Int` rather than `ℝ`. They are about models of the algorithms, not the Rust code itself: tests connect the two.
+Pruning uses Fishburn interval orders and integer Cauchy–Schwarz bounds, with Lean 4 proofs showing it cannot drop an exact INT16 top-k result. All Lean 4 proofs live in zero-axiom `Nat`/`Int` rather than `ℝ`. They are about models of the algorithms, not the Rust code itself: tests connect the two.
 
 Unsafe SIMD kernels are property-tested against scalar code, and the engine is differentially tested against the compiled Lean 4 oracle (`ultrafine-guard`), alongside component tests. There are no mocked unit tests for core behavior, as LLM-written mocks are slop.
 
-Everything—specs, proofs, code, tests and most of the documentation—is AI-generated under these constraints. Before releases, an uncanny number of adversarial LLM reviews are run against the code, tests and benchmark results.
+Everything—specs, proofs, code, tests and most of the documentation—is AI-generated under tight constraints. Before releases, an uncanny number of adversarial LLM reviews are run against the code, tests and benchmark results.
 
 API decisions are led by the frameworks' own contract test suites, strict typing and human taste.
 
 Determinism is verified across platforms by component tests via golden hashes.
 
-Design decisions—marked `PROPOSED | ACCEPTED | IMPLEMENTED | TABLED | KILLED | REJECTED`—live in an append-only log in [DECISIONS.md](https://github.com/mhcurylo/ultrafine/blob/main/DECISIONS.md) to keep memory of why things are how they are, and why other things are not.
-
-Most of the branches behind killed experiments are kept in the repo for documentation.
+Design decisions—marked `PROPOSED | ACCEPTED | IMPLEMENTED | TABLED | KILLED | REJECTED`—live in an append-only log in [DECISIONS.md](https://github.com/mhcurylo/ultrafine/blob/main/DECISIONS.md) to keep memory of why things are how they are, and why other things are not. Most of the branches behind killed experiments are kept in the repo for documentation.
 
 The benches are kept as fair as humanly possible, but god, is benchmarking hard.
 
