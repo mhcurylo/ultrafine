@@ -454,9 +454,7 @@ impl VerifiedIndex {
                 let slot_end = if end >= count {
                     hi
                 } else {
-                    bitmap
-                        .select((base_rank + end as u64) as u32)
-                        .unwrap_or(hi)
+                    bitmap.select((base_rank + end as u64) as u32).unwrap_or(hi)
                 };
                 let mut it = bitmap.range(slot_start..slot_end);
                 let mut buffered = 0usize;
@@ -1016,6 +1014,121 @@ mod tests {
                 assert!(empty_r.hits.is_empty());
                 assert_eq!(empty_r.postings_scored, 0);
             }
+        }
+    }
+
+    /// Without `TILE_REJECT`, `DeadMask` skips all-dead 128-doc windows (`push_docs` and batch
+    /// scan) and all-dead 16-doc tiles (`push_range_masked`), matching `Identity` with
+    /// `TILE_REJECT` on both single-query and batched scans.
+    #[test]
+    fn dead_mask_without_tile_reject_skips_dead_windows_and_tiles() {
+        struct Plain;
+        impl ScoreMap for Plain {
+            const IDENTITY: bool = true;
+            fn push_tiles(
+                &self,
+                acc: &mut StreamingTopK,
+                pos0: usize,
+                doc0: usize,
+                dead: Option<&[u16]>,
+                vals: &[i64],
+                top: impl Fn(usize) -> i64,
+                e_max: i64,
+                errs_of: impl Fn(usize, &mut [u64]),
+            ) {
+                Identity.push_tiles(acc, pos0, doc0, dead, vals, top, e_max, errs_of);
+            }
+            fn stage(&self, _doc: usize, v: i64, e: u64) -> (i64, u64) {
+                (v, e)
+            }
+            fn exact(&self, _doc: usize, dot: i64) -> i128 {
+                i128::from(dot)
+            }
+        }
+        assert_eq!(Plain.exact(0, 5), 5);
+        Plain.push_tiles(
+            &mut StreamingTopK::new(1, 1),
+            0,
+            0,
+            None,
+            &[],
+            |_| 0,
+            0,
+            |_, _| {},
+        );
+
+        const N: usize = 300;
+        const DIM: usize = 16;
+        let mut raw = Vec::with_capacity(N * DIM);
+        for i in 0..N {
+            for j in 0..DIM {
+                raw.push((((i * 31 + j * 17) % 200) as i16) * 100 - 10_000);
+            }
+        }
+        let index = VerifiedIndex::from_i16_in_memory(DIM, raw).unwrap();
+        // Full 128-doc dead window [0..128), full 16-doc dead tile [128..144), scattered dead.
+        let mut dead_bits = vec![false; N];
+        dead_bits[..144].fill(true);
+        for d in [150, 200, 250] {
+            dead_bits[d] = true;
+        }
+        let tombstones = ChunkedBitset::from_bools(&dead_bits);
+        let visible = N - tombstones.count_ones();
+        let mask = ScanMask::DeadMask {
+            tombstones: &tombstones,
+            base: 0,
+            expired: None,
+            visible_count: visible,
+        };
+        let tier = SimdTier::detect();
+        let qs: Vec<PreparedQuery> = (0..2)
+            .map(|q| {
+                let v: Vec<i16> = (0..DIM)
+                    .map(|j| (((q * 13 + j * 29) % 200) as i16) * 100 - 10_000)
+                    .collect();
+                index.prepare_query(&v)
+            })
+            .collect();
+        let seg_plain = Seg {
+            index: &index,
+            mask,
+            maps: &[Plain, Plain],
+            pos_base: 0,
+            doc_base: 0,
+        };
+        let seg_id = Seg {
+            index: &index,
+            mask,
+            maps: &[Identity, Identity],
+            pos_base: 0,
+            doc_base: 0,
+        };
+        let got_one = VerifiedIndex::scan_segments(&[seg_plain], &qs[0], tier, 10, visible, INLINE);
+        let want_one = VerifiedIndex::scan_segments(&[seg_id], &qs[0], tier, 10, visible, INLINE);
+        assert_eq!(got_one.sure_winners, want_one.sure_winners);
+        assert_eq!(got_one.boundary, want_one.boundary);
+
+        let seg_plain_b = Seg {
+            index: &index,
+            mask,
+            maps: &[Plain, Plain],
+            pos_base: 0,
+            doc_base: 0,
+        };
+        let seg_id_b = Seg {
+            index: &index,
+            mask,
+            maps: &[Identity, Identity],
+            pos_base: 0,
+            doc_base: 0,
+        };
+        let got_b =
+            VerifiedIndex::scan_segments_batch(&[seg_plain_b], &qs, tier, 10, visible, INLINE);
+        let want_b =
+            VerifiedIndex::scan_segments_batch(&[seg_id_b], &qs, tier, 10, visible, INLINE);
+        for (g, w) in got_b.iter().zip(&want_b) {
+            assert_eq!(g.sure_winners, w.sure_winners);
+            assert_eq!(g.boundary, w.boundary);
         }
     }
 }
