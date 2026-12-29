@@ -728,17 +728,25 @@ unsafe fn batch_p<const P: usize>(
             );
             // A short last step repeats its last doc, leaving `tile_max` exact.
             let last = count - 1 - j;
-            for d in 0..DOCS {
-                let (id, next) = match docs {
-                    Docs::From(s) => (s + j + d.min(last), s + j + d + docs_ahead),
-                    Docs::Ids(ids) => (ids[j + d.min(last)], hinted(ids, j + d + 2 * DOCS)),
-                };
-                (c[d], m[d]) = rows.at(id);
-                let (pc, pm) = rows.at(next);
-                ahead[d] = pc;
-                hint_metas(pm, nm);
-                // The values may start inside a line.
-                hint_l2(pm.wrapping_add(nm - 1).cast());
+            match docs {
+                Docs::From(s) => {
+                    let (pc0, pm0) = rows.at(s + j + docs_ahead);
+                    hint_metas(pm0, DOCS * nm);
+                    for d in 0..DOCS {
+                        (c[d], m[d]) = rows.at(s + j + d.min(last));
+                        ahead[d] = pc0.wrapping_add(d * nc);
+                    }
+                }
+                Docs::Ids(ids) => {
+                    for d in 0..DOCS {
+                        (c[d], m[d]) = rows.at(ids[j + d.min(last)]);
+                        let (pc, pm) = rows.at(hinted(ids, j + d + 2 * DOCS));
+                        ahead[d] = pc;
+                        hint_metas(pm, nm);
+                        // The values may start inside a line.
+                        hint_l2(pm.wrapping_add(nm - 1).cast());
+                    }
+                }
             }
             // SAFETY: the pointers are those of docs, and `j + 4 <= MAX_DOCS`, a multiple of 4.
             let step_max = unsafe { four::<P>(ng, c, m, ahead, t.as_ptr(), j, vals) };
