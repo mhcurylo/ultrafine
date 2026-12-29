@@ -9,6 +9,7 @@
 //! What this layer does not see (`writev`, `copy_file_range`, a writable mapping) would make the
 //! log differ from the directory: [`Recording::stop`] compares the two.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::fs;
@@ -127,8 +128,68 @@ struct State {
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
-fn state() -> MutexGuard<'static, Option<State>> {
-    STATE.lock().unwrap_or_else(PoisonError::into_inner)
+thread_local! {
+    static IN_HOOK: Cell<usize> = const { Cell::new(0) };
+}
+
+struct ReentryGuard(bool);
+
+impl ReentryGuard {
+    fn enter() -> Self {
+        let entered = IN_HOOK.try_with(|depth| depth.set(depth.get() + 1)).is_ok();
+        Self(entered)
+    }
+
+    fn try_enter() -> Option<Self> {
+        IN_HOOK
+            .try_with(|depth| {
+                let d = depth.get();
+                if d > 0 {
+                    None
+                } else {
+                    depth.set(1);
+                    Some(Self(true))
+                }
+            })
+            .ok()
+            .flatten()
+    }
+}
+
+impl Drop for ReentryGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            let _ = IN_HOOK.try_with(|depth| depth.set(depth.get() - 1));
+        }
+    }
+}
+
+/// Holds `STATE` while suppressing recursive syscall interception on the calling thread (e.g. a
+/// panic writing to stderr while `STATE` is locked). Field order unlocks `STATE` before clearing
+/// the re-entrancy depth.
+struct StateGuard {
+    guard: MutexGuard<'static, Option<State>>,
+    _reentry: ReentryGuard,
+}
+
+impl std::ops::Deref for StateGuard {
+    type Target = Option<State>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.guard
+    }
+}
+
+impl std::ops::DerefMut for StateGuard {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.guard
+    }
+}
+
+fn state() -> StateGuard {
+    let _reentry = ReentryGuard::enter();
+    let guard = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+    StateGuard { guard, _reentry }
 }
 
 /// Records calls under one directory until it is stopped or dropped.
@@ -335,15 +396,17 @@ macro_rules! real {
     }};
 }
 
-/// The state, or a return of `None` (pass the call through) while nothing is recorded.
+/// The state, or a return of `None` (pass the call through) while nothing is recorded or this
+/// thread is already inside a hook or `Recording` operation.
 macro_rules! tracked {
-    () => {
-        if ACTIVE.load(Ordering::SeqCst) {
-            state()
-        } else {
+    () => {{
+        if !ACTIVE.load(Ordering::SeqCst) {
             return None;
         }
-    };
+        let _reentry = ReentryGuard::try_enter()?;
+        let guard = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+        StateGuard { guard, _reentry }
+    }};
 }
 
 fn on_write(fd: c_int, buf: *const c_void, n: usize) -> Option<isize> {
@@ -417,8 +480,8 @@ fn fd_is_dir(fd: c_int) -> bool {
     }
 }
 
-fn on_truncate(fd: c_int, len: i64) -> Option<c_int> {
-    let real = real!(c"ftruncate" as unsafe extern "C" fn(c_int, i64) -> c_int);
+fn on_truncate(fd: c_int, len: libc::off_t) -> Option<c_int> {
+    let real = real!(c"ftruncate" as unsafe extern "C" fn(c_int, libc::off_t) -> c_int);
     let mut g = tracked!();
     let s = g.as_mut()?;
     let node = s.fd(fd)?;
@@ -538,6 +601,12 @@ fn on_unlink(at: c_int, path: &CStr, unlink: impl FnOnce() -> c_int) -> Option<c
     })
 }
 
+/// # Safety
+/// `p` is null or points to a valid NUL-terminated C string.
+unsafe fn cstr<'a>(p: *const c_char) -> Option<&'a CStr> {
+    (!p.is_null()).then(|| unsafe { CStr::from_ptr(p) })
+}
+
 // SAFETY (all definitions below): each has the signature of the C function it replaces and
 // passes the caller's arguments on unchanged.
 
@@ -560,44 +629,52 @@ unsafe extern "C" fn fdatasync(fd: c_int) -> c_int {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn ftruncate(fd: c_int, len: i64) -> c_int {
-    let real = real!(c"ftruncate" as unsafe extern "C" fn(c_int, i64) -> c_int);
+unsafe extern "C" fn ftruncate(fd: c_int, len: libc::off_t) -> c_int {
+    let real = real!(c"ftruncate" as unsafe extern "C" fn(c_int, libc::off_t) -> c_int);
     on_truncate(fd, len).unwrap_or_else(|| unsafe { real(fd, len) })
 }
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn mkdir(path: *const c_char, mode: libc::mode_t) -> c_int {
     let real = real!(c"mkdir" as unsafe extern "C" fn(*const c_char, libc::mode_t) -> c_int);
-    let name = unsafe { CStr::from_ptr(path) };
-    on_mkdir(name, mode).unwrap_or_else(|| unsafe { real(path, mode) })
+    unsafe { cstr(path) }
+        .and_then(|name| on_mkdir(name, mode))
+        .unwrap_or_else(|| unsafe { real(path, mode) })
 }
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rename(from: *const c_char, to: *const c_char) -> c_int {
     let real = real!(c"rename" as unsafe extern "C" fn(*const c_char, *const c_char) -> c_int);
-    let names = unsafe { (CStr::from_ptr(from), CStr::from_ptr(to)) };
-    on_rename(names.0, names.1).unwrap_or_else(|| unsafe { real(from, to) })
+    unsafe { cstr(from).zip(cstr(to)) }
+        .and_then(|(from, to)| on_rename(from, to))
+        .unwrap_or_else(|| unsafe { real(from, to) })
 }
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn unlink(path: *const c_char) -> c_int {
     let real = real!(c"unlink" as unsafe extern "C" fn(*const c_char) -> c_int);
     let real = || unsafe { real(path) };
-    on_unlink(libc::AT_FDCWD, unsafe { CStr::from_ptr(path) }, real).unwrap_or_else(real)
+    unsafe { cstr(path) }
+        .and_then(|name| on_unlink(libc::AT_FDCWD, name, real))
+        .unwrap_or_else(real)
 }
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rmdir(path: *const c_char) -> c_int {
     let real = real!(c"rmdir" as unsafe extern "C" fn(*const c_char) -> c_int);
     let real = || unsafe { real(path) };
-    on_unlink(libc::AT_FDCWD, unsafe { CStr::from_ptr(path) }, real).unwrap_or_else(real)
+    unsafe { cstr(path) }
+        .and_then(|name| on_unlink(libc::AT_FDCWD, name, real))
+        .unwrap_or_else(real)
 }
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn unlinkat(at: c_int, path: *const c_char, flags: c_int) -> c_int {
     let real = real!(c"unlinkat" as unsafe extern "C" fn(c_int, *const c_char, c_int) -> c_int);
     let real = || unsafe { real(at, path, flags) };
-    on_unlink(at, unsafe { CStr::from_ptr(path) }, real).unwrap_or_else(real)
+    unsafe { cstr(path) }
+        .and_then(|name| on_unlink(at, name, real))
+        .unwrap_or_else(real)
 }
 
 #[cfg(target_os = "linux")]
@@ -605,7 +682,7 @@ mod linux {
     use super::*;
 
     #[unsafe(no_mangle)]
-    unsafe extern "C" fn ftruncate64(fd: c_int, len: i64) -> c_int {
+    unsafe extern "C" fn ftruncate64(fd: c_int, len: libc::off64_t) -> c_int {
         unsafe { ftruncate(fd, len) }
     }
 
@@ -615,7 +692,9 @@ mod linux {
     unsafe extern "C" fn open(path: *const c_char, flags: c_int, mode: libc::mode_t) -> c_int {
         let real = real!(c"open" as unsafe extern "C" fn(*const c_char, c_int, ...) -> c_int);
         let real = || unsafe { real(path, flags, mode) };
-        on_open(unsafe { CStr::from_ptr(path) }, flags, real).unwrap_or_else(real)
+        unsafe { cstr(path) }
+            .and_then(|name| on_open(name, flags, real))
+            .unwrap_or_else(real)
     }
 
     #[unsafe(no_mangle)]
@@ -657,7 +736,9 @@ mod macos {
     unsafe extern "C" fn prerelease_open(path: *const c_char, flags: c_int, mode: usize) -> c_int {
         let real = real!(c"open" as unsafe extern "C" fn(*const c_char, c_int, ...) -> c_int);
         let real = || unsafe { real(path, flags, mode as c_int) };
-        on_open(unsafe { CStr::from_ptr(path) }, flags, real).unwrap_or_else(real)
+        unsafe { cstr(path) }
+            .and_then(|name| on_open(name, flags, real))
+            .unwrap_or_else(real)
     }
 
     #[unsafe(no_mangle)]

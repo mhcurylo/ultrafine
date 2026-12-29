@@ -2,11 +2,14 @@
 
 #[cfg(target_arch = "aarch64")]
 #[inline]
-pub(super) unsafe fn dot_i16_i16_neon(a: &[i16], b: &[i16]) -> i64 {
+pub(super) fn dot_i16_i16_neon(a: &[i16], b: &[i16]) -> i64 {
     use core::arch::aarch64::{
         vaddq_s64, vaddvq_s64, vdupq_n_s64, vget_low_s16, vld1q_s16, vmull_high_s16, vmull_s16,
         vpadalq_s32,
     };
+    assert_eq!(a.len(), b.len());
+    // SAFETY: NEON is mandatory on aarch64, `a` and `b` have length `n`, and every `vld1q_s16`
+    // reads 8 elements within `i + 32 <= n` or `i + 16 <= n`.
     unsafe {
         let n = a.len();
         let mut i = 0usize;
@@ -75,11 +78,14 @@ pub(super) unsafe fn dot_i16_i16_neon(a: &[i16], b: &[i16]) -> i64 {
 
 #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
 #[inline]
-pub(super) unsafe fn dot_i16_le_bytes_neon(q: &[i16], doc_le_bytes: &[u8]) -> i64 {
+pub(super) fn dot_i16_le_bytes_neon(q: &[i16], doc_le_bytes: &[u8]) -> i64 {
     use core::arch::aarch64::{
         vaddq_s64, vaddvq_s64, vdupq_n_s64, vget_low_s16, vld1q_s16, vld1q_u8, vmull_high_s16,
         vmull_s16, vpadalq_s32, vreinterpretq_s16_u8,
     };
+    assert_eq!(doc_le_bytes.len(), q.len() * 2);
+    // SAFETY: NEON is mandatory on aarch64, `doc_le_bytes` has `2 * n` little-endian bytes, and
+    // every load stays within `i + 32 <= n` or `i + 16 <= n`.
     unsafe {
         let n = q.len();
         let mut i = 0usize;

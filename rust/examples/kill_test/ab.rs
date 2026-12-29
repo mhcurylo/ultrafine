@@ -184,16 +184,6 @@ mod imp {
 
     pub type Source = [File; 3];
 
-    unsafe extern "C" {
-        fn syscall(number: i64, ...) -> i64;
-    }
-
-    const PERF_EVENT_OPEN: i64 = if cfg!(target_arch = "x86_64") {
-        298
-    } else {
-        241
-    };
-
     /// `config`: 0 cycles, 1 instructions, 5 branch misses (`PERF_TYPE_HARDWARE`).
     fn event(config: u64) -> Option<File> {
         // `perf_event_attr`, version 0 (64 bytes): type and size, config, period, sample_type,
@@ -201,7 +191,16 @@ mod imp {
         let attr: [u64; 8] = [64 << 32, config, 0, 0, 0, 0b110_0010, 0, 0];
         // SAFETY: `attr` is a valid version 0 attribute and outlives the call; pid 0, cpu -1
         // measure this process on every CPU.
-        let fd = unsafe { syscall(PERF_EVENT_OPEN, attr.as_ptr(), 0i32, -1i32, -1i32, 0u64) };
+        let fd = unsafe {
+            libc::syscall(
+                libc::SYS_perf_event_open,
+                attr.as_ptr(),
+                0i32,
+                -1i32,
+                -1i32,
+                0u64,
+            )
+        };
         // SAFETY: a non-negative result is a new file descriptor that nothing else owns.
         (fd >= 0).then(|| unsafe { File::from_raw_fd(fd as i32) })
     }
@@ -230,25 +229,30 @@ mod imp {
 
     pub struct Source;
 
-    unsafe extern "C" {
-        fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut u64) -> i32;
-    }
-
     pub fn open() -> Option<Source> {
         Some(Source)
     }
 
     /// Counts kernel work too, unlike the Linux source.
     pub fn read(_: &Source) -> Option<Counts> {
-        // `rusage_info_v4`: a 16-byte UUID, then `u64` fields, of which 29 and 30 are
-        // instructions and cycles. The buffer is larger than the struct.
-        let mut info = [0u64; 64];
-        // SAFETY: flavor 4 writes one `rusage_info_v4` (296 bytes) into the 512-byte buffer.
-        let rc = unsafe { proc_pid_rusage(std::process::id() as i32, 4, info.as_mut_ptr()) };
-        (rc == 0).then(|| Counts {
-            instructions: info[2 + 29] as f64,
-            cycles: info[2 + 30] as f64,
-            branch_misses: f64::NAN,
+        let mut info = std::mem::MaybeUninit::<libc::rusage_info_v4>::zeroed();
+        // SAFETY: `info` is writable for one `rusage_info_v4` and zeroed so `assume_init` is
+        // valid on success.
+        let rc = unsafe {
+            libc::proc_pid_rusage(
+                std::process::id() as libc::c_int,
+                libc::RUSAGE_INFO_V4,
+                info.as_mut_ptr().cast(),
+            )
+        };
+        (rc == 0).then(|| {
+            // SAFETY: `proc_pid_rusage` succeeded and wrote `info`.
+            let info = unsafe { info.assume_init() };
+            Counts {
+                instructions: info.ri_instructions as f64,
+                cycles: info.ri_cycles as f64,
+                branch_misses: f64::NAN,
+            }
         })
     }
 }

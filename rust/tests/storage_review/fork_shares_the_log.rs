@@ -13,12 +13,6 @@ use ultrafine_vec::{
     payload, set_fsync_enabled,
 };
 
-unsafe extern "C" {
-    fn fork() -> i32;
-    fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
-    fn _exit(code: i32) -> !;
-}
-
 const DIM: usize = 4;
 
 fn rec(id: u64) -> UpsertRecord {
@@ -33,17 +27,23 @@ fn open(dir: &Path) -> ultrafine_vec::Result<VerifiedStore> {
 
 /// Run `f` in a forked child and wait for it; its exit code, 0 when `f` returned true.
 fn in_child(f: impl FnOnce() -> bool) -> i32 {
-    // SAFETY: the child runs only `f` on this thread and leaves by `_exit`.
+    // SAFETY: the child runs only `f` on this thread and leaves by `_exit`; SIGALRM ends it if
+    // it stalls.
     unsafe {
-        let pid = fork();
+        let pid = libc::fork();
         assert!(pid >= 0);
         if pid == 0 {
+            libc::alarm(10);
             let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(false);
-            _exit(i32::from(!ok));
+            libc::_exit(i32::from(!ok));
         }
         let mut status = 0;
-        assert_eq!(waitpid(pid, &mut status, 0), pid);
-        status >> 8
+        assert_eq!(libc::waitpid(pid, &mut status, 0), pid);
+        assert!(
+            libc::WIFEXITED(status),
+            "child did not exit normally: status={status:#x}"
+        );
+        libc::WEXITSTATUS(status)
     }
 }
 

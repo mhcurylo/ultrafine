@@ -297,8 +297,10 @@ fn advise_hugepages<T>(v: &Vec<T>) {
         const HUGE: usize = 2 << 20;
         let start = v.as_ptr() as usize;
         let end = start + v.capacity() * std::mem::size_of::<T>();
-        let (a, b) = (start.next_multiple_of(HUGE), end / HUGE * HUGE);
-        if a < b {
+        let b = end / HUGE * HUGE;
+        if let Some(a) = start.checked_next_multiple_of(HUGE)
+            && a < b
+        {
             // SAFETY: `[a, b)` lies inside `v`'s live allocation; MADV_HUGEPAGE only changes
             // how the kernel backs those pages, never their contents.
             unsafe {

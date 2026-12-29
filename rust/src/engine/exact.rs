@@ -188,23 +188,8 @@ impl ExactReadProbe {
 #[inline]
 fn copy_le_i16(bytes: &[u8], dst: &mut [i16]) {
     debug_assert_eq!(bytes.len(), dst.len() * 2);
-    #[cfg(target_endian = "little")]
-    {
-        // SAFETY: `bytes.len() == size_of_val(dst)`, `&[u8]` and `&mut [i16]` cannot overlap,
-        // `u8` has alignment 1, and every bit pattern is a valid `i16`.
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                bytes.as_ptr(),
-                dst.as_mut_ptr().cast::<u8>(),
-                bytes.len(),
-            );
-        }
-    }
-    #[cfg(not(target_endian = "little"))]
-    {
-        for (slot, chunk) in dst.iter_mut().zip(bytes.as_chunks::<2>().0.iter()) {
-            *slot = i16::from_le_bytes(*chunk);
-        }
+    for (slot, chunk) in dst.iter_mut().zip(bytes.as_chunks::<2>().0) {
+        *slot = i16::from_le_bytes(*chunk);
     }
 }
 

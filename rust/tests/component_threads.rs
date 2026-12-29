@@ -440,25 +440,19 @@ fn certificate_is_stable_on_near_equal_keys() {
 /// Runs `f` in a forked child; `false` if it panicked or did not return within 10 s.
 #[cfg(unix)]
 fn in_forked_child(f: impl FnOnce()) -> bool {
-    unsafe extern "C" {
-        fn fork() -> i32;
-        fn alarm(seconds: u32) -> u32;
-        fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
-        fn _exit(status: i32) -> !;
-    }
     // SAFETY: plain libc calls. The child runs only `f`, on the thread that forked, and leaves
     // through `_exit`; SIGALRM ends it if `f` waits for a thread that it does not have.
     unsafe {
-        let pid = fork();
+        let pid = libc::fork();
         assert!(pid >= 0, "fork failed");
         if pid == 0 {
-            alarm(10);
+            libc::alarm(10);
             let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_ok();
-            _exit(i32::from(!ok));
+            libc::_exit(i32::from(!ok));
         }
         let mut status = -1;
-        assert_eq!(waitpid(pid, &mut status, 0), pid);
-        status == 0
+        assert_eq!(libc::waitpid(pid, &mut status, 0), pid);
+        libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0
     }
 }
 

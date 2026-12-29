@@ -12,23 +12,51 @@ use ultrafine_vec::engine::u_sq_bound;
 use ultrafine_vec::quantize_weights;
 use ultrafine_vec::{Metric, UpsertRecord, VerifiedStore};
 
-/// Set or clear FTZ+DAZ (x86) / FZ (aarch64) on the current thread.
+/// Enable FTZ+DAZ (x86) / FZ (aarch64) on the current thread until dropped.
 ///
 /// Rust assumes the default environment; this stands in for a foreign library that changed it.
-fn set_flush_to_zero(on: bool) {
+struct FlushToZeroGuard {
     #[cfg(target_arch = "aarch64")]
-    unsafe {
-        let mut r: u64;
-        std::arch::asm!("mrs {}, fpcr", out(reg) r);
-        r = if on { r | (1 << 24) } else { r & !(1 << 24) };
-        std::arch::asm!("msr fpcr, {}", in(reg) r);
-    }
+    saved: u64,
     #[cfg(target_arch = "x86_64")]
-    unsafe {
-        let mut m: u32 = 0;
-        std::arch::asm!("stmxcsr [{}]", in(reg) &mut m);
-        m = if on { m | 0x8040 } else { m & !0x8040 };
-        std::arch::asm!("ldmxcsr [{}]", in(reg) &m);
+    saved: u32,
+}
+
+impl FlushToZeroGuard {
+    fn enable() -> Self {
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: saves `fpcr` and sets FZ (bit 24) on this thread; `Drop` restores it.
+        unsafe {
+            let saved: u64;
+            std::arch::asm!("mrs {}, fpcr", out(reg) saved);
+            let ftz = saved | (1 << 24);
+            std::arch::asm!("msr fpcr, {}", in(reg) ftz);
+            Self { saved }
+        }
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: saves `mxcsr` and sets FTZ+DAZ on this thread; `Drop` restores it.
+        unsafe {
+            let mut saved: u32 = 0;
+            std::arch::asm!("stmxcsr [{}]", in(reg) &mut saved);
+            let ftz = saved | 0x8040;
+            std::arch::asm!("ldmxcsr [{}]", in(reg) &ftz);
+            Self { saved }
+        }
+    }
+}
+
+impl Drop for FlushToZeroGuard {
+    fn drop(&mut self) {
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: restores the `fpcr` saved by `enable`.
+        unsafe {
+            std::arch::asm!("msr fpcr, {}", in(reg) self.saved);
+        }
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: restores the `mxcsr` saved by `enable`.
+        unsafe {
+            std::arch::asm!("ldmxcsr [{}]", in(reg) &self.saved);
+        }
     }
 }
 
@@ -69,9 +97,10 @@ fn state(dim: usize) -> [u8; 32] {
 #[test]
 fn ingest_is_independent_of_flush_to_zero() {
     let default_mode = state(8);
-    set_flush_to_zero(true);
-    let ftz = state(8);
-    set_flush_to_zero(false);
+    let ftz = {
+        let _ftz = FlushToZeroGuard::enable();
+        state(8)
+    };
     assert_eq!(default_mode, ftz);
 }
 
@@ -101,8 +130,9 @@ fn tiny_f64_coordinates_keep_unit_length() {
 fn negative_subnormal_sparse_weight_is_independent_of_flush_to_zero() {
     let w = [-f64::from_bits(1), 0.5];
     let default_mode = quantize_weights(vec![1, 2], black_box(&w), 100).map_err(|e| e.to_string());
-    set_flush_to_zero(true);
-    let ftz = quantize_weights(vec![1, 2], black_box(&w), 100).map_err(|e| e.to_string());
-    set_flush_to_zero(false);
+    let ftz = {
+        let _ftz = FlushToZeroGuard::enable();
+        quantize_weights(vec![1, 2], black_box(&w), 100).map_err(|e| e.to_string())
+    };
     assert_eq!(default_mode, ftz);
 }

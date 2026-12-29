@@ -197,7 +197,6 @@ impl Victim {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let pid = child.id() as i32;
         let out = BufReader::new(child.stdout.take().unwrap());
         let (tx, rx) = mpsc::channel();
         let reader = thread::spawn(move || {
@@ -208,8 +207,7 @@ impl Victim {
         let ended = rx.recv_timeout(life).is_ok();
         let grace = end();
         if !ended && rx.recv_timeout(grace).is_err() {
-            // SAFETY: `pid` is our child, not yet waited for.
-            assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+            child.kill().unwrap();
         }
         let died = child.wait_with_output().unwrap();
         let said = reader.join().unwrap();

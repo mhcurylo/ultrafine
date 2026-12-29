@@ -92,7 +92,13 @@ fn hold(scan: Duration) -> Duration {
 #[cfg(target_os = "linux")]
 fn pin_sender() {
     if let Some(&cpu) = SENDER_CPU.get() {
-        // SAFETY: a zeroed cpu_set_t is valid; pid 0 is the calling thread.
+        assert!(
+            cpu < libc::CPU_SETSIZE as usize,
+            "--sender-cpu {cpu} exceeds CPU_SETSIZE ({})",
+            libc::CPU_SETSIZE
+        );
+        // SAFETY: a zeroed cpu_set_t is valid, `cpu < CPU_SETSIZE`, and pid 0 is the calling
+        // thread.
         unsafe {
             let mut set: libc::cpu_set_t = std::mem::zeroed();
             libc::CPU_SET(cpu, &mut set);

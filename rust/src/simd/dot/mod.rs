@@ -36,10 +36,7 @@ pub fn dot_i16_i16_with_tier(tier: SimdTier, a: &[i16], b: &[i16]) -> i64 {
     assert_eq!(a.len(), b.len());
     match tier.kind() {
         #[cfg(target_arch = "aarch64")]
-        // SAFETY: NEON is mandatory on aarch64; lengths match.
-        TierKind::Neon | TierKind::NeonDotprod | TierKind::NeonI8mm => unsafe {
-            dot_i16_i16_neon(a, b)
-        },
+        TierKind::Neon | TierKind::NeonDotprod | TierKind::NeonI8mm => dot_i16_i16_neon(a, b),
         #[cfg(target_arch = "x86_64")]
         // SAFETY: the tier has AVX-512 F and BW; lengths match.
         TierKind::Avx512Vnni | TierKind::Avx512 => unsafe { dot_i16_i16_avx512(a, b) },
@@ -64,10 +61,9 @@ pub fn dot_i16_le_bytes_with_tier(tier: SimdTier, q: &[i16], doc_le_bytes: &[u8]
     assert_eq!(doc_le_bytes.len(), q.len() * 2);
     match tier.kind() {
         #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
-        // SAFETY: NEON mandatory on aarch64, little-endian, byte len == 2 * q.len().
-        TierKind::Neon | TierKind::NeonDotprod | TierKind::NeonI8mm => unsafe {
+        TierKind::Neon | TierKind::NeonDotprod | TierKind::NeonI8mm => {
             dot_i16_le_bytes_neon(q, doc_le_bytes)
-        },
+        }
         #[cfg(target_arch = "x86_64")]
         // SAFETY: the tier has AVX-512 F and BW; byte len == 2 * q.len().
         TierKind::Avx512Vnni | TierKind::Avx512 => unsafe {

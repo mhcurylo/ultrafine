@@ -1,5 +1,7 @@
 //! `x86_64` AVX-512 `i16` dot products.
 
+/// # Safety
+/// The CPU has AVX-512 F and BW, and `a.len() == b.len()`.
 #[target_feature(enable = "avx512f,avx512bw")]
 pub(super) unsafe fn dot_i16_i16_avx512(a: &[i16], b: &[i16]) -> i64 {
     use core::arch::x86_64::{
@@ -40,6 +42,8 @@ pub(super) unsafe fn dot_i16_i16_avx512(a: &[i16], b: &[i16]) -> i64 {
     }
 }
 
+/// # Safety
+/// The CPU has AVX-512 F and BW, and `doc_le_bytes.len() == q.len() * 2`.
 #[cfg(all(target_arch = "x86_64", target_endian = "little"))]
 #[target_feature(enable = "avx512f,avx512bw")]
 pub(super) unsafe fn dot_i16_le_bytes_avx512(q: &[i16], doc_le_bytes: &[u8]) -> i64 {

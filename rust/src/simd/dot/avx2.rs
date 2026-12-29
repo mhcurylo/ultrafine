@@ -1,5 +1,7 @@
 //! `x86_64` AVX2 `i16` dot products.
 
+/// # Safety
+/// The CPU has AVX2 and `a.len() == b.len()`.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 pub(super) unsafe fn dot_i16_i16_avx2(a: &[i16], b: &[i16]) -> i64 {
@@ -47,6 +49,8 @@ pub(super) unsafe fn dot_i16_i16_avx2(a: &[i16], b: &[i16]) -> i64 {
     }
 }
 
+/// # Safety
+/// The CPU has AVX2 and `doc_le_bytes.len() == q.len() * 2`.
 #[cfg(all(target_arch = "x86_64", target_endian = "little"))]
 #[target_feature(enable = "avx2")]
 pub(super) unsafe fn dot_i16_le_bytes_avx2(q: &[i16], doc_le_bytes: &[u8]) -> i64 {
