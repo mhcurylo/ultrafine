@@ -135,3 +135,47 @@ fn segments_empty_answers_match_one_index() {
         }
     }
 }
+
+/// Parallel batched scan over Main + uncompacted Delta parts (`base > 0` in `ScanMask::Bitmap`)
+/// with a scattered filter matches single-query search bit-for-bit across all queries.
+#[test]
+fn store_batch_scattered_filter_across_parts_matches_single() {
+    use ultrafine_vec::{
+        FieldIndexType, FilterExpr, Metric, SearchOptions, UpsertRecord, VerifiedStore, payload,
+    };
+
+    let dim = 32;
+    let main_n = 10_000usize;
+    let delta_n = 2_000usize;
+    let all_vecs = rows(main_n + delta_n, dim, 123);
+    let store = VerifiedStore::in_memory(Some(dim), Metric::Cosine).unwrap();
+    store
+        .create_payload_index("g", FieldIndexType::Integer)
+        .unwrap();
+    let make = |range: std::ops::Range<usize>| -> Vec<UpsertRecord> {
+        range
+            .map(|i| {
+                let g = ((i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40) % 4;
+                UpsertRecord::new(all_vecs[i * dim..(i + 1) * dim].to_vec())
+                    .with_id(i as u64)
+                    .with_payload(payload!({ "g": g as i64 }))
+            })
+            .collect()
+    };
+    store.upsert(make(0..main_n)).unwrap();
+    store.compact().unwrap();
+    // Leave Delta uncompacted so the batch scan crosses Main (base=0) and Delta (base=main_n).
+    store.upsert(make(main_n..main_n + delta_n)).unwrap();
+
+    let qs = rows(10, dim, 456);
+    let opts = SearchOptions::default()
+        .with_k(10)
+        .with_filter(FilterExpr::lt("g", 2i64))
+        .with_threads(NonZeroUsize::new(4));
+    let batch = store.search_batch(&qs, dim, &opts).unwrap();
+    for (qi, b) in batch.iter().enumerate() {
+        let single = store.search(&qs[qi * dim..(qi + 1) * dim], &opts).unwrap();
+        assert_eq!(b.hits, single.hits, "query {qi}");
+        assert_eq!(b.cert, single.cert, "query {qi}");
+    }
+}

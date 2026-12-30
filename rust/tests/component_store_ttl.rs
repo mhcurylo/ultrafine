@@ -744,3 +744,125 @@ fn expiry_delta_folds_under_a_held_snapshot() {
     clock.set(500);
     check_ttl_model(&store, &model, 500);
 }
+
+/// Candidate-side expiry pruning (`remove_expired_from` and `filter_expired_cow`) matches the
+/// ground-truth model across small and large candidate sets, exact keyword bitmaps (disjoint,
+/// few expired, and > 256 expired), allow-lists, empty candidate sets, and active Delta overrides.
+#[test]
+fn expired_pruning_matches_model_across_candidate_sizes_and_deltas() {
+    let clock = Arc::new(ManualClock::new(0));
+    let store = mem_with_clock(&clock);
+    store
+        .create_payload_index("tag", FieldIndexType::Keyword)
+        .unwrap();
+    store
+        .create_payload_index("grp", FieldIndexType::Integer)
+        .unwrap();
+
+    // 1,600 rows:
+    // - tag "clean": 20 rows, never expire (exercises borrowed exact_bitmap with 0 expired hits)
+    // - tag "few": 20 rows, 5 expire at t=100 (exact_bitmap with <=256 expired hits)
+    // - tag "many": 400 rows, 300 expire at t=100 (exact_bitmap with >256 expired hits)
+    // - tag "bulk": 1,160 rows, 1,000 expire at t=100 (pushes expired count > small candidate sets)
+    let mut recs = Vec::with_capacity(1600);
+    let mut model = std::collections::HashMap::new();
+    for i in 0..1600usize {
+        let (tag, exp) = if i < 20 {
+            ("clean", None)
+        } else if i < 40 {
+            ("few", (i < 25).then_some(100u64))
+        } else if i < 440 {
+            ("many", (i < 340).then_some(100u64))
+        } else {
+            ("bulk", (i < 1440).then_some(100u64))
+        };
+        let mut p = serde_json::json!({ "tag": tag, "grp": (i % 10) as i64 });
+        if let Some(e) = exp {
+            p["expires_at_ms"] = serde_json::json!(e);
+        }
+        let payload = Payload::try_from(p).unwrap();
+        recs.push(rec(i, payload));
+        model.insert(format!("r{i}"), (tag, i % 10, exp));
+    }
+    store.upsert(recs).unwrap();
+
+    let check_all = |model: &std::collections::HashMap<String, (&str, usize, Option<u64>)>,
+                     now: u64| {
+        clock.set(now);
+        // 1. Exact keyword bitmap filters (clean=0 expired, few=5 expired, many=300 expired, missing=empty).
+        for tag in ["clean", "few", "many", "bulk", "missing"] {
+            let f = FilterExpr::eq("tag", tag);
+            let opts = SearchOptions::default().with_k(2000).with_filter(f);
+            let res = store.search(&[1.0f32; 8], &opts).unwrap();
+            let got: std::collections::BTreeSet<String> =
+                res.hits.iter().map(|h| h.id.name()).collect();
+            let want: std::collections::BTreeSet<String> = model
+                .iter()
+                .filter(|(_, (t, _, e))| *t == tag && e.is_none_or(|t_exp| t_exp > now))
+                .map(|(k, _)| k.clone())
+                .collect();
+            assert_eq!(got, want, "tag={tag} now={now}");
+        }
+        // 2. Non-exact ordered filter (`grp < 5`, >256 expired hits in matching) and small allow-lists.
+        let f_ord = FilterExpr::lt("grp", 5i64);
+        let res = store
+            .search(
+                &[1.0f32; 8],
+                &SearchOptions::default().with_k(2000).with_filter(f_ord),
+            )
+            .unwrap();
+        let got: std::collections::BTreeSet<String> =
+            res.hits.iter().map(|h| h.id.name()).collect();
+        let want: std::collections::BTreeSet<String> = model
+            .iter()
+            .filter(|(_, (_, g, e))| *g < 5 && e.is_none_or(|t_exp| t_exp > now))
+            .map(|(k, _)| k.clone())
+            .collect();
+        assert_eq!(got, want, "grp<5 now={now}");
+
+        for ids in [
+            (0..10usize).collect::<Vec<_>>(),
+            (20..30usize).collect::<Vec<_>>(),
+            (40..440usize).collect::<Vec<_>>(),
+        ] {
+            let allowed: Vec<_> = ids.iter().map(|i| rid(format!("r{i}"))).collect();
+            let opts = SearchOptions::default()
+                .with_k(500)
+                .with_allowed_ids(allowed);
+            let res = store.search(&[1.0f32; 8], &opts).unwrap();
+            let got: std::collections::BTreeSet<String> =
+                res.hits.iter().map(|h| h.id.name()).collect();
+            let want: std::collections::BTreeSet<String> = ids
+                .iter()
+                .map(|i| format!("r{i}"))
+                .filter(|k| model[k].2.is_none_or(|t_exp| t_exp > now))
+                .collect();
+            assert_eq!(got, want, "allowed len={} now={now}", ids.len());
+        }
+    };
+
+    // Main only: 0 expired (t=50) and 1,305 expired (t=100).
+    check_all(&model, 50);
+    check_all(&model, 100);
+
+    // Pin a snapshot so updates land in the Delta layer: exercise `delta_len() > 0` paths
+    // (both `ExpiredUpTo::Many` and `ExpiredUpTo::Bitmap` / `None`).
+    // Reset clock before t=100 so r20..r25 are still live when `update_payload` runs.
+    clock.set(50);
+    let _pin = store.pin_version();
+    // Un-expire r20..r25 in Delta; expire r0 in Delta at t=100.
+    for i in 20..25 {
+        let p =
+            Payload::try_from(serde_json::json!({ "tag": "few", "grp": (i % 10) as i64 })).unwrap();
+        assert!(store.update_payload(rid(format!("r{i}")), p).unwrap());
+        model.get_mut(&format!("r{i}")).unwrap().2 = None;
+    }
+    let p0 =
+        Payload::try_from(serde_json::json!({ "tag": "clean", "grp": 0, "expires_at_ms": 100u64 }))
+            .unwrap();
+    assert!(store.update_payload(rid("r0"), p0).unwrap());
+    model.get_mut("r0").unwrap().2 = Some(100);
+
+    check_all(&model, 50);
+    check_all(&model, 100);
+}

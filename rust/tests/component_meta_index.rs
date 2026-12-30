@@ -1174,3 +1174,161 @@ fn set_filters_match_payloads_for_any_number_of_values() {
     store.compact().unwrap();
     assert_filters_match(&store, &model, &filters).unwrap();
 }
+
+/// Ordered `probe_slots` and `probe_keys` over `SortedKeys` and `Bool` in an `AND`
+/// with a small running set: 1, 2, 8, 12 and 40 values (linear and branchless binary search),
+/// adjacent merged spans, duplicate and absent keys, small vs large spans per key, and active
+/// `removed` and `recent` entries (both before and after compaction, plus Delta layers).
+#[test]
+fn ordered_probes_handle_spans_removed_recent_and_deltas() {
+    let store = VerifiedStore::in_memory(Some(2), Metric::Cosine).unwrap();
+    for (key, kind) in [
+        ("sel", FieldIndexType::Integer),
+        ("cat", FieldIndexType::Integer),
+        ("flag", FieldIndexType::Bool),
+    ] {
+        store.create_payload_index(key, kind).unwrap();
+    }
+    // 6,000 rows so the base rebuilds (threshold 4,096) with a populated `pos` array, then
+    // follow-up updates/deletes/inserts populate `removed` and `recent` without rebuilding.
+    let n = 6000usize;
+    let recs: Vec<UpsertRecord> = (0..n)
+        .map(|i| {
+            // cat in 0..100: keys 0..20 hold 10 rows each, keys 20..100 hold ~72 rows each.
+            let cat = if i < 200 { i / 10 } else { 20 + (i % 80) };
+            UpsertRecord::new(vec![1.0, (i % 17) as f32])
+                .with_id(rid(format!("r{i}")))
+                .with_payload(payload!({
+                    "sel": (i % 100) as i64,
+                    "cat": cat as i64,
+                    "flag": i % 3 == 0,
+                }))
+        })
+        .collect();
+    store.upsert(recs).unwrap();
+    store.compact().unwrap();
+
+    // Populate `removed` and `recent` in Main (fewer than 4,096 writes so base stays intact):
+    // update 40 rows (removes old base entry, inserts into recent), delete 20, insert 30 new.
+    for i in (0..400).step_by(10) {
+        store
+            .update_payload(
+                rid(format!("r{i}")),
+                payload!({
+                    "sel": 0i64,
+                    "cat": ((i / 10) % 50) as i64,
+                    "flag": true,
+                }),
+            )
+            .unwrap();
+    }
+    let del_ids: Vec<_> = (500..520).map(|i| rid(format!("r{i}"))).collect();
+    store.delete(&del_ids).unwrap();
+    let extra: Vec<UpsertRecord> = (n..n + 30)
+        .map(|i| {
+            UpsertRecord::new(vec![1.0, 0.5])
+                .with_id(rid(format!("r{i}")))
+                .with_payload(payload!({
+                    "sel": 0i64,
+                    "cat": (i % 25) as i64,
+                    "flag": false,
+                }))
+        })
+        .collect();
+    store.upsert(extra).unwrap();
+
+    // Also pin a snapshot and write a few rows into a sparse Delta layer (no `pos`).
+    let _pin = store.pin_version();
+    for i in 0..15usize {
+        store
+            .update_payload(
+                rid(format!("r{}", 1000 + i)),
+                payload!({
+                    "sel": 0i64,
+                    "cat": (30 + i) as i64,
+                    "flag": i % 2 == 0,
+                }),
+            )
+            .unwrap();
+    }
+
+    let mut model = std::collections::HashMap::new();
+    for i in 0..n + 30 {
+        refresh(&store, &mut model, &format!("r{i}"));
+    }
+
+    let small_sets: Vec<Vec<i64>> = vec![
+        vec![],
+        vec![5],                                  // single key, small span
+        vec![5, 5],                               // duplicate collapsing to 1 key
+        vec![25],                                 // single key, larger span
+        vec![1, 2, 3],                            // adjacent merged spans, small total
+        vec![0, 2, 4, 6, 8, 10, 12],              // 7 disjoint small spans
+        vec![20, 22, 24, 26, 28, 30],             // 6 large spans (linear `in_spans` <= 8)
+        (20..32).map(|x| x * 2 % 95).collect(),   // 12 large spans (branchless binary search)
+        (0..40).map(|x| (x * 3) % 110).collect(), // 40 values incl. absent keys (>= 100)
+        vec![999, 1000],                          // all absent
+    ];
+    let mut filters = Vec::new();
+    // Running sets of ~1% (`sel == 0`, ~100 rows) and ~5% (`sel < 5`, ~350 rows) so `Ne`/`Nin`
+    // and large `In`/`Any` always hit the `probe` path (`possible * 16 <= est`).
+    for running in [
+        json!({"op": "eq", "key": "sel", "value": 0}),
+        json!({"op": "lt", "key": "sel", "value": 5}),
+    ] {
+        // Ne on small span (key 5: 10 rows) and large span (key 25: ~72 rows).
+        for v in [5i64, 25, 999] {
+            filters.push(
+                serde_json::from_value(json!({
+                    "op": "and",
+                    "filters": [running.clone(), {"op": "ne", "key": "cat", "value": v}]
+                }))
+                .unwrap(),
+            );
+        }
+        // Range probe on small span (`cat >= 1 AND cat <= 2`, 20 rows).
+        filters.push(
+            serde_json::from_value(json!({
+                "op": "and",
+                "filters": [
+                    running.clone(),
+                    {"op": "gte", "key": "cat", "value": 1},
+                    {"op": "lte", "key": "cat", "value": 2},
+                ]
+            }))
+            .unwrap(),
+        );
+        // Bool `probe_keys` via `in`/`nin`.
+        for op in ["in", "nin"] {
+            filters.push(
+                serde_json::from_value(json!({
+                    "op": "and",
+                    "filters": [running.clone(), {"op": op, "key": "flag", "values": [true]}]
+                }))
+                .unwrap(),
+            );
+            filters.push(
+                serde_json::from_value(json!({
+                    "op": "and",
+                    "filters": [running.clone(), {"op": op, "key": "flag", "values": [true, false]}]
+                }))
+                .unwrap(),
+            );
+        }
+        for vals in &small_sets {
+            for op in ["in", "nin", "any"] {
+                filters.push(
+                    serde_json::from_value(json!({
+                        "op": "and",
+                        "filters": [running.clone(), {"op": op, "key": "cat", "values": vals}]
+                    }))
+                    .unwrap(),
+                );
+            }
+        }
+    }
+    assert_filters_match(&store, &model, &filters).unwrap();
+    drop(_pin);
+    store.compact().unwrap();
+    assert_filters_match(&store, &model, &filters).unwrap();
+}
