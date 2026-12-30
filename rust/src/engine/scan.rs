@@ -598,8 +598,7 @@ impl VerifiedIndex {
             .iter()
             .map(|s| contiguous_bitmap_start(s.index.n_docs, s.mask))
             .collect();
-        // Materialize non-contiguous bitmap segments once across all `Q` queries as `u32` (4 B/doc).
-        let bm_u32: Vec<Vec<u32>> = segs
+        let bm_base_rank: Vec<u64> = segs
             .iter()
             .zip(&bm_run)
             .map(|(s, &run)| match s.mask {
@@ -607,14 +606,10 @@ impl VerifiedIndex {
                     bitmap,
                     base,
                     count,
-                } if run.is_none() => {
-                    let lo = base as u32;
-                    let hi = (base + s.index.n_docs) as u32;
-                    let mut v = Vec::with_capacity(count);
-                    v.extend(bitmap.range(lo..hi).map(|x| x - lo));
-                    v
+                } if run.is_none() && count > 0 && base > 0 => {
+                    bitmap.range_cardinality(0..base as u32)
                 }
-                _ => Vec::new(),
+                _ => 0,
             })
             .collect();
         let new_accs =
@@ -637,47 +632,14 @@ impl VerifiedIndex {
             let seg = &segs[si];
             let rows = seg.index.rows.view();
             let run = bm_run[si];
-            let bm_ids = (!bm_u32[si].is_empty()).then_some(bm_u32[si].as_slice());
             let max_rd = seg.index.max_rd();
             let mut id_buf = [0usize; STREAM_BATCH_DOCS + GATHER_AHEAD];
-            let mut pos = start;
-            while pos < end {
-                sync(accs, shared);
-                let (doc_pos, count) = if let Some(doc0) = run {
-                    let dp = doc0 + pos;
-                    (dp, aligned_window(dp, end - pos))
-                } else {
-                    (pos, (end - pos).min(STREAM_BATCH_DOCS))
-                };
-                let dead_buf;
-                let dead = match seg.mask {
-                    ScanMask::DeadMask {
-                        tombstones,
-                        base,
-                        expired,
-                        ..
-                    } => {
-                        let (masks, all_dead) =
-                            window_dead_mask(tombstones, base, expired, pos, count);
-                        if all_dead {
-                            pos += count;
-                            continue;
-                        }
-                        dead_buf = masks;
-                        Some(&dead_buf[..count.div_ceil(TILE_DOCS)])
-                    }
-                    ScanMask::All | ScanMask::Bitmap { .. } => None,
-                };
-                let ids: Option<&[usize]> = if let Some(bm) = bm_ids {
-                    let lookahead = (end - pos).min(STREAM_BATCH_DOCS + GATHER_AHEAD);
-                    let dst = &mut id_buf[..lookahead];
-                    for (d, &s) in dst.iter_mut().zip(&bm[pos..pos + lookahead]) {
-                        *d = s as usize;
-                    }
-                    Some(dst)
-                } else {
-                    None
-                };
+            let score_window = |accs: &mut Vec<StreamingTopK>,
+                                bufs: &mut BatchBufs,
+                                doc_pos: usize,
+                                count: usize,
+                                dead: Option<&[u16]>,
+                                ids: Option<&[usize]>| {
                 let docs = ids.map_or(Docs::From(doc_pos), Docs::Ids);
                 let at = seg.pos_base + doc_pos;
                 for (gi, group) in groups.iter().enumerate() {
@@ -720,6 +682,81 @@ impl VerifiedIndex {
                         }
                     }
                 }
+            };
+            if run.is_none()
+                && let ScanMask::Bitmap {
+                    bitmap,
+                    base,
+                    count,
+                } = seg.mask
+            {
+                if start >= end || count == 0 {
+                    return;
+                }
+                let base_rank = bm_base_rank[si];
+                let lo = base as u32;
+                let hi = (base + seg.index.n_docs) as u32;
+                let slot_start = if start == 0 {
+                    lo
+                } else {
+                    bitmap
+                        .select((base_rank + start as u64) as u32)
+                        .unwrap_or(hi)
+                };
+                let slot_end = if end >= count {
+                    hi
+                } else {
+                    bitmap.select((base_rank + end as u64) as u32).unwrap_or(hi)
+                };
+                let mut it = bitmap.range(slot_start..slot_end);
+                let mut buffered = 0usize;
+                loop {
+                    while buffered < STREAM_BATCH_DOCS + GATHER_AHEAD {
+                        let Some(s) = it.next() else { break };
+                        id_buf[buffered] = (s - lo) as usize;
+                        buffered += 1;
+                    }
+                    if buffered == 0 {
+                        break;
+                    }
+                    sync(accs, shared);
+                    let n = buffered.min(STREAM_BATCH_DOCS);
+                    score_window(accs, bufs, 0, n, None, Some(&id_buf[..buffered]));
+                    let rem = buffered - n;
+                    id_buf.copy_within(n..buffered, 0);
+                    buffered = rem;
+                }
+                return;
+            }
+            let mut pos = start;
+            while pos < end {
+                sync(accs, shared);
+                let (doc_pos, count) = if let Some(doc0) = run {
+                    let dp = doc0 + pos;
+                    (dp, aligned_window(dp, end - pos))
+                } else {
+                    (pos, (end - pos).min(STREAM_BATCH_DOCS))
+                };
+                let dead_buf;
+                let dead = match seg.mask {
+                    ScanMask::DeadMask {
+                        tombstones,
+                        base,
+                        expired,
+                        ..
+                    } => {
+                        let (masks, all_dead) =
+                            window_dead_mask(tombstones, base, expired, pos, count);
+                        if all_dead {
+                            pos += count;
+                            continue;
+                        }
+                        dead_buf = masks;
+                        Some(&dead_buf[..count.div_ceil(TILE_DOCS)])
+                    }
+                    ScanMask::All | ScanMask::Bitmap { .. } => None,
+                };
+                score_window(accs, bufs, doc_pos, count, dead, None);
                 pos += count;
             }
         };
