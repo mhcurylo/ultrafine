@@ -306,9 +306,9 @@ impl StoreInner {
         scope: Scope<'_>,
         now_ms: u64,
     ) -> Result<OwnedCandidates<'_>> {
-        let expired = self.expiry.expired_bitmap(now_ms);
         if scope.filter.is_none() && scope.allowed_ids.is_none() && scope.allowed_doc_ids.is_none()
         {
+            let expired = self.expiry.expired_bitmap(now_ms);
             let n = self.tombstones.len();
             let visible_count = self.live_count - expired.as_ref().map_or(0, |b| b.len() as usize);
             if visible_count == n {
@@ -329,11 +329,12 @@ impl StoreInner {
 
         if scope.allowed_ids.is_none()
             && scope.allowed_doc_ids.is_none()
-            && expired.is_none()
             && let Some(expr) = scope.filter
             && let Some(bm) = self.meta_index.exact_bitmap(expr)
         {
-            return Ok(OwnedCandidates::Bitmap(bm));
+            return Ok(OwnedCandidates::Bitmap(
+                self.expiry.filter_expired_cow(bm, now_ms),
+            ));
         }
 
         let mut id_scope: Option<RoaringBitmap> = None;
@@ -362,9 +363,7 @@ impl StoreInner {
         } else {
             id_scope.expect("filter or id scope must be set")
         };
-        if let Some(exp) = expired {
-            matching -= exp;
-        }
+        self.expiry.remove_expired_from(&mut matching, now_ms);
         Ok(OwnedCandidates::Bitmap(Cow::Owned(matching)))
     }
 

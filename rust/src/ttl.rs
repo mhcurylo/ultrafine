@@ -158,7 +158,7 @@ impl ExpiryIndex {
     }
 
     pub(crate) fn any_expired(&self, now_ms: u64) -> bool {
-        self.expired_iter(now_ms).next().is_some()
+        self.order.first().is_some_and(|&(at, _)| at <= now_ms)
     }
 
     /// Expired slots at `now_ms`, or `None` when nothing has expired (the common fast path).
@@ -256,6 +256,14 @@ pub struct ExpiryLayerSnapshot {
     pub main: Vec<u32>,
     pub layers: Vec<(Vec<u32>, Vec<u32>)>,
     pub combined: Vec<u32>,
+}
+
+/// Result of bounded expiry lookup up to a candidate-count limit.
+enum ExpiredUpTo {
+    None,
+    Small(Vec<u32>),
+    Bitmap(RoaringBitmap),
+    Many,
 }
 
 /// The next Main from [`ExpiryLayers::build_next_main`], with the layers it was built from.
@@ -372,14 +380,146 @@ impl ExpiryLayers {
         self.expired_bitmap(now_ms).map_or(0, |b| b.len() as usize)
     }
 
-    /// Expired slots at `now_ms`, or `None` when nothing has expired (the common fast path).
-    pub(crate) fn expired_bitmap(&self, now_ms: u64) -> Option<RoaringBitmap> {
+    /// True if any slot may be expired at `now_ms` (exact when no Delta layers exist;
+    /// conservative upper bound otherwise).
+    pub(crate) fn may_have_expired(&self, now_ms: u64) -> bool {
+        if self.len == 0 {
+            return false;
+        }
         if self.delta_len() == 0 {
-            return self.main.expired_bitmap(now_ms);
+            return self.main.any_expired(now_ms);
         }
         let any = |d: &ExpiryDelta| d.nonempty().any(|d| d.set.any_expired(now_ms));
-        if !self.main.any_expired(now_ms) && !any(&self.frozen) && !any(&self.active) {
+        self.main.any_expired(now_ms) || any(&self.frozen) || any(&self.active)
+    }
+
+    /// Collect expired slots at `now_ms` if there are at most `limit`; otherwise report `Many`
+    /// so the caller can test each candidate slot directly instead of building the full set.
+    fn expired_up_to(&self, now_ms: u64, limit: usize) -> ExpiredUpTo {
+        if !self.may_have_expired(now_ms) {
+            return ExpiredUpTo::None;
+        }
+        if self.delta_len() == 0 {
+            let mut it = self.main.expired_iter(now_ms);
+            let mut slots = Vec::new();
+            for s in it.by_ref().take(limit) {
+                slots.push(s);
+            }
+            if it.next().is_some() {
+                return ExpiredUpTo::Many;
+            }
+            return ExpiredUpTo::Small(slots);
+        }
+        if self
+            .main
+            .expired_iter(now_ms)
+            .nth(limit.saturating_add(self.delta_len()))
+            .is_some()
+        {
+            return ExpiredUpTo::Many;
+        }
+        match self.expired_bitmap(now_ms) {
+            None => ExpiredUpTo::None,
+            Some(bm) => ExpiredUpTo::Bitmap(bm),
+        }
+    }
+
+    /// Remove every slot expired at `now_ms` from `matching`. Uses per-slot lookups when
+    /// `matching` is smaller than the expired set; otherwise subtracts the expired set.
+    pub(crate) fn remove_expired_from(&self, matching: &mut RoaringBitmap, now_ms: u64) {
+        let limit = matching.len() as usize;
+        if limit == 0 {
+            return;
+        }
+        match self.expired_up_to(now_ms, limit) {
+            ExpiredUpTo::None => {}
+            ExpiredUpTo::Small(slots) => {
+                for s in slots {
+                    matching.remove(s);
+                }
+            }
+            ExpiredUpTo::Bitmap(exp) => {
+                *matching -= exp;
+            }
+            ExpiredUpTo::Many => {
+                let mut drop_slots = Vec::new();
+                for s in &*matching {
+                    if self.is_expired(s as usize, now_ms) {
+                        drop_slots.push(s);
+                    }
+                }
+                if drop_slots.len() <= 256 {
+                    for s in drop_slots {
+                        matching.remove(s);
+                    }
+                } else {
+                    *matching -= RoaringBitmap::from_sorted_iter(drop_slots)
+                        .expect("expired subset of matching ascends strictly");
+                }
+            }
+        }
+    }
+
+    /// Remove every slot expired at `now_ms` from `bm`, keeping `bm` borrowed when none of its
+    /// slots has expired.
+    pub(crate) fn filter_expired_cow<'a>(
+        &self,
+        bm: std::borrow::Cow<'a, RoaringBitmap>,
+        now_ms: u64,
+    ) -> std::borrow::Cow<'a, RoaringBitmap> {
+        let limit = bm.len() as usize;
+        if limit == 0 {
+            return bm;
+        }
+        match self.expired_up_to(now_ms, limit) {
+            ExpiredUpTo::None => bm,
+            ExpiredUpTo::Small(slots) => {
+                let mut out = bm;
+                for s in slots {
+                    if out.contains(s) {
+                        out.to_mut().remove(s);
+                    }
+                }
+                out
+            }
+            ExpiredUpTo::Bitmap(exp) => {
+                if bm.is_disjoint(&exp) {
+                    bm
+                } else {
+                    std::borrow::Cow::Owned(bm.as_ref() - &exp)
+                }
+            }
+            ExpiredUpTo::Many => {
+                let mut drop_slots = Vec::new();
+                for s in bm.iter() {
+                    if self.is_expired(s as usize, now_ms) {
+                        drop_slots.push(s);
+                    }
+                }
+                if drop_slots.is_empty() {
+                    return bm;
+                }
+                let mut owned = bm.into_owned();
+                if drop_slots.len() <= 256 {
+                    for s in drop_slots {
+                        owned.remove(s);
+                    }
+                } else {
+                    owned -= RoaringBitmap::from_sorted_iter(drop_slots)
+                        .expect("expired subset of bm ascends strictly");
+                }
+                std::borrow::Cow::Owned(owned)
+            }
+        }
+    }
+
+    /// Expired slots at `now_ms`, or `None` when nothing has expired (the common fast path).
+    pub(crate) fn expired_bitmap(&self, now_ms: u64) -> Option<RoaringBitmap> {
+        if !self.may_have_expired(now_ms) {
             return None;
+        }
+        if self.delta_len() == 0 {
+            return self.main.expired_bitmap(now_ms);
         }
         let mut expired = self.main.expired_bitmap(now_ms).unwrap_or_default();
         self.frozen.mask(&mut expired, now_ms);
