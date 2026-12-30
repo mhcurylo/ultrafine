@@ -380,7 +380,7 @@ pub(super) fn probe_ordered_map<K: Ord + Copy, M: OrderedKeys<K>>(
     let key = |k: K| map.probe_slots(keyed, cand, Bound::Included(k), Bound::Included(k));
     let keys_in = |values: &[FilterValue]| -> Option<RoaringBitmap> {
         let keys = values.iter().map(key_of).collect::<Option<Vec<_>>>()?;
-        Some(union(keys.into_iter().map(key)))
+        Some(map.probe_keys(keyed, cand, &keys))
     };
     let definite = match &op {
         OrderedOp::Ne(_) | OrderedOp::Nin(_) => {

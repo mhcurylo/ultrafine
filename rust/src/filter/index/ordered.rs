@@ -27,6 +27,8 @@ pub(super) trait OrderedKeys<K: Ord + Copy> {
         lo: Bound<K>,
         hi: Bound<K>,
     ) -> RoaringBitmap;
+    /// Slots of `cand` keyed by any key in `keys`.
+    fn probe_keys(&self, keyed: &RoaringBitmap, cand: &RoaringBitmap, keys: &[K]) -> RoaringBitmap;
     /// An upper bound on the slots keyed in `(lo, hi)`.
     fn range_len(&self, lo: Bound<K>, hi: Bound<K>) -> u64;
     /// Add `(k, slot)`; `slot` has no entry.
@@ -111,6 +113,21 @@ impl<K: Ord + Copy> OrderedKeys<K> for BTreeMap<K, RoaringBitmap> {
             return RoaringBitmap::new();
         }
         self.range((lo, hi)).map(|(_, bm)| cand & bm).union()
+    }
+
+    fn probe_keys(
+        &self,
+        _keyed: &RoaringBitmap,
+        cand: &RoaringBitmap,
+        keys: &[K],
+    ) -> RoaringBitmap {
+        let mut out = RoaringBitmap::new();
+        for &k in keys {
+            if let Some(bm) = self.get(&k) {
+                out |= cand & bm;
+            }
+        }
+        out
     }
 
     fn range_len(&self, lo: Bound<K>, hi: Bound<K>) -> u64 {
@@ -207,6 +224,86 @@ fn in_span(pos: &[u32], cand: &RoaringBitmap, i: u32, j: u32) -> RoaringBitmap {
         out.append(block[..kept].iter().copied())
             .expect("the kept slots ascend");
     }
+}
+
+/// The slots of `cand` whose `pos[slot]` falls in any sorted, disjoint span `(i, j)` of `spans`
+/// (`i < j <= NO_POS`). Linear scan up to 8 spans; branchless binary search above that.
+fn in_spans(pos: &[u32], cand: &RoaringBitmap, spans: &[(u32, u32)]) -> RoaringBitmap {
+    if let &[(i, j)] = spans {
+        return in_span(pos, cand, i, j);
+    }
+    let mut out = RoaringBitmap::new();
+    let mut slots = cand.iter();
+    let mut buf = [0u32; 256];
+    loop {
+        let block = slots.next_many(&mut buf);
+        if block.is_empty() || block[0] as usize >= pos.len() {
+            return out;
+        }
+        let mut kept = 0;
+        if spans.len() <= 8 {
+            for r in 0..block.len() {
+                let s = block[r];
+                let p = pos.get(s as usize).copied().unwrap_or(NO_POS);
+                let mut hit = false;
+                for &(i, j) in spans {
+                    hit |= p.wrapping_sub(i) < j - i;
+                }
+                block[kept] = s;
+                kept += usize::from(hit);
+            }
+        } else {
+            for r in 0..block.len() {
+                let s = block[r];
+                let p = pos.get(s as usize).copied().unwrap_or(NO_POS);
+                let mut lo = 0usize;
+                let mut len = spans.len();
+                while len > 1 {
+                    let half = len / 2;
+                    let mid = lo + half;
+                    if spans[mid].0 <= p {
+                        lo = mid;
+                    }
+                    len -= half;
+                }
+                let (i, j) = spans[lo];
+                block[kept] = s;
+                kept += usize::from(p.wrapping_sub(i) < j - i);
+            }
+        }
+        out.append(block[..kept].iter().copied())
+            .expect("the kept slots ascend");
+    }
+}
+
+/// Slots from disjoint base `spans` that belong to `cand`. When `single_key` is true, `spans` has
+/// one span of a single key so its slots are already strictly ascending.
+fn slots_in_cand(
+    slots: &[u32],
+    spans: &[(u32, u32)],
+    cand: &RoaringBitmap,
+    single_key: bool,
+) -> RoaringBitmap {
+    if single_key {
+        let (i, j) = spans[0];
+        return RoaringBitmap::from_sorted_iter(
+            slots[i as usize..j as usize]
+                .iter()
+                .copied()
+                .filter(|&s| cand.contains(s)),
+        )
+        .expect("single-key base slots ascend strictly");
+    }
+    let mut matched = Vec::new();
+    for &(i, j) in spans {
+        for &s in &slots[i as usize..j as usize] {
+            if cand.contains(s) {
+                matched.push(s);
+            }
+        }
+    }
+    matched.sort_unstable();
+    RoaringBitmap::from_sorted_iter(matched).expect("distinct base slots sort strictly")
 }
 
 impl<K> Default for SortedKeys<K> {
@@ -344,8 +441,9 @@ impl<K: Ord + Copy> OrderedKeys<K> for SortedKeys<K> {
         out
     }
 
-    /// Base candidates by `pos`, minus `removed`; candidates in `recent` by `recent_key`: one
-    /// lookup each. Without `pos`, the range is built.
+    /// Base candidates by `pos` (or by scanning `slots[i..j]` when the span is much smaller than
+    /// `cand`), minus `removed`; candidates in `recent` by `recent_key`. Without `pos` and with a
+    /// large span, the range is built.
     fn probe_slots(
         &self,
         keyed: &RoaringBitmap,
@@ -353,18 +451,20 @@ impl<K: Ord + Copy> OrderedKeys<K> for SortedKeys<K> {
         lo: Bound<K>,
         hi: Bound<K>,
     ) -> RoaringBitmap {
-        if empty_range(&lo, &hi) {
+        if empty_range(&lo, &hi) || cand.is_empty() {
             return RoaringBitmap::new();
         }
-        if self.pos.is_empty() && !self.keys.is_empty() {
-            return cand & &self.range_slots(keyed, lo, hi);
-        }
         let (i, j) = self.base_span(lo, hi);
-        let (i, j) = (i as u32, j as u32);
-        let mut out = if i < j {
-            in_span(&self.pos, cand, i, j)
-        } else {
+        let span_len = (j - i) as u64;
+        let mut out = if span_len == 0 {
             RoaringBitmap::new()
+        } else if span_len.saturating_mul(16) <= cand.len() {
+            let single_key = matches!((lo, hi), (Bound::Included(a), Bound::Included(b)) if a == b);
+            slots_in_cand(&self.slots, &[(i as u32, j as u32)], cand, single_key)
+        } else if self.pos.is_empty() {
+            return cand & &self.range_slots(keyed, lo, hi);
+        } else {
+            in_span(&self.pos, cand, i as u32, j as u32)
         };
         if !self.removed.is_empty() {
             out -= &self.removed;
@@ -379,6 +479,96 @@ impl<K: Ord + Copy> OrderedKeys<K> for SortedKeys<K> {
                         .filter(|s| self.recent_key.get(s).is_some_and(|k| range.contains(k))),
                 )
                 .expect("a filtered ascending iterator is strictly sorted");
+            }
+        }
+        out
+    }
+
+    /// One-pass multi-key probe over `cand`: find sorted, disjoint, merged base spans for all
+    /// distinct `keys`, scan `slots` when their total is small relative to `cand` else test
+    /// `pos[slot]` once per candidate, then subtract `removed` and add matching `recent` entries.
+    fn probe_keys(&self, keyed: &RoaringBitmap, cand: &RoaringBitmap, keys: &[K]) -> RoaringBitmap {
+        if cand.is_empty() || keys.is_empty() {
+            return RoaringBitmap::new();
+        }
+        if keys.len() == 1 {
+            return self.probe_slots(
+                keyed,
+                cand,
+                Bound::Included(keys[0]),
+                Bound::Included(keys[0]),
+            );
+        }
+        let mut uniq: Vec<K> = keys.to_vec();
+        uniq.sort_unstable();
+        uniq.dedup();
+        if uniq.len() == 1 {
+            return self.probe_slots(
+                keyed,
+                cand,
+                Bound::Included(uniq[0]),
+                Bound::Included(uniq[0]),
+            );
+        }
+        let mut spans: Vec<(u32, u32)> = Vec::new();
+        let mut total_span_rows = 0u64;
+        if !self.keys.is_empty() {
+            let mut lo = 0usize;
+            for &k in &uniq {
+                let i = lo + self.keys[lo..].partition_point(|x| *x < k);
+                if i == self.keys.len() {
+                    break;
+                }
+                if self.keys[i] != k {
+                    lo = i;
+                    continue;
+                }
+                let j = i + self.keys[i..].partition_point(|x| *x == k);
+                lo = j;
+                total_span_rows += (j - i) as u64;
+                let (i32, j32) = (i as u32, j as u32);
+                if let Some(last) = spans.last_mut()
+                    && last.1 == i32
+                {
+                    last.1 = j32;
+                } else {
+                    spans.push((i32, j32));
+                }
+            }
+        }
+        let mut out = if spans.is_empty() {
+            RoaringBitmap::new()
+        } else if total_span_rows.saturating_mul(2) <= cand.len() {
+            slots_in_cand(&self.slots, &spans, cand, false)
+        } else if self.pos.is_empty() {
+            let slices: Vec<&[u32]> = spans
+                .iter()
+                .map(|&(i, j)| &self.slots[i as usize..j as usize])
+                .collect();
+            cand & slots_bitmap(&slices, self.universe)
+        } else {
+            in_spans(&self.pos, cand, &spans)
+        };
+        if !self.removed.is_empty() {
+            out -= &self.removed;
+        }
+        if !self.recent.is_empty() {
+            let in_recent = cand & &self.recent_keyed;
+            if !in_recent.is_empty() {
+                if uniq.len() <= in_recent.len() as usize {
+                    for &k in &uniq {
+                        if let Some(bm) = self.recent.get(&k) {
+                            out |= &in_recent & bm;
+                        }
+                    }
+                } else {
+                    out |= RoaringBitmap::from_sorted_iter(in_recent.iter().filter(|s| {
+                        self.recent_key
+                            .get(s)
+                            .is_some_and(|k| uniq.binary_search(k).is_ok())
+                    }))
+                    .expect("a filtered ascending iterator is strictly sorted");
+                }
             }
         }
         out
