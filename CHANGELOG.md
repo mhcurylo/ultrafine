@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.5.2] - unreleased
+
+A performance release. It is a drop-in replacement for `0.5.0` and `0.5.1`: the API and the on-disk formats are the same, and searches return the same hits, scores, certificates and `state_hash` values.
+
+Speedups below were measured in per-change A/B runs against `0.5.1` on Google Cloud (`c4` Intel 4 threads, `c4d` AMD Zen 5 4 threads, `c4a` arm Neoverse V2 8 threads); release-wide numbers will be added after benchmarking `0.5.2-rc.1`.
+
+### Faster
+- **Filtered and `allowed_ids` / `allowed_doc_ids` searches with TTL-expired rows:** checks expiry per candidate when fewer candidates remain than expired rows instead of building the full expired bitmap first, and avoids cloning an exact filter bitmap when no candidate has expired. At 1M × 768 with 50k expired rows: 10 `allowed_ids` 246x to 291x faster (1.6–1.8 ms to 5–7 µs), 0.01% filters 52x to 139x faster, 1% filters 3.0x to 4.7x faster, and 10% ordered filters 1.3x to 1.6x faster; unfiltered scans are unchanged.
+- **Compound `and` filters with `in`, `nin`, `any`, or `ne` on indexed integer, float, and datetime fields:** probes multiple values in a single pass over the candidate set and scans matching slots directly for small spans. At 1M rows with a 5% running candidate set: `nin` with 50 values is 1.7x to 6.5x faster (768d); `nin` with 500 values is 10x to 39x faster (768d) and 29x to 43x faster (128d).
+- **Multi-threaded filtered searches with broad filters:** streams matching `RoaringBitmap` ranges directly per worker instead of copying all matching row IDs into a temporary buffer on one thread before fan-out (avoiding up to 2 MiB of temporary allocation at 50% of 1M rows). At 10% and 50% scattered selectivity over 1M rows: single queries are 1.14x to 1.25x faster (up to 1.35x) at 768d and 1.53x to 1.77x faster (up to 2.22x) at 128d; batches of 2 to 8 queries are 1.11x to 1.31x faster at 768d and 1.36x to 1.73x faster at 128d; batches of 32 queries are 1.05x to 1.08x (768d) and 1.13x to 1.21x (128d).
+- **Unfiltered searches with tombstones or TTL-expired rows:** uses 16-row dead bitmasks and skips all-dead 128-row windows before scoring and all-dead 16-row tiles before reading error norms. At 1M rows (128d and 768d, cosine and L2): 1.40x to 1.47x faster (up to 1.97x) when 0..25% of rows form contiguous dead blocks, and 1.01x to 1.03x faster for 2% and 25% scattered dead rows; 0% dead is unchanged.
+- **Multi-threaded `search_batch` (`Q >= 8`):** merges per-worker scan pieces, classifies boundary survivors without intermediate copies, and runs exact scoring per query in one parallel stage instead of reducing serially on one thread first. At 1M × 768 cosine (`Q = 8, 64, 256`, `k = 10`, `k = 10` with `dedup_by_doc_id`, `k = 100`, unfiltered and 1% filtered): 1.08x to 1.09x faster on Intel and AMD (1.10x to 1.11x at `Q >= 64`) and 1.14x to 1.15x faster on arm (1.12x to 1.13x at `Q = 8`, 1.16x at `Q >= 64`).
+- **Searches with larger `k` (`k >= 16`) or `dedup_by_doc_id`:** tracks the top set with an in-place binary min-heap instead of sorted-vector shifts once the tracked size exceeds 16. At 100k to 1M rows: 1.01x to 1.06x faster across `k = 10` with `dedup_by_doc_id`, `k = 50`, and `k = 100`, and 1.08x to 1.16x faster for parallel batches of 8 at `k = 100`; `k = 10` without dedup is unchanged.
+- **Unfiltered batches (`Q >= 4`) on arm64:** emits one contiguous metadata prefetch per 4-doc group in the NEON batch kernel. On `c4a` (128d to 1536d): 1.01x to 1.05x faster (1.04x to 1.05x at 128d, `Q = 4`).
+
+### Upgrade
+Nothing to migrate. `0.5.0`, `0.5.1` and `0.5.2` open each other's stores, so you can also go back.
+
 ## [0.5.1] - 2026-12-28
 
 A bug fix release for crash safety. It is a drop-in replacement for `0.5.0`: the API and the on-disk formats are the same, and searches return the same hits, scores, certificates and `state_hash` values. The code of searches is unchanged, so it was not benchmarked again; the figures in the documentation are those of `0.5.0-rc.1`.
