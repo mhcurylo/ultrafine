@@ -417,6 +417,95 @@ impl StreamingTopK {
             pruned_count,
         }
     }
+
+    /// Merge `rest[..][qi]` into `self` and finalize without copying intermediate survivor
+    /// buffers. Piece order is preserved.
+    #[inline]
+    pub(crate) fn finalize_with_rest(
+        mut self,
+        rest: &[Vec<Self>],
+        qi: usize,
+        total_m: usize,
+    ) -> StreamingPartition {
+        if rest.is_empty() {
+            return self.finalize(total_m);
+        }
+        for piece in rest {
+            let other = &piece[qi];
+            self.top_lo.merge(&other.top_lo, self.eff_k);
+            self.top_hi.merge(&other.top_hi, self.eff_k + 1);
+            if other.min_lo < self.min_lo {
+                self.min_lo = other.min_lo;
+            }
+        }
+        let tau = self.top_lo.last().unwrap_or(0);
+        let sigma = if total_m <= self.eff_k {
+            self.min_lo - 1
+        } else {
+            self.top_hi.last().unwrap_or(0)
+        };
+        if self.allow_prune
+            && self.top_lo.len() == self.eff_k
+            && self.top_hi.len() == self.eff_k + 1
+        {
+            self.running_cutoff = self.running_cutoff.max(tau.min(sigma));
+        }
+        let cutoff = self.running_cutoff;
+
+        let mut count_lo_ge = 0usize;
+        let mut count_hi_gt = 0usize;
+        let mut scan_counts = |surv: &[(usize, i64, u64)]| {
+            for &(_, v, e) in surv {
+                let e_i = e as i64;
+                let hi = v + e_i;
+                if hi < cutoff {
+                    continue;
+                }
+                if v - e_i >= tau {
+                    count_lo_ge += 1;
+                }
+                if hi > sigma {
+                    count_hi_gt += 1;
+                }
+            }
+        };
+        scan_counts(&self.survivors);
+        for piece in rest {
+            scan_counts(&piece[qi].survivors);
+        }
+        let use_tau = count_lo_ge >= self.eff_k;
+        let use_sigma = count_hi_gt <= self.eff_k;
+
+        let mut sure_winners = Vec::with_capacity(self.eff_k);
+        let mut boundary = Vec::new();
+        let mut classify = |surv: &[(usize, i64, u64)]| {
+            for &(pos, v, e) in surv {
+                let e_i = e as i64;
+                let hi = v + e_i;
+                if hi < cutoff {
+                    continue;
+                }
+                let lo = v - e_i;
+                if use_sigma && lo > sigma {
+                    sure_winners.push((pos, v));
+                } else if !(use_tau && hi < tau) {
+                    boundary.push(pos);
+                }
+            }
+        };
+        classify(&self.survivors);
+        for piece in rest {
+            classify(&piece[qi].survivors);
+        }
+        let pruned_count = total_m - sure_winners.len() - boundary.len();
+        StreamingPartition {
+            sure_winners,
+            boundary,
+            tau,
+            sigma,
+            pruned_count,
+        }
+    }
 }
 
 /// Verified Top-k trichotomy matching `certifyTopK` (`Guard/TopK.lean`) bit-for-bit.
@@ -578,6 +667,50 @@ mod tests {
                 (exact.tau, exact.sigma, exact.pruned_count),
                 "merged k={k}"
             );
+
+            // Multi-piece `finalize_with_rest` matches `certify_topk_scores` for inline and heap.
+            let third = scores.len() / 3;
+            let mut p0 = StreamingTopK::new(k, scores.len());
+            let mut p1 = StreamingTopK::new(k, scores.len());
+            let mut p2 = StreamingTopK::new(k, scores.len());
+            for (pos, &(v, e)) in scores[..third].iter().enumerate() {
+                p0.push(pos, v, e);
+            }
+            for (off, &(v, e)) in scores[third..2 * third].iter().enumerate() {
+                p1.push(third + off, v, e);
+            }
+            for (off, &(v, e)) in scores[2 * third..].iter().enumerate() {
+                p2.push(2 * third + off, v, e);
+            }
+            let part = p0.finalize_with_rest(&[vec![p1], vec![p2]], 0, scores.len());
+            let mut got_w: Vec<usize> = part.sure_winners.iter().map(|&(p, _)| p).collect();
+            got_w.sort_unstable();
+            let mut got_b = part.boundary;
+            got_b.sort_unstable();
+            assert_eq!(got_w, exact.sure_winners, "rest k={k}");
+            assert_eq!(got_b, exact.boundary, "rest k={k}");
+            assert_eq!(
+                (part.tau, part.sigma, part.pruned_count),
+                (exact.tau, exact.sigma, exact.pruned_count),
+                "rest k={k}"
+            );
         }
+
+        // `finalize_with_rest` when `total_m <= eff_k` (no pruning; `sigma = min_lo - 1`).
+        let small = [(100i64, 2u64), (50, 1), (80, 3), (20, 4)];
+        let mut a = StreamingTopK::new(5, small.len());
+        let mut b = StreamingTopK::new(5, small.len());
+        for (pos, &(v, e)) in small[..2].iter().enumerate() {
+            a.push(pos, v, e);
+        }
+        for (off, &(v, e)) in small[2..].iter().enumerate() {
+            b.push(2 + off, v, e);
+        }
+        let part = a.finalize_with_rest(&[vec![b]], 0, small.len());
+        let exact = certify_topk_scores(5, &small);
+        assert_eq!(
+            (part.tau, part.sigma, part.pruned_count),
+            (exact.tau, exact.sigma, exact.pruned_count)
+        );
     }
 }

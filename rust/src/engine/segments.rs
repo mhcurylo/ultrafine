@@ -1,6 +1,6 @@
 //! Segmented and single-index search drivers over a map spec and tie order.
 
-use super::certify::{SearchCertificate, StreamingPartition, TieOrder};
+use super::certify::{SearchCertificate, StreamingTopK, TieOrder};
 use super::finish::FINISH_PAR_MIN_DOCS;
 use super::metric::{MapBounds, MapSpec};
 use super::query::PreparedQuery;
@@ -207,9 +207,10 @@ pub(crate) fn search_segments_batch<S: MapSpec, T: TieOrder>(
             doc_base: p.doc_base,
         })
         .collect();
-    let parts_scanned =
-        VerifiedIndex::scan_segments_batch(&segs, &prepared, tier, eff_k, m, threads);
-    let finish = |(i, part): (usize, StreamingPartition)| {
+    let (first, rest) =
+        VerifiedIndex::scan_segments_batch_pieces(&segs, &prepared, tier, eff_k, m, threads);
+    let finish = |(i, acc): (usize, StreamingTopK)| {
+        let part = acc.finalize_with_rest(&rest, i, m);
         VerifiedIndex::finish_segments(queries[i], &prepared[i], &segs, i, eff_k, m, part, tie)
     };
     // Finishing a query over a handful of candidates takes microseconds: below
@@ -219,15 +220,15 @@ pub(crate) fn search_segments_batch<S: MapSpec, T: TieOrder>(
         .flatten();
     if let Some(n) = workers {
         // At most `n` pieces, so at most `n` threads.
-        let min_len = parts_scanned.len().div_ceil(n);
-        parts_scanned
+        let min_len = first.len().div_ceil(n);
+        first
             .into_par_iter()
             .enumerate()
             .with_min_len(min_len)
             .map(finish)
             .collect()
     } else {
-        parts_scanned.into_iter().enumerate().map(finish).collect()
+        first.into_iter().enumerate().map(finish).collect()
     }
 }
 

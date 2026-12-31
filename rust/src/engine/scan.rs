@@ -533,13 +533,11 @@ impl VerifiedIndex {
                         acc
                     },
                 )
-                .reduce(
-                    || StreamingTopK::new(eff_k, m),
-                    |mut a, b| {
-                        a.merge(b);
-                        a
-                    },
-                )
+                .reduce_with(|mut a, b| {
+                    a.merge(b);
+                    a
+                })
+                .unwrap_or_else(|| StreamingTopK::new(eff_k, m))
         } else {
             let mut acc = StreamingTopK::new(eff_k, m);
             for (si, (seg, &run)) in segs.iter().zip(&bm_run).enumerate() {
@@ -560,16 +558,18 @@ impl VerifiedIndex {
 
     /// Stage 1 for many queries over `segs` (`maps[i]` of each segment for query `i`): the same
     /// chunking as [`Self::scan_segments`], but each `STREAM_BATCH_DOCS` candidates are scored for
-    /// every query, [`MAX_BATCH_Q`] at a time, while their codes are in cache.
+    /// every query, [`MAX_BATCH_Q`] at a time, while their codes are in cache. Returns the first
+    /// fold piece and any remaining fold pieces in chunk order so each query can merge, finalize,
+    /// and finish in one parallel stage.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn scan_segments_batch<M: ScoreMap>(
+    pub(super) fn scan_segments_batch_pieces<M: ScoreMap>(
         segs: &[Seg<'_, M>],
         prepared: &[PreparedQuery],
         tier: SimdTier,
         eff_k: usize,
         m: usize,
         threads: Threads,
-    ) -> Vec<StreamingPartition> {
+    ) -> (Vec<StreamingTopK>, Vec<Vec<StreamingTopK>>) {
         let nq = prepared.len();
         let scan_len: usize = segs.iter().map(Seg::scan_len).sum();
         // Bounds every row the kernels score.
@@ -760,9 +760,9 @@ impl VerifiedIndex {
                 pos += count;
             }
         };
-        let accs = if let Some(chunk_size) = scan_chunk_size_batch(threads, scan_len, nq) {
+        if let Some(chunk_size) = scan_chunk_size_batch(threads, scan_len, nq) {
             let n_chunks = scan_len.div_ceil(chunk_size);
-            (0..n_chunks)
+            let pieces: Vec<Vec<StreamingTopK>> = (0..n_chunks)
                 .into_par_iter()
                 .fold(
                     || (new_accs(), BatchBufs::new()),
@@ -774,21 +774,18 @@ impl VerifiedIndex {
                     },
                 )
                 .map(|(accs, _)| accs)
-                .reduce(new_accs, |mut a, b| {
-                    for (x, y) in a.iter_mut().zip(b) {
-                        x.merge(y);
-                    }
-                    a
-                })
+                .collect();
+            let mut it = pieces.into_iter();
+            let first = it.next().unwrap_or_else(new_accs);
+            (first, it.collect())
         } else {
             let mut accs = new_accs();
             let mut bufs = BatchBufs::new();
             for (si, seg) in segs.iter().enumerate() {
                 scan_range(si, &mut accs, &mut bufs, 0, seg.scan_len(), None);
             }
-            accs
-        };
-        accs.into_iter().map(|a| a.finalize(m)).collect()
+            (accs, Vec::new())
+        }
     }
 }
 
@@ -1159,10 +1156,26 @@ mod tests {
             pos_base: 0,
             doc_base: 0,
         };
-        let got_b =
-            VerifiedIndex::scan_segments_batch(&[seg_plain_b], &qs, tier, 10, visible, INLINE);
-        let want_b =
-            VerifiedIndex::scan_segments_batch(&[seg_id_b], &qs, tier, 10, visible, INLINE);
+        let (got_first, got_rest) = VerifiedIndex::scan_segments_batch_pieces(
+            &[seg_plain_b],
+            &qs,
+            tier,
+            10,
+            visible,
+            INLINE,
+        );
+        let (want_first, want_rest) =
+            VerifiedIndex::scan_segments_batch_pieces(&[seg_id_b], &qs, tier, 10, visible, INLINE);
+        let got_b: Vec<_> = got_first
+            .into_iter()
+            .enumerate()
+            .map(|(i, a)| a.finalize_with_rest(&got_rest, i, visible))
+            .collect();
+        let want_b: Vec<_> = want_first
+            .into_iter()
+            .enumerate()
+            .map(|(i, a)| a.finalize_with_rest(&want_rest, i, visible))
+            .collect();
         for (g, w) in got_b.iter().zip(&want_b) {
             assert_eq!(g.sure_winners, w.sure_winners);
             assert_eq!(g.boundary, w.boundary);
