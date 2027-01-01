@@ -418,6 +418,22 @@ impl<K: Ord + Copy> SortedKeys<K> {
         };
         (i, j.max(i))
     }
+
+    /// Strictly ascending slots keyed `k` when `removed` and `recent` are empty.
+    pub(super) fn exact_slice(&self, k: K) -> Option<&[u32]> {
+        if !self.removed.is_empty() || !self.recent.is_empty() {
+            return None;
+        }
+        let (i, j) = self.base_span(Bound::Included(k), Bound::Included(k));
+        Some(&self.slots[i..j])
+    }
+
+    /// Fold pending `removed` and `recent` entries into the sorted base arrays.
+    pub(super) fn settle(&mut self) {
+        if !self.removed.is_empty() || !self.recent_keyed.is_empty() {
+            *self = Self::from_sorted(self.entries());
+        }
+    }
 }
 
 impl<K: Ord + Copy> OrderedKeys<K> for SortedKeys<K> {

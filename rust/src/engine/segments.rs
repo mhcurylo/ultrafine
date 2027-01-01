@@ -100,25 +100,32 @@ fn is_clustered_filter<S>(parts: &[Segment<'_, S>], m: usize) -> bool {
     }
     let mut clustered_docs = 0usize;
     for p in parts {
-        let ScanMask::Bitmap {
-            bitmap,
-            base,
-            count,
-        } = p.mask
-        else {
-            return false;
-        };
-        if count >= 16 {
-            let lo = base as u32;
-            let hi = (base + p.index.n_docs) as u32;
-            let mut it = bitmap.range(lo..hi);
-            if it
-                .next()
-                .zip(it.next_back())
-                .is_some_and(|(first, last)| ((last - first) as usize) < count * 4)
-            {
-                clustered_docs += count;
+        match p.mask {
+            ScanMask::Bitmap {
+                bitmap,
+                base,
+                count,
+            } => {
+                if count >= 16 {
+                    let lo = base as u32;
+                    let hi = (base + p.index.n_docs) as u32;
+                    let mut it = bitmap.range(lo..hi);
+                    if it
+                        .next()
+                        .zip(it.next_back())
+                        .is_some_and(|(first, last)| ((last - first) as usize) < count * 4)
+                    {
+                        clustered_docs += count;
+                    }
+                }
             }
+            ScanMask::Slice { slots, .. } => {
+                let count = slots.len();
+                if count >= 16 && ((slots[count - 1] - slots[0]) as usize) < count * 4 {
+                    clustered_docs += count;
+                }
+            }
+            _ => return false,
         }
     }
     clustered_docs * 4 >= m * 3

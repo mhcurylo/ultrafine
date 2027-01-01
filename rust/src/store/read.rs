@@ -184,10 +184,13 @@ pub(super) trait Reads: Versioned {
         match filter {
             None => Ok(guard.visible_count()),
             Some(expr) => {
-                if expired.is_none()
-                    && let Some(bm) = guard.meta_index.exact_bitmap(expr)
-                {
-                    return Ok(bm.len() as usize);
+                if expired.is_none() {
+                    if let Some(slots) = guard.meta_index.exact_slice(expr) {
+                        return Ok(slots.len());
+                    }
+                    if let Some(bm) = guard.meta_index.exact_bitmap(expr) {
+                        return Ok(bm.len() as usize);
+                    }
                 }
                 let mut matching = guard.eval_filter_bitmap(expr, None)?;
                 if let Some(e) = expired {

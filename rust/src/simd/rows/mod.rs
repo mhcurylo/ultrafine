@@ -127,6 +127,9 @@ enum Groups {
 }
 
 /// A quantized query in row order. Up to 2048 dims it holds no heap memory.
+// Aligning to 1024 B on aarch64 avoids a 1024-byte stack-offset conflict with 2 MiB-aligned
+// `codes`/`metas` buffers on Neoverse V2 (`values_i8mm` L2 demand refills and backend memory stalls).
+#[cfg_attr(target_arch = "aarch64", repr(align(1024)))]
 pub struct RowQuery {
     groups: Groups,
     /// `ceil(||q||)`

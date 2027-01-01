@@ -49,6 +49,7 @@ pub fn dot_i16_i16_with_tier(tier: SimdTier, a: &[i16], b: &[i16]) -> i64 {
 
 /// Zero-copy exact dot product between `q: &[i16]` and raw little-endian `i16` bytes (`mmap`),
 /// at the detected tier ([`dot_i16_le_bytes_with_tier`]).
+#[cfg(any(test, feature = "__internals"))]
 #[inline]
 pub fn dot_i16_le_bytes(q: &[i16], doc_le_bytes: &[u8]) -> i64 {
     dot_i16_le_bytes_with_tier(SimdTier::detect(), q, doc_le_bytes)

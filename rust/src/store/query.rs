@@ -148,9 +148,15 @@ pub(super) trait Searches: Versioned {
         let guard = self.version_for(opts.filter.iter())?;
         let cands = guard.scan_candidates(opts.scope(), guard.clock.now_ms())?;
         let ids = &guard.slot_to_id;
+        let slice_bm;
         let (cand_bm, expired) = match &cands {
             OwnedCandidates::All => (None, None),
             OwnedCandidates::DeadMask { expired, .. } => (None, expired.as_ref()),
+            OwnedCandidates::Slice(slots) => {
+                slice_bm = roaring::RoaringBitmap::from_sorted_iter(slots.iter().copied())
+                    .expect("slice slots ascend strictly");
+                (Some(&slice_bm), None)
+            }
             OwnedCandidates::Bitmap(bm) => (Some(bm.as_ref()), None),
         };
         let mask_live = matches!(cands, OwnedCandidates::DeadMask { .. });
@@ -221,6 +227,11 @@ pub(super) trait Searches: Versioned {
         }
         let (scores, sparse_max, postings_scored) = match &cands {
             OwnedCandidates::Bitmap(bm) => guard.sparse.scores_for_bitmap(sparse, bm),
+            OwnedCandidates::Slice(slots) => {
+                let bm = roaring::RoaringBitmap::from_sorted_iter(slots.iter().copied())
+                    .expect("slice slots ascend strictly");
+                guard.sparse.scores_for_bitmap(sparse, &bm)
+            }
             OwnedCandidates::All | OwnedCandidates::DeadMask { .. } => {
                 guard.sparse.scores_all_hybrid(sparse)
             }

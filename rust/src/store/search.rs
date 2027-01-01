@@ -174,13 +174,15 @@ pub(super) fn dedup_ranked_by_doc_id(mut hits: Vec<RankedHit>) -> Vec<RankedHit>
     hits
 }
 
-/// Resolved search candidates: full scan, live-masked scan, or a sorted roaring bitmap.
+/// Resolved search candidates: full scan, live-masked scan, sorted slice, or a sorted roaring
+/// bitmap.
 pub(super) enum OwnedCandidates<'a> {
     All,
     DeadMask {
         expired: Option<RoaringBitmap>,
         visible_count: usize,
     },
+    Slice(&'a [u32]),
     Bitmap(Cow<'a, RoaringBitmap>),
 }
 
@@ -197,6 +199,7 @@ impl OwnedCandidates<'_> {
                 expired: expired.as_ref(),
                 visible_count: *visible_count,
             },
+            Self::Slice(slots) => ScanMask::Slice { slots, base: 0 },
             Self::Bitmap(bm) => ScanMask::Bitmap {
                 bitmap: bm,
                 base: 0,
@@ -209,6 +212,7 @@ impl OwnedCandidates<'_> {
         match self {
             Self::All => total_slots,
             Self::DeadMask { visible_count, .. } => *visible_count,
+            Self::Slice(slots) => slots.len(),
             Self::Bitmap(bm) => bm.len() as usize,
         }
     }
@@ -330,11 +334,17 @@ impl StoreInner {
         if scope.allowed_ids.is_none()
             && scope.allowed_doc_ids.is_none()
             && let Some(expr) = scope.filter
-            && let Some(bm) = self.meta_index.exact_bitmap(expr)
         {
-            return Ok(OwnedCandidates::Bitmap(
-                self.expiry.filter_expired_cow(bm, now_ms),
-            ));
+            if !self.expiry.may_have_expired(now_ms)
+                && let Some(slots) = self.meta_index.exact_slice(expr)
+            {
+                return Ok(OwnedCandidates::Slice(slots));
+            }
+            if let Some(bm) = self.meta_index.exact_bitmap(expr) {
+                return Ok(OwnedCandidates::Bitmap(
+                    self.expiry.filter_expired_cow(bm, now_ms),
+                ));
+            }
         }
 
         let mut id_scope: Option<RoaringBitmap> = None;

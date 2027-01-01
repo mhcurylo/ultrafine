@@ -353,6 +353,20 @@ impl Vectors {
                     })
                     .collect()
             }
+            ScanMask::Slice { slots, base } => {
+                debug_assert_eq!(base, 0);
+                ranges
+                    .into_iter()
+                    .map(|r| {
+                        let lo = slots.partition_point(|&s| (s as usize) < r.start);
+                        let hi = lo + slots[lo..].partition_point(|&s| (s as usize) < r.end);
+                        ScanMask::Slice {
+                            slots: &slots[lo..hi],
+                            base: r.start,
+                        }
+                    })
+                    .collect()
+            }
             ScanMask::Bitmap { bitmap, base, .. } => {
                 debug_assert_eq!(base, 0);
                 ranges
@@ -609,7 +623,8 @@ mod tests {
             dead.push(i % 7 == 3);
         }
         let slots: Vec<usize> = (0..n).filter(|i| i % 3 != 1).collect();
-        let bm: roaring::RoaringBitmap = slots.iter().map(|&s| s as u32).collect();
+        let slots_u32: Vec<u32> = slots.iter().map(|&s| s as u32).collect();
+        let bm: roaring::RoaringBitmap = slots_u32.iter().copied().collect();
         let masks = [
             ScanMask::All,
             ScanMask::DeadMask {
@@ -617,6 +632,10 @@ mod tests {
                 base: 0,
                 expired: None,
                 visible_count: n - dead.count_ones(),
+            },
+            ScanMask::Slice {
+                slots: &slots_u32,
+                base: 0,
             },
             ScanMask::Bitmap {
                 bitmap: &bm,

@@ -9,11 +9,14 @@ mod dot;
 pub(crate) mod quantize;
 pub mod rows;
 
-pub use dot::{dot_i16_i16, dot_i16_le_bytes};
+pub use dot::dot_i16_i16;
 #[cfg(feature = "__internals")]
 pub use dot::{
-    dot_i16_i16_scalar, dot_i16_i16_with_tier, dot_i16_le_bytes_scalar, dot_i16_le_bytes_with_tier,
+    dot_i16_i16_scalar, dot_i16_i16_with_tier, dot_i16_le_bytes, dot_i16_le_bytes_scalar,
+    dot_i16_le_bytes_with_tier,
 };
+#[cfg(not(feature = "__internals"))]
+pub(crate) use dot::{dot_i16_i16_with_tier, dot_i16_le_bytes_with_tier};
 
 /// Consecutive docs that a scan drops together when none of them can reach the top `k`. Parallel
 /// chunks start at a multiple of it. Rows are stored one after another, not by tile.

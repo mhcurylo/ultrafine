@@ -1332,3 +1332,130 @@ fn ordered_probes_handle_spans_removed_recent_and_deltas() {
     store.compact().unwrap();
     assert_filters_match(&store, &model, &filters).unwrap();
 }
+
+/// Settled `SortedKeys` single-key `Eq` routes through `ScanMask::Slice` (parallel, batched,
+/// clustered, contiguous, empty, sparse, hybrid, count) and matches an unindexed store bit-for-bit,
+/// including across dirty overlays, fallback values, and `Float`/`Datetime` fields.
+#[test]
+fn ordered_eq_slice_fast_path_matches_unindexed_across_modes() {
+    use ultrafine_vec::{HybridSearchOptions, INLINE, SparseSearchOptions, SparseVector};
+
+    const N: usize = 9_000;
+    const DIM: usize = 8;
+    let indexed = VerifiedStore::in_memory(Some(DIM), Metric::Cosine).unwrap();
+    let plain = VerifiedStore::in_memory(Some(DIM), Metric::Cosine).unwrap();
+
+    let mut s = 0x51a7u64;
+    let mut next_f = || {
+        s = s
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((s >> 40) as f32) / ((1u64 << 24) as f32) - 0.5
+    };
+    let recs: Vec<UpsertRecord> = (0..N)
+        .map(|i| {
+            let v: Vec<f32> = (0..DIM).map(|_| next_f()).collect();
+            let sp =
+                SparseVector::new(vec![(i % 13) as u32, 100], vec![1 + (i % 5) as u16, 2]).unwrap();
+            let pl = payload!({
+                // Scattered > 8192 matches (`i % 10 != 9` -> 8100, plus `i % 2 == 0` -> 4500,
+                // and `big == 0` -> 8400 scattered across all 9000 slots so parallel chunking runs).
+                "big": if i % 15 == 0 { 1i64 } else { 0i64 },
+                // Clustered (`20..60`, 40 slots with span < 4 * count) and contiguous (`100..200`).
+                "clust": if (20..60).contains(&i) && i % 2 == 0 { 1i64 } else { 2i64 },
+                "run": if (100..200).contains(&i) { 7i64 } else { 0i64 },
+                "score": if i % 10 == 0 { 1.5f64 } else { 2.5f64 },
+                "ts": if i % 10 == 0 { "2026-01-01T00:00:00Z" } else { "2026-06-01T00:00:00Z" },
+            });
+            UpsertRecord::new(v)
+                .with_id(i as u64)
+                .with_payload(pl)
+                .with_sparse(sp)
+        })
+        .collect();
+    indexed.upsert(recs.clone()).unwrap();
+    plain.upsert(recs).unwrap();
+
+    // Creating payload indexes after upsert runs `settle_field` on Integer, Float, and Datetime.
+    indexed
+        .create_payload_index("big", FieldIndexType::Integer)
+        .unwrap();
+    indexed
+        .create_payload_index("clust", FieldIndexType::Integer)
+        .unwrap();
+    indexed
+        .create_payload_index("run", FieldIndexType::Integer)
+        .unwrap();
+    indexed
+        .create_payload_index("score", FieldIndexType::Float)
+        .unwrap();
+    indexed
+        .create_payload_index("ts", FieldIndexType::Datetime)
+        .unwrap();
+
+    let q1: Vec<f32> = (0..DIM).map(|_| next_f()).collect();
+    let q_batch: Vec<f32> = (0..4 * DIM).map(|_| next_f()).collect();
+    let sp_q = SparseVector::new(vec![0, 3, 100], vec![3, 2, 1]).unwrap();
+
+    let filters = [
+        FilterExpr::eq("big", 0i64),
+        FilterExpr::eq("big", 999i64), // empty slice
+        FilterExpr::eq("clust", 1i64), // clustered slice
+        FilterExpr::eq("run", 7i64),   // contiguous slice
+        FilterExpr::eq("score", 1.5f64),
+        FilterExpr::eq("ts", "2026-01-01T00:00:00Z"),
+    ];
+    for flt in &filters {
+        assert_eq!(
+            indexed.count(Some(flt)).unwrap(),
+            plain.count(Some(flt)).unwrap()
+        );
+        for threads in [INLINE, None] {
+            let opts = SearchOptions::default()
+                .with_k(10)
+                .with_filter(Some(flt.clone()))
+                .with_threads(threads);
+            let a = indexed.search(&q1, &opts).unwrap();
+            let b = plain.search(&q1, &opts).unwrap();
+            assert_eq!(a.hits, b.hits);
+            assert_eq!(a.cert, b.cert);
+
+            let ba = indexed.search_batch(&q_batch, DIM, &opts).unwrap();
+            let bb = plain.search_batch(&q_batch, DIM, &opts).unwrap();
+            for (ra, rb) in ba.iter().zip(&bb) {
+                assert_eq!(ra.hits, rb.hits);
+                assert_eq!(ra.cert, rb.cert);
+            }
+        }
+        let sp_opts = SparseSearchOptions::default()
+            .with_k(10)
+            .with_filter(Some(flt.clone()));
+        assert_eq!(
+            indexed.search_sparse(&sp_q, &sp_opts).unwrap().hits,
+            plain.search_sparse(&sp_q, &sp_opts).unwrap().hits
+        );
+        let hy_opts = HybridSearchOptions::default()
+            .with_k(10)
+            .with_filter(Some(flt.clone()));
+        assert_eq!(
+            indexed.search_hybrid(&q1, &sp_q, &hy_opts).unwrap().hits,
+            plain.search_hybrid(&q1, &sp_q, &hy_opts).unwrap().hits
+        );
+    }
+
+    // Dirty overlay (`recent` + `removed` non-empty) and fallback slot must fall back cleanly.
+    let extra = UpsertRecord::new(vec![0.1f32; DIM])
+        .with_id(N as u64)
+        .with_payload(payload!({"big": "not-an-int", "score": 1.5f64}));
+    indexed.delete(&[0u64.into()]).unwrap();
+    plain.delete(&[0u64.into()]).unwrap();
+    indexed.upsert(vec![extra.clone()]).unwrap();
+    plain.upsert(vec![extra]).unwrap();
+    for flt in [FilterExpr::eq("big", 0i64), FilterExpr::eq("score", 1.5f64)] {
+        let opts = SearchOptions::default().with_k(10).with_filter(Some(flt));
+        let a = indexed.search(&q1, &opts).unwrap();
+        let b = plain.search(&q1, &opts).unwrap();
+        assert_eq!(a.hits, b.hits);
+        assert_eq!(a.cert, b.cert);
+    }
+}

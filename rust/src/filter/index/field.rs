@@ -761,6 +761,25 @@ impl MetadataIndex {
         }
     }
 
+    /// Strictly ascending slots for an ordered `eq` when the field has no fallback slots and its
+    /// `SortedKeys` has no pending overlay.
+    pub fn exact_slice(&self, expr: &FilterExpr) -> Option<&[u32]> {
+        let FilterExpr::Eq { key, value } = expr else {
+            return None;
+        };
+        let field = self.fields.get(key)?;
+        if !field.fallback.is_empty() {
+            return None;
+        }
+        let json = value.as_json()?;
+        match &field.data {
+            FieldIndexData::Integer(map) => map.exact_slice(exact_i128_key(json)?),
+            FieldIndexData::Float(map) => map.exact_slice(exact_f64_key(json)?),
+            FieldIndexData::Datetime(map) => map.exact_slice(exact_datetime_key(json)?),
+            _ => None,
+        }
+    }
+
     pub fn insert_slot(&mut self, slot: usize, payload: &Payload) {
         let s = slot as u32;
         self.live.insert(s);
@@ -827,15 +846,18 @@ impl MetadataIndex {
         self.fields.get(field).map(|idx| idx.key_ranks(n_slots))
     }
 
-    /// Call after filling `field` slot by slot: its keyword maps take their compact form.
+    /// Call after filling `field` slot by slot: keyword and ordered maps take their compact form.
     pub fn settle_field(&mut self, field: &str) {
-        if let Some(FieldIndex {
-            data: FieldIndexData::Keyword { scalar, elem, .. },
-            ..
-        }) = self.fields.get_mut(field)
-        {
-            scalar.settle();
-            elem.settle();
+        if let Some(FieldIndex { data, .. }) = self.fields.get_mut(field) {
+            match data {
+                FieldIndexData::Keyword { scalar, elem, .. } => {
+                    scalar.settle();
+                    elem.settle();
+                }
+                FieldIndexData::Integer(m) | FieldIndexData::Datetime(m) => m.settle(),
+                FieldIndexData::Float(m) => m.settle(),
+                FieldIndexData::Bool(_) => {}
+            }
         }
     }
 

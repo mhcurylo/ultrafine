@@ -123,10 +123,14 @@ impl VerifiedIndex {
                 hinted = upto;
             }
         };
+        let tier = crate::simd::SimdTier::detect();
         // `(global doc, dot, key)`: ranked by the exact key, reported by the dot.
         let keyed = |gdoc: usize, si: usize, doc: usize| {
             let seg = &segs[si];
-            let dot = seg.index.exact.dot_i16(doc, padded_dim, q_padded);
+            let dot = seg
+                .index
+                .exact
+                .dot_i16_with_tier(tier, doc, padded_dim, q_padded);
             (gdoc, dot, seg.maps[qi].exact(doc, dot))
         };
         let by_key = |a: &(usize, i64, i128), b: &(usize, i64, i128)| {
@@ -142,6 +146,12 @@ impl VerifiedIndex {
         let probe = ExactReadProbe::start(reads_mmap);
         for (i, &(gdoc, si, doc, is_winner)) in docs_to_read.iter().enumerate() {
             hint_ahead(i);
+            if let Some(&(_, next_si, next_doc, _)) = docs_to_read.get(i + 1) {
+                segs[next_si]
+                    .index
+                    .exact
+                    .prefetch_doc_cpu(next_doc, padded_dim);
+            }
             let scored = keyed(gdoc, si, doc);
             if is_winner {
                 final_pairs.push(scored);

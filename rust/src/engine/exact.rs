@@ -2,7 +2,7 @@
 
 use crate::disk::checksum::{ChecksumTable, FileChecksums, VerifyingReader};
 use crate::error::{Result, UltrafineError};
-use crate::simd::{dot_i16_i16, dot_i16_le_bytes};
+use crate::simd::{SimdTier, dot_i16_i16_with_tier, dot_i16_le_bytes_with_tier};
 use memmap2::Mmap;
 use std::fs::{File, Metadata};
 use std::io::{BufReader, Read, Write};
@@ -37,6 +37,26 @@ impl FileId {
 
 /// Unit of the page-in hints. No supported system has smaller pages.
 const GRANULE: usize = 4096;
+
+#[inline(always)]
+fn prefetch_l1(p: *const u8) {
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: prefetch hints may name any address.
+    unsafe {
+        core::arch::x86_64::_mm_prefetch::<{ core::arch::x86_64::_MM_HINT_T0 }>(p.cast());
+    }
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: prefetch hints may name any address.
+    unsafe {
+        core::arch::asm!(
+            "prfm pldl1keep, [{p}]",
+            p = in(reg) p,
+            options(nostack, readonly, preserves_flags)
+        );
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    let _ = p;
+}
 
 /// A mapped row file. On Linux it also records which granules were hinted.
 ///
@@ -313,16 +333,32 @@ impl ExactStore {
         }
     }
 
+    #[cfg(any(test, feature = "__internals"))]
     #[inline]
     pub fn dot_i16(&self, doc_idx: usize, padded_dim: usize, q_padded: &[i16]) -> i64 {
+        self.dot_i16_with_tier(SimdTier::detect(), doc_idx, padded_dim, q_padded)
+    }
+
+    #[inline]
+    pub(crate) fn dot_i16_with_tier(
+        &self,
+        tier: SimdTier,
+        doc_idx: usize,
+        padded_dim: usize,
+        q_padded: &[i16],
+    ) -> i64 {
         match self {
             ExactStore::Memory(buf) => {
                 let start = doc_idx * padded_dim;
-                dot_i16_i16(q_padded, &buf[start..start + padded_dim])
+                dot_i16_i16_with_tier(tier, q_padded, &buf[start..start + padded_dim])
             }
             ExactStore::Mmap { mmap, .. } => {
                 let byte_start = doc_idx * padded_dim * 2;
-                dot_i16_le_bytes(q_padded, &mmap[byte_start..byte_start + padded_dim * 2])
+                dot_i16_le_bytes_with_tier(
+                    tier,
+                    q_padded,
+                    &mmap[byte_start..byte_start + padded_dim * 2],
+                )
             }
             ExactStore::MmapPlusDelta {
                 base_mmap,
@@ -332,15 +368,45 @@ impl ExactStore {
             } => {
                 if doc_idx < *base_docs {
                     let byte_start = doc_idx * padded_dim * 2;
-                    dot_i16_le_bytes(
+                    dot_i16_le_bytes_with_tier(
+                        tier,
                         q_padded,
                         &base_mmap[byte_start..byte_start + padded_dim * 2],
                     )
                 } else {
                     let start = (doc_idx - *base_docs) * padded_dim;
-                    dot_i16_i16(q_padded, &delta_i16[start..start + padded_dim])
+                    dot_i16_i16_with_tier(tier, q_padded, &delta_i16[start..start + padded_dim])
                 }
             }
+        }
+    }
+
+    /// Issue L1 CPU prefetches across the exact row `doc_idx` (`padded_dim * 2` bytes) to overlap
+    /// random page/DRAM latency with scoring the current boundary row.
+    #[inline]
+    pub(crate) fn prefetch_doc_cpu(&self, doc_idx: usize, padded_dim: usize) {
+        let bytes = padded_dim * 2;
+        let ptr: *const u8 = match self {
+            ExactStore::Memory(buf) => buf.as_ptr().wrapping_add(doc_idx * padded_dim).cast(),
+            ExactStore::Mmap { mmap, .. } => mmap.as_ptr().wrapping_add(doc_idx * bytes),
+            ExactStore::MmapPlusDelta {
+                base_mmap,
+                base_docs,
+                delta_i16,
+                ..
+            } => {
+                if doc_idx < *base_docs {
+                    base_mmap.as_ptr().wrapping_add(doc_idx * bytes)
+                } else {
+                    delta_i16
+                        .as_ptr()
+                        .wrapping_add((doc_idx - *base_docs) * padded_dim)
+                        .cast()
+                }
+            }
+        };
+        for off in (0..bytes).step_by(64) {
+            prefetch_l1(ptr.wrapping_add(off));
         }
     }
 

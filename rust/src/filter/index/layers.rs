@@ -224,6 +224,13 @@ impl MetaLayers {
             .flatten()
     }
 
+    /// [`MetadataIndex::exact_slice`] when both delta layers are empty.
+    pub fn exact_slice(&self, expr: &FilterExpr) -> Option<&[u32]> {
+        (self.delta_len() == 0)
+            .then(|| self.main.exact_slice(expr))
+            .flatten()
+    }
+
     pub fn evaluate(&self, expr: &FilterExpr) -> EvalPlan {
         let mut plan = self.main.evaluate(expr);
         for layer in [&self.frozen, &self.active] {
